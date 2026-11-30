@@ -99,7 +99,11 @@
    ```powershell
    $env:UV_CACHE_DIR='<repo>\.uv-cache'; $env:UV_PYTHON_INSTALL_DIR='<repo>\.uv-python'; $env:UV_LINK_MODE='copy'
    ```
-2. **本机 GitHub 被 TLS 中间人拦截**（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`）：`github.com`、`objects.githubusercontent.com`、`api.github.com` 均不可信；pypi 与 npm 直连正常，清华/阿里 PyPI 镜像反而超时。→ Electron 二进制、Playwright 浏览器下载预计需要镜像或代理，这也是 P0 不做桌面端的原因之一。
+2. **本机访问 GitHub 的 TLS/网络问题（2026-12-01 修正）**：早期观察到 Node 侧 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`，曾判断为「TLS 中间人拦截」；实测**并非中间人**——git 用 OpenSSL 后端与 `github.com` 完成 TLS 1.3 握手，证书是 GitHub 真实证书（Sectigo 签发），系统根证书里也没有可疑 CA。真实情况是：
+   - 沙箱内 git 默认的 **schannel 后端报 `SEC_E_NO_CREDENTIALS`**（拿不到 Windows 凭据/证书句柄），仓库本地加 `git config http.sslBackend openssl` 后握手与证书校验都正常；
+   - **`github.com` 出口不稳定**：3 次 `git fetch` 成功 2 次（17.2s / 11.6s，失败 1 次 21.2s TCP 超时）；Node 探测 `github.com` 6 次成功 1 次、`api.github.com` 6 次成功 5 次（POST 可用）、`raw.githubusercontent.com` 会 `ECONNRESET`；
+   - `pypi.org` 直连超时（原记录「pypi 直连正常」同样不成立，待复核）；`registry.npmjs.org` 直连正常。
+   → 结论：Electron 二进制、Playwright 浏览器下载仍可能需要镜像或代理；git push 需要 GitHub 凭据，且要按次重试。
 3. **系统只有 msys2 的 Python 3.14**，`uv` 不认（`Unknown operating system: mingw_x86_64_msvcrt_gnu`）；已用 `uv python install 3.11` 装受管解释器解决。
 4. **依赖策略**：`pyxianyu` 作为可选 extra 隔离（`uv sync --extra xianyu`），默认不装——它是唯一可能频繁破坏兼容的依赖，且必须由 spike 先验证，不允许它污染核心链路。
 5. **沙箱下 pytest 的坑（已内置规避）**：DSH Windows 沙箱里，用 POSIX mode `0o700` 创建的目录连创建者都读不了（`WinError 5`），而 pytest 的 `tmp_path`/`basetemp`/cache 全用 `0o700`。`service/tests/conftest.py` 已在测试进程内做了两件事：把 `os.mkdir(0o700)` 放宽为 `0o777`（Windows 上 mode 位除只读位外不参与 ACL，对普通开发机零影响），以及当系统 temp 根不可用时把 `tempfile.tempdir` 重定向到仓库内 `.pytest-tmproot/`。两者都不影响非沙箱环境。
