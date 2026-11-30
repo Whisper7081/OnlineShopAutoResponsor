@@ -134,6 +134,7 @@ xianyu-custom-agent/
 │   ├── monitor/           # 异常识别、每日总结、看板抓取（experimental）
 │   └── main.py
 ├── desktop/               # Electron + React
+├── scripts/               # 本地工具脚本（沙箱推送等）
 └── docs/
 ```
 
@@ -168,3 +169,9 @@ cd desktop && pnpm lint && pnpm tsc --noEmit
 编码规范见 `AGENTS.md`，客服回复规范见 `agent/reply-rules.md`。
 
 交付流程：改动经维护者审查后，在 [`日志.md`](日志.md) 追加一条记录，并确认是否需要 `git push`；完整流程见 `AGENTS.md` §10。
+
+沙箱内推送用 [`scripts/push_with_gcm.cmd`](scripts/push_with_gcm.cmd)（内部调用 `push_with_gcm.ps1`；从 Windows 凭据管理器读取 PAT，脚本不含 token；本机 git 的 credential helper 在沙箱中不可用）：
+
+```powershell
+scripts\push_with_gcm.cmd
+```

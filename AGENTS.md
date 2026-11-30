@@ -17,6 +17,7 @@
   - `service/monitor/` — 异常识别、每日总结、看板抓取（experimental）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
   - `docs/` — 架构与接入说明
+  - `scripts/` — 本地工具脚本（如沙箱推送 `push_with_gcm.ps1`）
   - `日志.md` — 交付与问题解决日志（每次交付/修复追加一条，见 §10）
 
 ## 2. 技术栈（精确版本）
@@ -45,6 +46,7 @@
 | 查看改动 | `git status --short && git diff` |
 | 本地提交（审查通过后） | `git add -A && git commit -m "<type>: <摘要>"` |
 | 推送到远端（须先询问维护者） | `git push origin main` |
+| 沙箱内推送（凭据来自凭据管理器，脚本不含 token） | `scripts\push_with_gcm.cmd` |
 
 **提交前必须通过**：`uv run ruff check . && uv run mypy . && uv run pytest`（后端）；`pnpm lint && pnpm tsc --noEmit`（桌面端）。
 
@@ -178,6 +180,7 @@
 
 - **远端仓库**：<https://github.com/Whisper7081/OnlineShopAutoResponsor>，默认分支 `main`。
 - **提交节奏**：本地改动 → 维护者审查 → 按意见修订 → `git commit` → 询问是否 `git push`。每次交付、修复完问题都要单独询问一次，未获同意不得推送远端。
+- **推送方式**：本机沙箱内 git 的 credential helper 不可用（必经 msys `sh.exe`，被沙箱管道限制阻断），统一用 `scripts\push_with_gcm.cmd`（内部调用 `scripts/push_with_gcm.ps1`）推送：脚本从 Windows 凭据管理器读取 PAT，经 `http.extraHeader` 认证，自身不含任何密钥；网络不稳定时脚本会重试。
 - **分支与 PR**：`main` 应开启分支保护（必须 review、禁止 force push）；功能与修复走 `feat/*`、`fix/*` 分支并提交 PR，合并前经维护者审查。不得改写他人提交。
 - **同步先于改动**：动代码前先把本地同步到远端最新（`git pull --rebase` 或 merge），保留他人已有改动；冲突按原意合并，不静默丢弃。
 - **提交信息**：遵循 Conventional Commits（§8），一次提交只做一件事；关联 Issue 用 `Fixes #N`。
