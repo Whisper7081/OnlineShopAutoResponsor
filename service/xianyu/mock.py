@@ -1,0 +1,62 @@
+"""假通道：本地开发与测试用，不触碰真实闲鱼。
+
+实现 `XianyuChannel` 协议：记录所有外发回复，并可注入入站消息，
+便于在没有真实账号的情况下验证整条管线与 worker。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Mapping
+
+from xianyu.protocol import InboundMessage, ItemInfo
+
+
+class MockXianyuChannel:
+    def __init__(self, items: Mapping[str, ItemInfo] | None = None) -> None:
+        self.items: dict[str, ItemInfo] = dict(items or {})
+        self.sent: list[tuple[str, str]] = []
+        self.connected = False
+        self._next_id = 0
+        self._queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue()
+
+    def register_item(self, item: ItemInfo) -> None:
+        self.items[item.item_id] = item
+
+    def push_inbound(self, inbound: InboundMessage) -> None:
+        """把一条入站消息放进队列，供 worker 消费。"""
+        self._queue.put_nowait(inbound)
+
+    @property
+    def sent_texts(self) -> list[str]:
+        return [text for _, text in self.sent]
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def close(self) -> None:
+        self.connected = False
+        # 用哨兵唤醒可能阻塞中的 inbound()，让 worker 优雅退出
+        self._queue.put_nowait(None)
+
+    async def inbound(self) -> AsyncIterator[InboundMessage]:
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                return
+            yield item
+
+    async def get_item_info(self, item_id: str) -> ItemInfo | None:
+        return self.items.get(item_id)
+
+    async def send_reply(self, in_reply_to: InboundMessage, text: str) -> str:
+        if not self.connected:
+            raise RuntimeError("mock 通道未连接，禁止发送")
+        self._next_id += 1
+        remote_id = f"mock-out-{self._next_id}"
+        self.sent.append((in_reply_to.buyer_id, text))
+        return remote_id
+
+    def reset(self) -> None:
+        self.sent.clear()
+        self._next_id = 0

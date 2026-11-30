@@ -1,0 +1,64 @@
+[project]
+name = "xianyu-custom-agent"
+version = "0.1.0"
+description = "闲鱼定制客服 Agent 后端服务"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "redis>=5.0",
+    "httpx>=0.27",
+    "tenacity>=8.3",
+]
+
+[project.optional-dependencies]
+# 闲鱼通道：社区逆向方案，接口可能在升级时变化，故作为可选依赖隔离
+xianyu = ["pyxianyu>=1.0.0"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "fakeredis>=2.23",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[tool.uv]
+# 首次同步时若解释器缺失，允许 uv 自行下载受管 CPython
+python-preference = "managed"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+# B008: FastAPI 依赖注入惯用写法
+# RUF001/002/003: 本项目面向中文客服场景，字符串/注释/文档里的全角标点是正常内容
+ignore = ["B008", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+show_error_codes = true
+exclude = ["tests/"]
+
+[[tool.mypy.overrides]]
+module = ["pyxianyu", "pyxianyu.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --strict-markers"

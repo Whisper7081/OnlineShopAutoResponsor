@@ -1,0 +1,105 @@
+"""审计日志。
+
+所有写操作（自动回复、QQ 群发送、会话状态切换、告警）都必须落审计，
+记录时间、msg_id、内容摘要与结果。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEntry:
+    """一条审计记录。event 建议用 `session.pause` / `reply.sent` / `qq.notify` 这类命名。"""
+
+    event: str
+    actor: str
+    target: str = ""
+    msg_id: str | None = None
+    summary: str = ""
+    result: str = "ok"
+    extra: Mapping[str, Any] = field(default_factory=dict)
+    ts: str = field(default_factory=_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ts": self.ts,
+            "event": self.event,
+            "actor": self.actor,
+            "target": self.target,
+            "msg_id": self.msg_id,
+            "summary": self.summary,
+            "result": self.result,
+            "extra": dict(self.extra),
+        }
+
+
+class AuditSink(Protocol):
+    def write(self, entry: AuditEntry) -> None:
+        """落一条审计记录；实现方不得吞掉异常。"""
+        ...
+
+
+class InMemoryAuditLog:
+    """测试与本地调试用。"""
+
+    def __init__(self) -> None:
+        self.entries: list[AuditEntry] = []
+
+    def write(self, entry: AuditEntry) -> None:
+        self.entries.append(entry)
+
+    def events(self) -> list[str]:
+        return [entry.event for entry in self.entries]
+
+
+class JsonlAuditLog:
+    """按行追加 JSON 的审计日志，文件写入失败直接抛出（不允许静默丢审计）。"""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def write(self, entry: AuditEntry) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry.to_dict(), ensure_ascii=False)
+        with self._lock, self._path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line + "\n")
+
+    def read_all(self) -> list[AuditEntry]:
+        if not self._path.exists():
+            return []
+        entries: list[AuditEntry] = []
+        with self._path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    entries.append(_entry_from_dict(json.loads(line)))
+        return entries
+
+
+def _entry_from_dict(raw: Mapping[str, Any]) -> AuditEntry:
+    return AuditEntry(
+        event=str(raw.get("event", "")),
+        actor=str(raw.get("actor", "")),
+        target=str(raw.get("target", "")),
+        msg_id=str(raw["msg_id"]) if raw.get("msg_id") is not None else None,
+        summary=str(raw.get("summary", "")),
+        result=str(raw.get("result", "")),
+        extra=dict(raw.get("extra") or {}),
+        ts=str(raw.get("ts", "")),
+    )

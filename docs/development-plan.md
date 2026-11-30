@@ -1,0 +1,122 @@
+# 开发优先级计划
+
+> 结论先行：先做**「一条能跑通、能被人工随时掐断的合规回复闭环」**，再做**「人工接管与通知」**，最后做**「经营总结与看板」**。
+> 排序依据是**风险**（外部依赖不可控、对外沟通不可撤销），不是按模块清单从上往下抄。
+
+## 1. 排序原则
+
+1. **先验证不可控的外部依赖**：闲鱼侧只能走社区逆向的 `pyxianyu`（账号风控 + 登录态），QQ 官方 Bot 主动消息有条数额度。这两件事不是写代码能解决的，必须最早拿到真实结论。
+2. **先立护栏，再接真实通道**：规则加载、审计日志、会话状态机、回复前校验属于"防事故基础设施"。一条发出去的错话收不回来，护栏越晚补，返工面越大。
+3. **核心链路与可选增强解耦**：流量/销量看板是二期 `@experimental`，只读、不驱动决策，绝不阻塞主链路。
+4. **每层可独立验收**：假通道能跑通全流程，真实通道到时只替换一个实现（`XianyuChannel` 协议），业务逻辑零改动。
+
+## 2. P0（第 1 周）— 最小合规回复闭环
+
+| 次序 | 模块 | 关键产出 | 验收标准 |
+|---|---|---|---|
+| 0 | **通道可行性 spike** | 一次性脚本：`pyxianyu` 登录 → 收 1 条私信 → 发 1 条回复（用小号） | 能收到真实消息、能发出、Cookie 落到系统钥匙串，不进 `.env`/日志 |
+| 1 | **配置与密钥** | `Settings` 全量外部化 + `.env.example` + 启动校验 | 缺 `LLM_API_KEY` 时启动失败且报错明确，不静默降级 |
+| 2 | **回复规则加载** | `load_reply_rules()`、sha256 版本标识 | 删掉 `agent/reply-rules.md`，服务必须起不来 |
+| 3 | **会话状态机** | `auto/paused/closed`、paused 期间缓冲、状态切换审计 | paused 后自动回复为 0；resume 带回最近 10 条上下文 |
+| 4 | **LLM + 回复护栏** | httpx 客户端（重试≤3）+ `check_reply()` 拦截价格/交期/绝对化/隐私/线下交易 | 违规输出不外发，改为停止自动回复 + 人工接管 |
+| 5 | **管线幂等** | 同一 `msg_id` 只外发一次 | 同一条消息重放 100 次，外发次数恒为 1 |
+| 6 | **假通道端到端** | `MockXianyuChannel` + 模拟入站接口 | 不依赖真实账号即可全流程测试 |
+
+**M1 验收（第 1 周末）**：真实买家 1 条消息 → 生成 1 条合规回复 → 审计可查 → 一键暂停立即生效。
+
+> 为什么先不做桌面端：桌面端只是壳。注册 Electron 需要下载二进制，而本机 GitHub 被 TLS 中间人拦截（见 §7），会无谓阻塞业务验证。先用「模拟入站接口 + FastAPI」跑通全部业务，桌面端在 P1 只做三个视图（暂停开关、审计流、登录引导）。
+
+## 3. P1（第 2 周）— 人工接管与通知（价值兑现最快）
+
+- **QQ Bot 封装**：token 缓存、发送失败重试 ≤3 次、失败也落审计（`service/qq/`）
+- **群指令**：`resume/pause/status {buyer_id}` + `QQ_ADMIN_USER_IDS` 白名单；非白名单只忽略并告警
+- **三条通知链路**：捞人报告、定制订单转发（图片+昵称+商品ID）、异常告警（仅告警不处置）
+- **桌面端最小壳**：暂停开关、审计日志流、扫码登录引导 → 写入系统钥匙串
+- **口径一致**：`resume` 后必须引用最近一条真人回复作为基准，不得与真人口径矛盾
+
+**M2 验收**：真人介入 → QQ 指令恢复 → 自动回复与真人已说的话不冲突、不重复。
+
+## 4. P2（第 3 周）— 经营侧能力
+
+- **每日总结**：订单数/待发货/工单/销售额，来源只能是订单消息 + 本地数据库聚合（**不得声称来自闲鱼官方 API**）
+- **异常识别**：退款不退货、虚假物流、辱骂骚扰、脱离平台交易等信号组合，仅告警
+- **议价频率**：同一买家 24h 超 3 次向群里发低频告警
+- **高频问题聚合**：从审计日志反挖规则与商品详情缺口
+
+## 5. P3（二期 / `@experimental`）
+
+- **看板抓取**：Playwright 抓鱼小铺看板，独立进程运行，失败不影响主链路，数值标注「抓取值」
+- 只读，不驱动任何自动决策
+
+## 6. 当前进度（本次已落地）
+
+**环境**：`uv` + 受管 CPython 3.11.17（缓存与解释器都放在仓库内 `.uv-cache/`、`.uv-python/`）；fastapi 0.165、pydantic 2.14、pydantic-settings、redis 8.2、httpx 0.29、tenacity、pytest 9.2、fakeredis、ruff 0.17、mypy 2.4 已装。
+
+**代码（`service/`）**：
+- `config.py` — 全量环境变量配置 + 启动期校验
+- `core/audit.py` — `AuditEntry` / `AuditSink` / JSONL 审计落盘 / 内存审计（测试用）
+- `agent/rules.py` — 规则加载（缺失即失败）+ system prompt 边界声明
+- `agent/guard.py` — 回复护栏（价格/交期/绝对化/隐私/线下交易/退款责任/超长/空）
+- `agent/llm.py` — OpenAI 兼容 httpx 客户端（重试、错误分类）
+- `session/` — `models` / `store`（内存 + Redis）/ `machine`（状态机 + 缓冲 + 审计）
+- `xianyu/protocol.py` — 通道协议与 `ItemInfo` / `InboundMessage`；`xianyu/mock.py` — 假通道
+- `pipeline.py` — 幂等 → 状态 → 定制话术 → 生成 → 护栏 → 发送/降级 的完整链路
+- `main.py` — FastAPI 入口 + `/healthz` + 模拟入站/入队 + 暂停/恢复/查询 + `/api/xianyu/status`
+- **P1 已落地（真实通道）**：
+  - `xianyu/credentials.py` — Windows Credential Manager（ctypes 直连 advapi32，真机 set/get/delete 已验证）
+  - `xianyu/cookie_tools.py` — Cookie 解析/校验/脱敏（日志永不输出完整值）
+  - `xianyu/pyxianyu_channel.py` — 真实通道，**唯一** import `pyxianyu` 处；推送解析、`get_item_info` 映射、同连接发送
+  - `worker.py` — `InboundWorker`：通道消息流 → 管线，单条失败落审计并继续
+  - `scripts/xianyu_login.py` / `scripts/xianyu_probe.py` — 首次登录（存钥匙串）与真实推送探测（校准字段）
+  - `docs/xianyu-setup.md` — 接入手册
+- **多供应商 LLM 已落地（可切换 + 自动故障转移）**：
+  - `agent/providers.py` — `ProviderSpec` / `ProviderRegistry`：按 `priority` 依次尝试、失败自动换下一家、
+    运行时 `activate()` 切换、懒创建客户端、失败摘要不含密钥
+  - `config.py` — `LLM_PROVIDERS_JSON`（兼容短名 `LLM_PROVIDERS`）、`LLM_PROVIDER`、`LLM_EXTRA_BODY`
+  - `main.py` — `GET /api/llm/providers`（各家的 model/active/failures/last_error）、`POST /api/llm/switch`
+  - `scripts/llm_check.py` — 一条命令自检每家 key 是否连通（401→鉴权失败、超时→超时，退出码 0/1/2）
+  - `docs/llm-providers.md` — 5 家厂商 `base_url`/模型名对照、切换语义、成本估算、排障
+- `tests/` — 规则、护栏、LLM、状态机、管线、HTTP 启动校验、通道解析/映射、worker 隔离、钥匙串、Cookie 工具、供应商注册表/切换
+
+**验证（已实跑，不是推断）**：
+- `uv run ruff check .` → All checks passed
+- `uv run mypy .` → Success: no issues found in 26 source files
+- `uv run pytest` → **230 passed, 1 skipped**（skip = 非 Windows 分支用例）
+- 真实入口冒烟（mock 后端）：`/healthz` 返回规则 sha 与 `xianyu_backend` → `/api/xianyu/status` 正常 →
+  `POST /api/simulate/push` 入队后 **worker 真的走完整管线**；把 LLM 指向不可用端口时，
+  观察到完整降级链：`message.recorded` → `session.pause(reason=llm_error…)` → `agent.escalated`
+  （回复「稍等，我帮您确认一下」）→ 会话停在 `paused`，中文 UTF-8 审计正常
+- 多供应商冒烟（真进程 + 两家假 key）：`healthz.llm_active=deepseek` → 入站消息时
+  deepseek 401 **自动转到 qwen** 再 401 → 两家 `failures=1` 且 `last_error` 有值（无密钥泄漏）→
+  整体降级为暂停 + 捞人话术 → `POST /api/llm/switch {qwen}` 生效（`healthz` 立即变 qwen）、
+  未知名字返回 404；审计里同时有 `llm.failover` 与 `llm.switch`
+
+**未做（next）**：用真实账号跑 `scripts/xianyu_login.py` + `scripts/xianyu_probe.py` 校准推送字段（当前字段路径是依据库结构推断的假设）、填真实 LLM key 跑一次 `scripts/llm_check.py`、QQ Bot 通知与指令、桌面端、生产 Redis 开关（默认 `session_backend=memory`）。
+
+## 7. 环境踩坑记录（可复用）
+
+1. **`uv` 缓存必须重定向到仓库内**：默认缓存目录在 `AppData\Local\uv`，被文件沙箱拒绝（`拒绝访问 (os error 5)`）。已固定为：
+   ```powershell
+   $env:UV_CACHE_DIR='<repo>\.uv-cache'; $env:UV_PYTHON_INSTALL_DIR='<repo>\.uv-python'; $env:UV_LINK_MODE='copy'
+   ```
+2. **本机 GitHub 被 TLS 中间人拦截**（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`）：`github.com`、`objects.githubusercontent.com`、`api.github.com` 均不可信；pypi 与 npm 直连正常，清华/阿里 PyPI 镜像反而超时。→ Electron 二进制、Playwright 浏览器下载预计需要镜像或代理，这也是 P0 不做桌面端的原因之一。
+3. **系统只有 msys2 的 Python 3.14**，`uv` 不认（`Unknown operating system: mingw_x86_64_msvcrt_gnu`）；已用 `uv python install 3.11` 装受管解释器解决。
+4. **依赖策略**：`pyxianyu` 作为可选 extra 隔离（`uv sync --extra xianyu`），默认不装——它是唯一可能频繁破坏兼容的依赖，且必须由 spike 先验证，不允许它污染核心链路。
+5. **沙箱下 pytest 的坑（已内置规避）**：DSH Windows 沙箱里，用 POSIX mode `0o700` 创建的目录连创建者都读不了（`WinError 5`），而 pytest 的 `tmp_path`/`basetemp`/cache 全用 `0o700`。`service/tests/conftest.py` 已在测试进程内做了两件事：把 `os.mkdir(0o700)` 放宽为 `0o777`（Windows 上 mode 位除只读位外不参与 ACL，对普通开发机零影响），以及当系统 temp 根不可用时把 `tempfile.tempdir` 重定向到仓库内 `.pytest-tmproot/`。两者都不影响非沙箱环境。
+6. **客户端编码**：用 PowerShell 的 `Invoke-RestMethod` 发中文 JSON 会因默认编码把中文变成 `??`（服务端本身 UTF-8 正常）；本地联调请用 Node `fetch` 或显式 UTF-8 字节体。
+
+## 8. 下一步动作（建议顺序）
+
+1. **用真实账号校准通道（当前唯一没被真实数据验证过的一环）**：
+   - `cd service && uv sync --extra xianyu`
+   - `uv run python scripts/xianyu_login.py`（把 Cookie 存进钥匙串）
+   - `uv run python scripts/xianyu_probe.py --limit 3`（收 3 条真实推送，输出脱敏结构到 `service/data/xianyu-probe.json`）
+   - 把 probe 结果交回：确认 `payload["1"]["2"]`=会话ID、`payload["1"]["10"]={senderUserId, reminderTitle, reminderContent}` 是否成立、
+     平台是否下发稳定消息 ID（决定幂等）、会话所属商品 ID 在哪个字段（决定能否注入商品详情）
+2. 按 1 的结论校准 `xianyu/pyxianyu_channel.py` 的 `decode_push()` / `map_item_payload()`，并把 `XIANYU_BACKEND=pyxianyu` 跑起来做真实收发
+3. QQ Bot 封装 + 白名单指令，接上三条通知链路（捞人 / 定制转发 / 异常告警）
+4. 桌面端最小壳（暂停开关 / 审计流 / 登录引导）
+5. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）
+
+> 已知风险提醒：pyxianyu 依赖社区逆向的私信协议，存在账号风控风险；**务必先用小号验证**，
+> 并保持桌面端/接口的一键暂停可用。`pyxianyu` 是可选 extra，默认不安装。

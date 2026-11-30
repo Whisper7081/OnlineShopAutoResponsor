@@ -1,0 +1,127 @@
+"""会话状态机数据模型.
+
+状态口径 (见 AGENTS.md):
+- `auto`   - Agent 可自动回复;
+- `paused` - 真人接管, 禁止任何自动回复, 消息只写历史;
+- `closed` - 会话结束, 不再记录新消息.
+
+本模块只放纯数据与序列化逻辑, 不依赖 Redis / 审计实现.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+
+def _now_iso() -> str:
+    """UTC ISO 时间戳, 精确到秒."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class SessionState(StrEnum):
+    AUTO = "auto"
+    PAUSED = "paused"
+    CLOSED = "closed"
+
+
+class ChatRole(StrEnum):
+    BUYER = "buyer"
+    AGENT = "agent"
+    HUMAN = "human"
+
+
+class SessionTransitionError(RuntimeError):
+    """非法状态流转 (例: AUTO 直接 resume, CLOSED 再 pause)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatMessage:
+    """一条会话历史消息."""
+
+    role: ChatRole
+    text: str
+    msg_id: str | None = None
+    ts: str = field(default_factory=_now_iso)
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "role": str(self.role),
+            "text": self.text,
+            "msg_id": self.msg_id,
+            "ts": self.ts,
+        }
+
+    @classmethod
+    def from_json_dict(cls, raw: Mapping[str, Any]) -> ChatMessage:
+        msg_id_raw = raw.get("msg_id")
+        return cls(
+            role=ChatRole(str(raw["role"])),
+            text=str(raw["text"]),
+            msg_id=str(msg_id_raw) if msg_id_raw is not None else None,
+            ts=str(raw.get("ts") or "") or _now_iso(),
+        )
+
+
+@dataclass(slots=True)
+class BuyerSession:
+    """单个买家会话的完整状态; `messages` 为时间正序的历史."""
+
+    buyer_id: str
+    state: SessionState = SessionState.AUTO
+    messages: list[ChatMessage] = field(default_factory=list)
+    pause_reason: str | None = None
+    paused_by: str | None = None
+    updated_at: str = field(default_factory=_now_iso)
+
+    def append(self, message: ChatMessage, *, limit: int = 50) -> None:
+        """追加消息并按 `limit` 丢弃最旧的, 避免历史无限增长."""
+        if limit <= 0:
+            raise ValueError("limit 必须大于 0")
+        self.messages.append(message)
+        overflow = len(self.messages) - limit
+        if overflow > 0:
+            del self.messages[:overflow]
+        self.updated_at = _now_iso()
+
+    def recent(self, limit: int = 10) -> list[ChatMessage]:
+        """最近 `limit` 条消息, 时间正序; `limit<=0` 返回空列表."""
+        if limit <= 0:
+            return []
+        return list(self.messages[-limit:])
+
+    @property
+    def last_human_reply(self) -> ChatMessage | None:
+        """最近一条真人回复; resume 后 Agent 以此为口径基准."""
+        for message in reversed(self.messages):
+            if message.role is ChatRole.HUMAN:
+                return message
+        return None
+
+    def to_json_dict(self) -> dict[str, Any]:
+        """Redis 存储用; 字段与 `from_json_dict` 严格对称."""
+        return {
+            "buyer_id": self.buyer_id,
+            "state": str(self.state),
+            "messages": [message.to_json_dict() for message in self.messages],
+            "pause_reason": self.pause_reason,
+            "paused_by": self.paused_by,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_json_dict(cls, raw: Mapping[str, Any]) -> BuyerSession:
+        pause_reason_raw = raw.get("pause_reason")
+        paused_by_raw = raw.get("paused_by")
+        messages_raw = raw.get("messages") or []
+        return cls(
+            buyer_id=str(raw["buyer_id"]),
+            state=SessionState(str(raw.get("state") or SessionState.AUTO)),
+            messages=[ChatMessage.from_json_dict(item) for item in messages_raw],
+            pause_reason=str(pause_reason_raw) if pause_reason_raw is not None else None,
+            paused_by=str(paused_by_raw) if paused_by_raw is not None else None,
+            updated_at=str(raw.get("updated_at") or "") or _now_iso(),
+        )

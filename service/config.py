@@ -1,0 +1,93 @@
+"""运行配置。
+
+所有密钥与外部参数一律走环境变量（或 .env，仅限非密钥项）；禁止硬编码。
+Cookie / 闲鱼登录态不进本文件，只允许存系统钥匙串。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SERVICE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SERVICE_DIR.parent
+
+
+class ConfigError(RuntimeError):
+    """配缺失或非法时抛出；服务启动阶段必须显式失败，不允许降级启动。"""
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=SERVICE_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # ---- LLM（OpenAI 兼容；支持多供应商 + 切换 + 故障转移） ----
+    # 单供应商模式（llm_providers_json 为空时生效）
+    llm_api_key: SecretStr = SecretStr("")
+    llm_base_url: str = "https://api.deepseek.com/v1"
+    llm_model: str = "deepseek-flash"
+    # 厂商私有请求字段（JSON）；DeepSeek 默认开思考模式，客服场景关掉更省更快
+    llm_extra_body: str = '{"thinking": {"type": "disabled"}}'
+    llm_timeout_seconds: float = 30.0
+
+    # 多供应商模式：JSON 数组，按 priority 升序依次尝试（数值小的先用）。
+    # 每项形如 {"name","base_url","model","api_key_env","extra_body","priority","enabled"}；
+    # 完整示例见 service/.env.example 与 docs/llm-providers.md。
+    llm_providers_json: str = ""
+    # 兼容别名：环境变量 LLM_PROVIDERS（更短、更好写）；两者都为空时走单供应商模式。
+    # 同时配置时以 LLM_PROVIDERS_JSON 为准。
+    llm_providers: str = ""
+    # 激活的供应商名；留空 = 按 priority 顺序的第一个
+    llm_provider: str = ""
+
+    # ---- QQ 官方 Bot ----
+    qq_bot_appid: str = ""
+    qq_bot_secret: SecretStr = SecretStr("")
+    qq_target_group_openid: str = ""
+    qq_admin_user_ids: str = ""
+    qq_api_base: str = "https://bots.qq.com"
+
+    # ---- 闲鱼通道 ----
+    # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）
+    xianyu_backend: Literal["mock", "pyxianyu"] = "mock"
+
+    # ---- 会话状态 ----
+    redis_url: str = "redis://localhost:6379/0"
+    # 生产用 redis；本地开发/测试用 memory，避免强依赖 Redis 才能起服务
+    session_backend: Literal["memory", "redis"] = "memory"
+    session_history_limit: int = 10
+
+    # ---- 本地路径 ----
+    reply_rules_path: Path = PROJECT_ROOT / "agent" / "reply-rules.md"
+    audit_log_path: Path = SERVICE_DIR / "data" / "audit.jsonl"
+
+    # ---- 回复护栏 ----
+    max_reply_chars: int = 200
+
+    @property
+    def qq_admin_ids(self) -> frozenset[str]:
+        """管理员 QQ 白名单，逗号分隔，自动去空。"""
+        return frozenset(
+            part.strip() for part in self.qq_admin_user_ids.split(",") if part.strip()
+        )
+
+    def require_llm(self) -> None:
+        """单供应商模式的启动校验；多供应商模式由 agent.providers 校验。"""
+        if not self.llm_api_key.get_secret_value():
+            raise ConfigError("缺少 LLM_API_KEY，无法启动客服 Agent")
+        if not self.llm_base_url.strip():
+            raise ConfigError("缺少 LLM_BASE_URL")
+        if not self.llm_model.strip():
+            raise ConfigError("缺少 LLM_MODEL")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

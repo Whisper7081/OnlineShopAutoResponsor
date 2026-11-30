@@ -1,0 +1,339 @@
+"""pyxianyu 真实通道适配层。
+
+边界：
+- 本文件是**唯一**允许 import pyxianyu 的地方（AGENTS.md 硬性规则）；
+- Cookie 只从系统钥匙串读，绝不打印/写日志/落库；
+- 商品信息只经 `get_item_info()` 获取，映射不到的字段留空，禁止猜测。
+
+已知未确认项（需用 `scripts/xianyu_probe.py` 在真实账号上校准）：
+- 推送 payload 的嵌套字段名（当前按 `payload["1"]["2"]`=会话ID、
+  `payload["1"]["10"]`={senderUserId, reminderTitle, reminderContent} 解析）；
+- 平台是否下发稳定消息 ID（没有时用自增序号兜底，无法跨重投去重）；
+- 会话所属商品 ID 的字段位置（当前不猜，item_id 留 None）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol, cast
+
+from xianyu.cookie_tools import (
+    cookie_string_for_pyxianyu,
+    device_id_for,
+    parse_cookie_string,
+    validate_xianyu_cookies,
+)
+from xianyu.credentials import XIANYU_COOKIE_SECRET, SecretStore
+from xianyu.protocol import InboundMessage, ItemInfo
+
+logger = logging.getLogger(__name__)
+
+# pyxianyu 发送 payload 里的内容类型：1=文本，2=图片
+_CONTENT_TYPE_IMAGE = 2
+
+# 推送回调：库在收到 WebSocket 消息时调用 (message, websocket)
+PushHandler = Callable[[Any, Any], Any]
+
+
+class PyxianyuChannelError(RuntimeError):
+    """通道不可用（未登录/未连接/无法发送）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPush:
+    cid: str
+    sender_id: str
+    nick: str
+    text: str
+    content_type: int | None = None
+    message_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRef:
+    cid: str
+
+
+class LiveLike(Protocol):
+    async def main(self) -> None: ...
+
+    async def send_msg(
+        self, ws: Any, cid: str, toid: str, message: Mapping[str, Any]
+    ) -> None: ...
+
+
+class ApisLike(Protocol):
+    def get_item_info(self, item_id: str) -> Mapping[str, Any]: ...
+
+
+# 工厂签名：cookies 字符串 + 推送回调 -> 连接对象（真实实现需注入回调，测试可注入假对象）
+LiveFactory = Callable[[str, PushHandler], LiveLike]
+ApisFactory = Callable[[Mapping[str, str], str], ApisLike]
+
+
+# --------------------------------------------------------------- payload 解析
+def _payload_from_push(message: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """把 WebSocket 推送拆到内层业务 payload。"""
+    body = message.get("body")
+    if isinstance(body, Mapping):
+        package = body.get("syncPushPackage")
+        if isinstance(package, Mapping):
+            items = package.get("data")
+            if isinstance(items, list) and items and isinstance(items[0], Mapping):
+                raw = items[0].get("data")
+                if isinstance(raw, Mapping):
+                    return raw
+                if isinstance(raw, str):
+                    try:
+                        decoded = json.loads(raw)
+                    except json.JSONDecodeError:
+                        return None
+                    return decoded if isinstance(decoded, Mapping) else None
+    # 有些分支推送过来时已经是业务 payload
+    return message if "1" in message else None
+
+
+def _as_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def decode_push(message: Mapping[str, Any]) -> ParsedPush | None:
+    """把一条推送解码成 ParsedPush；不认识的结构返回 None（绝不猜测）。"""
+    payload = _payload_from_push(message)
+    if payload is None:
+        return None
+    node = payload.get("1")
+    if not isinstance(node, Mapping):
+        return None
+    cid_raw = node.get("2")
+    detail = node.get("10")
+    if not isinstance(cid_raw, str) or not isinstance(detail, Mapping):
+        return None
+    sender_id = detail.get("senderUserId")
+    if not isinstance(sender_id, str) or not sender_id:
+        return None
+    nick = detail.get("reminderTitle")
+    text = detail.get("reminderContent")
+    content_type = _as_int(detail.get("contentType") or detail.get("reminderContentType"))
+    raw_mid = detail.get("messageId") or detail.get("msgId") or detail.get("mid")
+    return ParsedPush(
+        cid=cid_raw.split("@")[0],
+        sender_id=sender_id,
+        nick=nick if isinstance(nick, str) else "",
+        text=text if isinstance(text, str) else "",
+        content_type=content_type,
+        message_id=raw_mid if isinstance(raw_mid, str) and raw_mid else None,
+    )
+
+
+def _as_text(value: object) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, Mapping):
+        for key in ("text", "value", "price"):
+            inner = value.get(key)
+            if isinstance(inner, str) and inner.strip():
+                return inner.strip()
+            if isinstance(inner, int | float) and not isinstance(inner, bool):
+                return str(inner)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+
+def _image_urls(item: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = item.get("images") or item.get("picUrls") or item.get("imageUrls")
+    urls: list[str] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, str) and entry:
+                urls.append(entry)
+            elif isinstance(entry, Mapping):
+                url = entry.get("url") or entry.get("picUrl")
+                if isinstance(url, str) and url:
+                    urls.append(url)
+    return tuple(urls)
+
+
+def map_item_payload(item_id: str, payload: Mapping[str, Any]) -> ItemInfo | None:
+    """把 mtop 商品详情响应映射成 ItemInfo；拿不到商品结构返回 None。
+
+    attributes 不猜：真实字段名待 probe 校准，宁可留空也不编造。
+    """
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    item = data.get("item")
+    if not isinstance(item, Mapping):
+        return None
+    return ItemInfo(
+        item_id=item_id,
+        title=_as_text(item.get("title")),
+        description=_as_text(item.get("desc")) or _as_text(item.get("description")),
+        price=_as_text(item.get("soldPrice")) or _as_text(item.get("price")),
+        condition=_as_text(item.get("condition")) or _as_text(item.get("stuffStatus")),
+        attributes={},
+        image_urls=_image_urls(item),
+    )
+
+
+# --------------------------------------------------------------- 默认实现工厂
+def _default_apis(cookies: Mapping[str, str], device_id: str) -> ApisLike:
+    try:
+        from pyxianyu import XianyuApis
+    except ImportError as exc:  # 可选依赖未安装时给出可读报错
+        raise PyxianyuChannelError(
+            "未安装 pyxianyu，请先执行 `uv sync --extra xianyu`"
+        ) from exc
+    return cast(ApisLike, XianyuApis(dict(cookies), device_id))
+
+
+def _default_live(cookies_str: str, on_push: PushHandler) -> LiveLike:
+    try:
+        from pyxianyu import XianyuLive
+    except ImportError as exc:
+        raise PyxianyuChannelError(
+            "未安装 pyxianyu，请先执行 `uv sync --extra xianyu`"
+        ) from exc
+
+    class _Live(XianyuLive):  # type: ignore[misc]
+        """把库自带的“复读”回调换成我们的事件入口。"""
+
+        async def handle_message(self, message: Any, websocket: Any) -> None:
+            await on_push(message, websocket)
+
+    return _Live(cookies_str)
+
+
+# ------------------------------------------------------------------- 通道
+class PyxianyuChannel:
+    """基于 pyxianyu 的真实闲鱼通道。"""
+
+    def __init__(
+        self,
+        *,
+        secret_store: SecretStore,
+        live_factory: LiveFactory | None = None,
+        apis_factory: ApisFactory | None = None,
+    ) -> None:
+        self._secret_store = secret_store
+        self._live_factory = live_factory or _default_live
+        self._apis_factory = apis_factory or _default_apis
+        self._queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue()
+        self._conversations: dict[str, ConversationRef] = {}
+        self._live: LiveLike | None = None
+        self._apis: ApisLike | None = None
+        self._ws: Any = None
+        self._task: asyncio.Task[None] | None = None
+        self._my_id: str = ""
+        self._seq = 0
+        self.connected = False
+
+    # ------------------------------------------------------------ 生命周期
+    async def connect(self) -> None:
+        raw = self._secret_store.get(XIANYU_COOKIE_SECRET)
+        if not raw:
+            raise PyxianyuChannelError(
+                "系统钥匙串中没有闲鱼 Cookie，请先运行 `uv run python scripts/xianyu_login.py`"
+            )
+        cookies = parse_cookie_string(raw)
+        validate_xianyu_cookies(cookies)
+        self._my_id = cookies["unb"]
+        self._apis = self._apis_factory(cookies, device_id_for(cookies))
+        self._live = self._live_factory(cookie_string_for_pyxianyu(cookies), self._on_push)
+        self._task = asyncio.create_task(self._run_live(), name="xianyu-live")
+        self.connected = True
+
+    async def _run_live(self) -> None:
+        live = self._live
+        if live is None:
+            raise PyxianyuChannelError("通道尚未初始化，无法启动 WebSocket")
+        try:
+            await live.main()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # 连接层异常不能静默吞掉
+            logger.error("闲鱼 WebSocket 异常退出: %s", exc)
+            self.connected = False
+
+    async def close(self) -> None:
+        self.connected = False
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._ws = None
+        self._live = None
+        self._queue.put_nowait(None)
+
+    def inbound(self) -> AsyncIterator[InboundMessage]:
+        async def _gen() -> AsyncIterator[InboundMessage]:
+            while True:
+                item = await self._queue.get()
+                if item is None:
+                    return
+                yield item
+
+        return _gen()
+
+    # ------------------------------------------------------------ 收发
+    async def _on_push(self, message: Any, websocket: Any) -> None:
+        self._ws = websocket
+        if not isinstance(message, Mapping):
+            return
+        parsed = decode_push(message)
+        if parsed is None:
+            logger.debug("无法识别的推送结构，已跳过")
+            return
+        if self._my_id and parsed.sender_id == self._my_id:
+            return  # 自己发的消息不当作买家入站
+        self._conversations[parsed.sender_id] = ConversationRef(cid=parsed.cid)
+        self._queue.put_nowait(self._build_inbound(parsed))
+
+    def _build_inbound(self, parsed: ParsedPush) -> InboundMessage:
+        self._seq += 1
+        msg_id = parsed.message_id or f"pyx-{parsed.cid}-{self._seq}-{int(time.time() * 1000)}"
+        is_image = parsed.content_type == _CONTENT_TYPE_IMAGE
+        return InboundMessage(
+            msg_id=msg_id,
+            buyer_id=parsed.sender_id,
+            buyer_nick=parsed.nick,
+            text=parsed.text,
+            has_attachment=is_image,
+        )
+
+    async def send_reply(self, in_reply_to: InboundMessage, text: str) -> str:
+        if self._live is None or self._ws is None:
+            raise PyxianyuChannelError("WebSocket 尚未就绪，无法发送回复")
+        ref = self._conversations.get(in_reply_to.buyer_id)
+        if ref is None:
+            raise PyxianyuChannelError(
+                f"没有与买家 {in_reply_to.buyer_id} 的会话记录，无法发送（需先收到该买家消息）"
+            )
+        await self._live.send_msg(
+            self._ws, ref.cid, in_reply_to.buyer_id, {"type": "text", "text": text}
+        )
+        return f"pyxianyu-{int(time.time() * 1000)}"
+
+    async def get_item_info(self, item_id: str) -> ItemInfo | None:
+        if self._apis is None:
+            raise PyxianyuChannelError("通道未连接，无法获取商品详情")
+        try:
+            payload = await asyncio.to_thread(self._apis.get_item_info, item_id)
+        except Exception as exc:  # 通道侧失败一律降级为“拿不到”，由上层拒绝编造
+            logger.warning("获取商品详情失败 item_id=%s: %s", item_id, exc)
+            return None
+        return map_item_payload(item_id, payload)
