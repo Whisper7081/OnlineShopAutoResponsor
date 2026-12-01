@@ -149,17 +149,25 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 ## 7. 本地联调
 
 ```powershell
-# 0) 没有真实凭据也能验证协议层：
-cd service; uv run pytest -q          # 含 WebSocket 网关/worker 的本地假网关用例
+# 0) 首次接入先跑自检脚本（不打印任何密钥）：
+cd service
+uv run python scripts/qq_check.py                # 只验证 .env 配置 + 取 access_token
+uv run python scripts/qq_check.py --watch 60     # 连 WebSocket 并打印真实的
+                                                 # group_openid 与发送者 openid（去群里 @机器人 发一句 /help）
+uv run python scripts/qq_check.py --send "自检"   # 验证能否向目标群发消息（含重试与审计）
+# 退出码：0 通过 / 1 配置或网络问题 / 2 凭据被平台拒绝
+
+# 没有真实凭据也能验证协议层：
+uv run pytest -q          # 含 WebSocket 网关/worker 的本地假网关用例
 
 # 1) 配好 .env 中的 QQ 三项 + 管理员白名单，并打开 WebSocket 模式：
 #    QQ_WS_ENABLED=true
-cd service; uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 8000
 
 # 2) 看状态（ws_enabled 应为 true）
 curl -s http://127.0.0.1:8000/api/qq/status
 
-# 3) 群里 @机器人 发 /help，然后看审计拿到自己的 openid 再填 QQ_ADMIN_USER_IDS
+# 3) 群里 @机器人 发 /help，然后看审计确认事件与指令链路
 Get-Content service\data\audit.jsonl -Tail 20
 
 # 4) 可选：不走真实群，直接自造 webhook 报文验证指令链路
@@ -203,8 +211,13 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 4. **配置 IP 白名单**：填运行后端的机器的出口公网 IP；家用宽带 IP 变了要回来改，否则取 token / 发消息会失败（审计 `qq.token.failed` / `qq.send.failed`）。
 5. **开通群聊能力并加群**：按平台指引开通「群机器人」能力 → 群主/管理员在群设置里把机器人加进目标群（或走平台提供的沙箱群）。
 6. **拿 `group_openid`**：两种办法任选
-   - 平台后台的事件调试/日志里看机器人收到的第一条群消息；
-   - 或者：`QQ_TARGET_GROUP_OPENID` 先随便填一个，`QQ_WS_ENABLED=true` 起服务 → 群里 @机器人 发一句 `/help` → 审计 `qq.event.ignored` 的 `target` 就是真实 `group_openid` → 改回配置重启。
-7. **拿管理员 openid**：白名单先留空，群里 @机器人 发 `/help` → 审计 `qq.command.denied` 的 `extra.sender_id` → 填进 `QQ_ADMIN_USER_IDS`（逗号分隔）→ 重启。
+   - **推荐**：填好 AppID/AppSecret 后跑 `cd service && uv run python scripts/qq_check.py --watch 60`，
+     在群里 @机器人 发一句 `/help`，脚本会直接打印 `group_openid` 与发送者 openid（即第 7 步要的值）；
+   - 或者：平台后台的事件调试/日志里看机器人收到的第一条群消息；
+   - 或者：`QQ_TARGET_GROUP_OPENID` 先随便填一个，`QQ_WS_ENABLED=true` 起服务 → 群里 @机器人 发一句 `/help`
+     → 审计 `qq.event.ignored` 的 `target` 就是真实 `group_openid` → 改回配置重启。
+7. **拿管理员 openid**：同上（自检脚本一次就能打印两个值）；白名单先留空时，群里 @机器人 发 `/help`
+   → 审计 `qq.command.denied` 的 `extra.sender_id` → 填进 `QQ_ADMIN_USER_IDS`（逗号分隔）→ 重启。
+   注意：**必须**在 `.env` 里填真实值，自检脚本不会写 `.env`（AGENTS.md §7.3 禁止 agent 改 `.env`）。
 8. **开启 WebSocket 接入**：`.env` 设 `QQ_WS_ENABLED=true`（`QQ_WS_URL` 用默认值即可）→ 重启 → `/api/qq/status` 的 `ws_enabled` 为 `true`，审计出现 `qq.ws.ready` 即代表已连上并开始收事件。
 9. **验证**：群里发 `/status <某个买家ID>` 应收到状态回复；发 `/pause <买家ID>` 应收到「已暂停」并且该买家消息不再自动回复。
