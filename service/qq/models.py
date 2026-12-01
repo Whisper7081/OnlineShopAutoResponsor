@@ -93,6 +93,7 @@ class QQStatusView(BaseModel):
     group_configured: bool
     admin_count: int
     commands_ready: bool
+    ws_enabled: bool
 
 
 class QQEventResponse(BaseModel):

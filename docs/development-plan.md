@@ -1,4 +1,4 @@
-# 开发优先级计划
+﻿# 开发优先级计划
 
 > 结论先行：先做**「一条能跑通、能被人工随时掐断的合规回复闭环」**，再做**「人工接管与通知」**，最后做**「经营总结与看板」**。
 > 排序依据是**风险**（外部依赖不可控、对外沟通不可撤销），不是按模块清单从上往下抄。
@@ -84,16 +84,20 @@
   - `qq/commands.py` + `qq/events.py` + `qq/dispatcher.py` — `pause/resume/status/help` 解析、
     白名单校验（非白名单忽略并告警）、事件幂等去重（256 条窗口）、走 `SessionMachine` 切换状态
   - `qq/notify.py` — 三条通知链路模板（定制订单含图片 URL；捞人含原因与 `resume` 指令；告警注明不自动处置）
-  - `qq/runtime.py` — 配置装配：三项全空 = 关闭；半配置 = 启动失败
-  - `main.py` — `GET /api/qq/status`、`POST /api/qq/events`（webhook）、`/healthz.qq_configured`
+  - `qq/runtime.py` — 配置装配：三项全空 = 关闭；半配置 = 启动失败；token/HTTP 客户端与 WS 网关共用
+  - `qq/gateway.py` + `qq/ws_worker.py` + `qq/ingest.py` — **WebSocket 事件接入**（无公网时推荐）：
+    Hello→Identify(`intents=1<<25`)→心跳(op=1/op=11)→READY；断线优先 `op=6 Resume`，
+    `op=9`/4009 清 session，4006/4007/4008 作废 token 重连；webhook 与 WS 复用同一事件处理入口
+  - `main.py` — `GET /api/qq/status`（含 `ws_enabled`）、`POST /api/qq/events`（webhook）、
+    `/healthz.qq_configured`、`QQ_WS_ENABLED=true` 时启动/停止 WS worker
   - `pipeline.py` — 定制转发与捞人通知接入；`resume` 后把最近一条真人回复作为「口径基准」注入提示词
-  - `tests/test_qq_*.py` + `tests/fakes.py` — 83 个离线用例（MockTransport + 假客户端，不触网）
+  - `tests/test_qq_*.py` + `tests/fakes.py` — 95 个离线用例（MockTransport + 本地 `websockets` 假网关 + 假客户端，不触网）
 - `tests/` — 规则、护栏、LLM、状态机、管线、HTTP 启动校验、通道解析/映射、worker 隔离、钥匙串、Cookie 工具、供应商注册表/切换
 
 **验证（已实跑，不是推断）**：
 - `uv run ruff check .` → All checks passed
-- `uv run mypy .` → Success: no issues found in 35 source files
-- `uv run pytest` → **313 passed, 1 skipped**（skip = 非 Windows 分支用例；其中 QQ 相关 83 条）
+- `uv run mypy .` → Success: no issues found in 38 source files
+- `uv run pytest` → **325 passed, 1 skipped**（skip = 非 Windows 分支用例；其中 QQ 相关 95 条）
 - 真实入口冒烟（mock 后端）：`/healthz` 返回规则 sha 与 `xianyu_backend` → `/api/xianyu/status` 正常 →
   `POST /api/simulate/push` 入队后 **worker 真的走完整管线**；把 LLM 指向不可用端口时，
   观察到完整降级链：`message.recorded` → `session.pause(reason=llm_error…)` → `agent.escalated`
@@ -104,7 +108,8 @@
   未知名字返回 404；审计里同时有 `llm.failover` 与 `llm.switch`
 
 **未做（next）**：用真实账号跑 `scripts/xianyu_login.py` + `scripts/xianyu_probe.py` 校准推送字段（当前字段路径是依据库结构推断的假设）、填真实 LLM key 跑一次 `scripts/llm_check.py`、
-用真实 QQ Bot 凭据验证取 token + 群发送、QQ 回调的 Ed25519 签名校验（需先确认新增加密依赖）、桌面端、生产 Redis 开关（默认 `session_backend=memory`）。
+用真实 QQ Bot 凭据验证取 token + WebSocket 收事件 + 群发送（平台申请清单见 `docs/qq-bot.md` §10）、
+webhook 模式的 Ed25519 签名（仅当需要公网回调时，需先确认新增加密依赖）、桌面端、生产 Redis 开关（默认 `session_backend=memory`）。
 
 ## 7. 环境踩坑记录（可复用）
 
@@ -137,3 +142,4 @@
 
 > 已知风险提醒：pyxianyu 依赖社区逆向的私信协议，存在账号风控风险；**务必先用小号验证**，
 > 并保持桌面端/接口的一键暂停可用。`pyxianyu` 是可选 extra，默认不安装。
+

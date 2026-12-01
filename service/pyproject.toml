@@ -11,6 +11,8 @@ dependencies = [
     "redis>=5.0",
     "httpx>=0.27",
     "tenacity>=8.3",
+    # QQ 官方 Bot 的 WebSocket 接入（无公网回调场景）；uvicorn[standard] 也会带上，这里显式声明
+    "websockets>=13",
 ]
 
 [project.optional-dependencies]

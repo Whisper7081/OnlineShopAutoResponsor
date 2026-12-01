@@ -4,32 +4,41 @@
 - QQ 是**可选通知通道**：三项（AppID / AppSecret / 目标群 openid）全空 → 整体关闭，
   不影响服务启动与自动回复（本地开发不需要 QQ 凭据）；
 - 只配了一部分 → 启动即失败（`ConfigError`），不做静默降级；
-- 客户端可注入（测试用假实现，不触网）。
+- 客户端可注入（测试用假实现，不触网）；
+- token 缓存、发送客户端、WebSocket 网关**共用一个 AccessTokenManager 与 HTTP 客户端**，
+  避免重复取 token，也便于 401 / 4006 统一作废缓存。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import httpx
+
 from config import Settings
 from core.audit import AuditSink
 from qq.client import HttpQQBotClient, QQBotClient
 from qq.dispatcher import CommandDispatcher
 from qq.notify import QQGroupNotifier
+from qq.token import AccessTokenManager
 from session.machine import SessionMachine
 
 
 @dataclass(slots=True)
 class QQRuntime:
-    """QQ 通道的运行时句柄；`client` 由本对象负责关闭。"""
+    """QQ 通道的运行时句柄；`client` 与 `http` 由本对象负责关闭。"""
 
     client: QQBotClient
     notifier: QQGroupNotifier
     dispatcher: CommandDispatcher
     group_openid: str
+    token_manager: AccessTokenManager
+    http: httpx.AsyncClient | None = None
 
     async def aclose(self) -> None:
         await self.client.aclose()
+        if self.http is not None:
+            await self.http.aclose()
 
 
 def _qq_bot_fields(settings: Settings) -> list[str]:
@@ -57,12 +66,20 @@ def build_qq_runtime(
 
     settings.require_qq()
 
-    bot_client: QQBotClient = client if client is not None else HttpQQBotClient(
-        api_base=settings.qq_api_base,
-        group_openid=settings.qq_target_group_openid,
+    http = httpx.AsyncClient(timeout=settings.qq_send_timeout_seconds)
+    token_manager = AccessTokenManager(
         appid=settings.qq_bot_appid,
         secret=settings.qq_bot_secret.get_secret_value(),
         token_url=settings.qq_token_url,
+        http=http,
+        refresh_margin=settings.qq_token_refresh_margin_seconds,
+        audit=audit,
+    )
+    bot_client: QQBotClient = client if client is not None else HttpQQBotClient(
+        api_base=settings.qq_api_base,
+        group_openid=settings.qq_target_group_openid,
+        token_manager=token_manager,
+        http=http,
         audit=audit,
         max_attempts=settings.qq_max_send_attempts,
         text_limit=settings.qq_notify_text_limit,
@@ -85,4 +102,6 @@ def build_qq_runtime(
         notifier=notifier,
         dispatcher=dispatcher,
         group_openid=settings.qq_target_group_openid,
+        token_manager=token_manager,
+        http=http,
     )

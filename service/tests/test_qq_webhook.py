@@ -84,6 +84,43 @@ def test_partial_qq_config_fails_startup(
         pass
 
 
+def test_ws_enabled_without_qq_config_fails_startup(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    settings = settings_factory(qq_ws_enabled=True)
+    app = create_app(settings=settings, channel=MockXianyuChannel(), llm=FakeLLM([]))
+
+    with pytest.raises(ConfigError, match="QQ_WS_ENABLED"), TestClient(app):
+        pass
+
+
+def test_ws_enabled_runs_and_shuts_down_cleanly(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """QQ_WS_ENABLED=true 时启动应成功、状态可见，退出时后台任务能干净取消。"""
+    settings = settings_factory(
+        qq_bot_appid="app-1",
+        qq_bot_secret="sekret",
+        qq_target_group_openid=GROUP,
+        qq_admin_user_ids="admin-1",
+        qq_ws_enabled=True,
+        qq_ws_url="ws://127.0.0.1:9/websocket",  # 不可达，只验证生命周期
+        qq_token_url="http://127.0.0.1:9/token",
+        qq_send_timeout_seconds=1.0,
+    )
+    app = create_app(
+        settings=settings,
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+
+    with TestClient(app) as client:
+        status = client.get("/api/qq/status").json()
+        assert status["configured"] is True
+        assert status["ws_enabled"] is True
+
+
 def test_status_reports_configured(
     settings_factory: Callable[..., Settings],
 ) -> None:

@@ -1551,6 +1551,7 @@ dependencies = [
     { name = "redis" },
     { name = "tenacity" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -1577,6 +1578,7 @@ requires-dist = [
     { name = "redis", specifier = ">=5.0" },
     { name = "tenacity", specifier = ">=8.3" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+    { name = "websockets", specifier = ">=13" },
 ]
 provides-extras = ["xianyu"]
 

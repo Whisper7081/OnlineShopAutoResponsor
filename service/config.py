@@ -63,6 +63,12 @@ class Settings(BaseSettings):
     qq_send_timeout_seconds: float = 10.0
     # 单条群通知的最大字符数，超长截断（QQ 群消息有长度上限）
     qq_notify_text_limit: int = 800
+    # 事件接入方式：webhook 路由（POST /api/qq/events）始终可用；
+    # WebSocket 需要后端主动连官方网关，适合没有公网回调地址的本地部署。
+    qq_ws_enabled: bool = False
+    qq_ws_url: str = "wss://api.sgroup.qq.com/websocket"
+    # 订阅的事件 intent：群聊@机器人/单聊 = 1<<25；频道消息 = 1<<30（可按位叠加）
+    qq_ws_intents: int = 1 << 25
 
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）

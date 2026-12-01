@@ -1,16 +1,18 @@
 # QQ 官方 Bot 接入说明（`service/qq/`）
 
 > 只走 QQ 官方 Bot API，**不使用任何第三方逆向 QQ 协议**（AGENTS.md §5.8 / §7.3）。
-> 本文覆盖：配置、会话指令、三条通知链路、webhook 部署现状、审计事件、排障与遗留项。
+> 本文覆盖：平台申请清单、配置、会话指令、三条通知链路、事件接收（WebSocket / webhook）、
+> 审计事件、排障与遗留项。
 
 ## 1. 能做什么 / 不做什么
 
 | 能力 | 现状 |
 |---|---|
 | 主动把「定制订单 / 捞人 / 异常告警」推到运营群 | ✅ 已实现（`qq.notify`） |
-| 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（`POST /api/qq/events` + 白名单） |
+| 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（WebSocket 或 `POST /api/qq/events` + 白名单） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
-| 接收官方事件推送（webhook） | ⚠️ 已实现报文解析与指令执行；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
+| **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
+| webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
 | 主动消息额度 / 被动回复（`msg_id`） | ⚠️ 当前按「主动消息」发送，未携带被动回复 `msg_id`；高频推送需先确认官方额度 |
 | 发送图片消息 | ❌ 未实现（定制转发目前输出图片 URL 文本） |
 
@@ -30,15 +32,19 @@
 | `QQ_MAX_SEND_ATTEMPTS` | 否 | 发送尝试次数，默认 3（硬上限也是 3） |
 | `QQ_SEND_TIMEOUT_SECONDS` | 否 | 单次 HTTP 超时，默认 10s |
 | `QQ_NOTIFY_TEXT_LIMIT` | 否 | 单条通知最大字符数，默认 800，超长截断 |
+| `QQ_WS_ENABLED` | 否 | `true` = 启动后主动连官方 WebSocket 网关收事件（**没有公网回调时用这个**）；默认 `false` |
+| `QQ_WS_URL` | 否 | 网关地址，默认 `wss://api.sgroup.qq.com/websocket` |
+| `QQ_WS_INTENTS` | 否 | 订阅的事件位：群聊/单聊 `1<<25 = 33554432`（默认）；频道消息 `1<<30`，可叠加 |
 
 \* 三项**必须同时配置**：全空 → QQ 通知整体关闭（本地开发不需要 QQ 凭据，服务照常启动）；
 只配了一部分 → 启动失败并报 `QQ Bot 配置不完整，缺少: ...`（不做静默降级）。
+`QQ_WS_ENABLED=true` 但三项没配 → 同样启动失败并明确报错。
 
 判断是否就绪：
 
 ```bash
 curl -s http://127.0.0.1:8000/healthz       # qq_configured
-curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / admin_count / commands_ready
+curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / admin_count / commands_ready / ws_enabled
 ```
 
 > `QQ_ADMIN_USER_IDS` 用的是群成员 openid（官方事件里的 `author.member_openid`），不是 QQ 号。
@@ -77,7 +83,29 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 通知失败：客户端内部重试 ≤3 次；仍失败 → 审计 `qq.send.failed`，通知器再记一条 `qq.notify`（`result=failed`），**不抛异常**，买家侧回复不受影响。
 若通知实现意外抛异常，管线会兜底写 `notify.error` 审计并继续。
 
-## 5. 事件接收（webhook）
+## 5. 事件接收（两种方式，二选一）
+
+两条路复用同一套业务处理（`qq/ingest.py`）：解析 → 只认目标群 → 白名单/去重/状态机 → 回复发回群。
+
+### 5.1 WebSocket（推荐：本地/家用电脑，无需公网）
+
+`QQ_WS_ENABLED=true` 后，服务启动即由 `qq/gateway.py` 主动连接官方网关：
+
+```
+连接 wss://api.sgroup.qq.com/websocket
+  ← op=10 Hello（heartbeat_interval）
+  → op=2 Identify（token="QQBot {access_token}", intents=1<<25, shard=[0,1]）
+  ← op=0 READY（session_id，事件开始）
+  → op=1 心跳（每 heartbeat_interval）   ← op=11 回执
+  ← op=0 GROUP_AT_MESSAGE_CREATE（群 @机器人 消息）
+断线：优先 op=6 Resume（session_id + 最后 seq）；op=9 / 关闭码 4009 → 清 session 重新 Identify；
+     关闭码 4006/4007/4008 → 作废 token 缓存后重连；重连退避 1s 起、上限 30s。
+```
+
+无需公网地址、无需 Ed25519 签名；`op=13` 只存在于 webhook 模式。
+状态与连接过程都可在审计里看到（`qq.ws.connected / identified / ready / closed / error / token_failed`）。
+
+### 5.2 Webhook（需要公网 HTTPS）
 
 `POST /api/qq/events`，请求体是官方回调报文：
 
@@ -85,14 +113,14 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 {"op":0,"id":"...","t":"GROUP_AT_MESSAGE_CREATE","d":{"id":"...","content":"/pause buyer-1","group_openid":"...","author":{"member_openid":"...","id":"..."}}}
 ```
 
-处理逻辑：`qq/events.py` 解析 → `qq/dispatcher.py` 白名单/去重/状态机 → 返回文本由 webhook 接口发回群里；响应体 `{ok, handled, replied, reason}`。
+响应体 `{ok, handled, replied, reason}`。
 
 **现状与安全边界**
 
-1. 需要把本服务的 `/api/qq/events` 暴露到公网（QQ 开放平台要求 HTTPS 回调地址），本机开发可用内网穿透；服务本身不提供公网入口。
-2. 官方在配置回调地址时会发 `op=13` 校验事件，需要对 `plain_token` 做 **Ed25519 签名**回包。当前未实现（需要新增加密依赖，按 AGENTS.md §5.8 需先确认），接口返回 **HTTP 501** 并写审计 `qq.webhook.validation`，**不会假装成功**。
-3. 在签名校验补齐之前，webhook 的安全性由两道业务约束兜底：只接受 `QQ_TARGET_GROUP_OPENID` 群的事件、只执行 `QQ_ADMIN_USER_IDS` 白名单成员的指令；其余一律忽略并审计。**不要**在没有签名校验的情况下把该接口暴露给非受信网络并配置宽松白名单。
-4. 本地联调（无公网回调）可直接 POST 模拟报文，见 §7。
+1. 需要把 `/api/qq/events` 暴露到公网（官方要求 HTTPS 回调地址），本机开发需内网穿透。
+2. 官方配置回调地址时会发 `op=13` 校验事件，需要对 `plain_token` 做 **Ed25519 签名**回包。当前未实现（需新增加密依赖，按 AGENTS.md §5.8 需先确认），接口返回 **HTTP 501** 并写审计 `qq.webhook.validation`，**不会假装成功** → 因此**目前 webhook 模式还接不通平台**，请用 WebSocket 模式。
+3. 在签名校验补齐之前，webhook 的安全性由两道业务约束兜底：只接受 `QQ_TARGET_GROUP_OPENID` 群的事件、只执行 `QQ_ADMIN_USER_IDS` 白名单成员的指令；其余忽略并审计。**不要**在没有签名校验时把该接口暴露给非受信网络并配置宽松白名单。
+4. 本地联调（无公网、无凭据）可直接 POST 模拟报文，见 §7。
 
 ## 6. 审计事件一览
 
@@ -111,6 +139,9 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `qq.command.duplicate` | 重复事件被去重 | `summary=event_id` |
 | `qq.event.ignored` | 非目标群 / 不支持的事件类型 | `summary` |
 | `qq.webhook.validation` | 收到 op=13 回调校验 | `result=unsupported` |
+| `qq.ws.connected` / `qq.ws.identified` / `qq.ws.ready` | WebSocket 连接、鉴权、READY | `op`（2=Identify / 6=Resume） |
+| `qq.ws.closed` / `qq.ws.reconnect` | 正常关闭重连 / 服务端要求重连(op=7) | — |
+| `qq.ws.token_failed` / `qq.ws.error` / `qq.ws.event_error` | 取 token 失败 / 连接异常 / 单条事件处理失败 | `close_code`、`summary` |
 | `notify.error` | 通知实现意外抛异常 | `summary` |
 
 `session.pause` / `session.resume` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command`），满足「状态切换必须落审计」。
@@ -118,18 +149,22 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 ## 7. 本地联调
 
 ```powershell
-# 1) 配好 .env 中的 QQ 三项 + 管理员白名单（可从 QQ_TARGET_GROUP_OPENID 只填目标群；
-#    没有真实凭据时也可以在测试里注入假客户端，见 tests/test_qq_webhook.py）
+# 0) 没有真实凭据也能验证协议层：
+cd service; uv run pytest -q          # 含 WebSocket 网关/worker 的本地假网关用例
+
+# 1) 配好 .env 中的 QQ 三项 + 管理员白名单，并打开 WebSocket 模式：
+#    QQ_WS_ENABLED=true
 cd service; uv run uvicorn main:app --reload --port 8000
 
-# 2) 看状态
+# 2) 看状态（ws_enabled 应为 true）
 curl -s http://127.0.0.1:8000/api/qq/status
 
-# 3) 模拟群里发 /pause buyer-1（注意用 UTF-8 体，PowerShell 的 Invoke-RestMethod 会弄坏中文）
-node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:0,id:'t1',t:'GROUP_AT_MESSAGE_CREATE',d:{id:'e1',content:'/pause buyer-1',group_openid:process.env.QQ_GROUP,author:{member_openid:process.env.QQ_ADMIN}}})}).then(r=>r.json()).then(console.log)"
-
-# 4) 看审计
+# 3) 群里 @机器人 发 /help，然后看审计拿到自己的 openid 再填 QQ_ADMIN_USER_IDS
 Get-Content service\data\audit.jsonl -Tail 20
+
+# 4) 可选：不走真实群，直接自造 webhook 报文验证指令链路
+#    （注意用 UTF-8 体，PowerShell 的 Invoke-RestMethod 会弄坏中文）
+node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:0,id:'t1',t:'GROUP_AT_MESSAGE_CREATE',d:{id:'e1',content:'/pause buyer-1',group_openid:process.env.QQ_GROUP,author:{member_openid:process.env.QQ_ADMIN}}})}).then(r=>r.json()).then(console.log)"
 ```
 
 ## 8. 测试覆盖（`service/tests/test_qq_*.py`）
@@ -142,14 +177,34 @@ Get-Content service\data\audit.jsonl -Tail 20
 | `test_qq_dispatcher.py` | 白名单拒绝+告警、幂等去重与窗口、状态机联动、口径基准回复、拒绝不抛异常 |
 | `test_qq_notify.py` | 三类模板必含要素、截断、发送失败/异常落审计 |
 | `test_qq_pipeline.py` | 定制转发、捞人报告、通知故障隔离、真人回复口径基准注入 |
-| `test_qq_webhook.py` | 未配置 409、半配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略 |
+| `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略、WS 启停生命周期 |
+| `test_qq_gateway.py` | 本地假网关下的 Hello/Identify/心跳、事件产出、断线 Resume、4006 换 token、token 失败重试、网关→worker 端到端 |
+| `test_qq_ws_worker.py` | 事件过滤（READY/进群通知跳过）、非目标群忽略、单条事件失败不影响后续 |
 
-全部离线运行（`httpx.MockTransport` + 假客户端），不需要真实 AppID/AppSecret 与网络。
+全部离线运行（`httpx.MockTransport` + 本地 `websockets` 假网关 + 假客户端），不需要真实 AppID/AppSecret 与公网。
 
 ## 9. 遗留 / 下一步
 
-1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先向维护者确认后再加。
+1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：只有走 webhook 模式时需要，需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先确认后再加；在那之前请用 WebSocket 模式。
 2. **被动回复**：用触发消息的 `msg_id` + `msg_seq` 走被动回复，可回避主动消息额度限制，并让指令回复与提问成对。
 3. **图片消息**：定制转发的图片改为官方 `rich_media` / 上传接口发送，而不是只给 URL。
 4. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
 5. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
+
+## 10. 附：平台申请操作清单（首次接入）
+
+> 平台菜单名以 QQ 开放平台实际界面为准（https://q.qq.com），下面只列要做的事与拿到的值。
+
+1. **注册开发者**：QQ 开放平台登录 → 开发者资质（个人/企业按平台要求提交）→ 审核通过。
+2. **创建机器人应用**：类型选「QQ 群机器人」（群聊场景）。
+3. **记录凭据**（只写进 `service/.env`，不要贴到对话/仓库/日志）：
+   - `AppID` → `QQ_BOT_APPID`
+   - `AppSecret` → `QQ_BOT_SECRET`（可重置；重置后要改 `.env` 并重启）
+4. **配置 IP 白名单**：填运行后端的机器的出口公网 IP；家用宽带 IP 变了要回来改，否则取 token / 发消息会失败（审计 `qq.token.failed` / `qq.send.failed`）。
+5. **开通群聊能力并加群**：按平台指引开通「群机器人」能力 → 群主/管理员在群设置里把机器人加进目标群（或走平台提供的沙箱群）。
+6. **拿 `group_openid`**：两种办法任选
+   - 平台后台的事件调试/日志里看机器人收到的第一条群消息；
+   - 或者：`QQ_TARGET_GROUP_OPENID` 先随便填一个，`QQ_WS_ENABLED=true` 起服务 → 群里 @机器人 发一句 `/help` → 审计 `qq.event.ignored` 的 `target` 就是真实 `group_openid` → 改回配置重启。
+7. **拿管理员 openid**：白名单先留空，群里 @机器人 发 `/help` → 审计 `qq.command.denied` 的 `extra.sender_id` → 填进 `QQ_ADMIN_USER_IDS`（逗号分隔）→ 重启。
+8. **开启 WebSocket 接入**：`.env` 设 `QQ_WS_ENABLED=true`（`QQ_WS_URL` 用默认值即可）→ 重启 → `/api/qq/status` 的 `ws_enabled` 为 `true`，审计出现 `qq.ws.ready` 即代表已连上并开始收事件。
+9. **验证**：群里发 `/status <某个买家ID>` 应收到状态回复；发 `/pause <买家ID>` 应收到「已暂停」并且该买家消息不再自动回复。

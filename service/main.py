@@ -25,9 +25,12 @@ from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, JsonlAuditLog
 from pipeline import OutcomeStatus, SupportAgent
 from qq.client import QQBotClient
-from qq.events import VALIDATION_OP, parse_command_event
+from qq.events import VALIDATION_OP
+from qq.gateway import QQGateway
+from qq.ingest import handle_event
 from qq.models import QQEventResponse, QQStatusView, QQWebhookEvent
 from qq.runtime import QQRuntime, build_qq_runtime
+from qq.ws_worker import QQWebSocketWorker
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
@@ -230,6 +233,26 @@ def create_app(
         app.state.worker_task = InboundWorker(
             channel=chat_channel, agent=app.state.agent, audit=audit
         ).start()
+        # WebSocket 事件接入（无公网回调地址时使用）；不开启则只用 webhook 路由
+        qq_ws_task: asyncio.Task[None] | None = None
+        qq_ws_worker: QQWebSocketWorker | None = None
+        if resolved.qq_ws_enabled:
+            if qq_runtime is None:
+                raise ConfigError(
+                    "QQ_WS_ENABLED=true 但 QQ Bot 未配置"
+                    "（需要 QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）"
+                )
+            qq_ws_worker = QQWebSocketWorker(
+                gateway=QQGateway(
+                    token_provider=qq_runtime.token_manager,
+                    url=resolved.qq_ws_url,
+                    intents=resolved.qq_ws_intents,
+                    audit=audit,
+                ),
+                runtime=qq_runtime,
+                audit=audit,
+            )
+            qq_ws_task = qq_ws_worker.start()
         try:
             yield
         finally:
@@ -237,6 +260,9 @@ def create_app(
             if isinstance(worker_task, asyncio.Task):
                 await InboundWorker.stop(worker_task)
             await chat_channel.close()
+            if qq_ws_worker is not None and qq_ws_task is not None:
+                qq_ws_worker.stop()
+                await QQWebSocketWorker.stop_task(qq_ws_task)
             if qq_runtime is not None:
                 await qq_runtime.aclose()
             aclose = getattr(llm_client, "aclose", None)
@@ -295,14 +321,16 @@ def create_app(
             group_configured=bool(resolved.qq_target_group_openid.strip()),
             admin_count=len(resolved.qq_admin_ids),
             commands_ready=runtime is not None and runtime.dispatcher.admin_count > 0,
+            ws_enabled=resolved.qq_ws_enabled,
         )
 
     @app.post("/api/qq/events")
     async def qq_events(request: Request, payload: QQWebhookEvent) -> QQEventResponse:
-        """QQ 事件回调：群 @机器人 消息里的 pause/resume/status 指令。
+        """QQ 事件回调（webhook 接入方式）。
 
         不做签名校验（官方 Ed25519 验证需额外依赖，见 docs/qq-bot.md），
         因此只接受**配置的目标群**、且发送者必须在 QQ_ADMIN_USER_IDS 白名单内。
+        没有公网回调地址时改用 `QQ_WS_ENABLED=true` 的 WebSocket 接入。
         """
         runtime = _qq(request)
         if runtime is None:
@@ -326,41 +354,7 @@ def create_app(
                 detail="回调地址校验需要 Ed25519 签名，当前版本未实现（见 docs/qq-bot.md）",
             )
 
-        event = parse_command_event(payload)
-        if event is None:
-            audit.write(
-                AuditEntry(
-                    event="qq.event.ignored",
-                    actor="qq",
-                    summary=f"不支持的事件 op={payload.op} t={payload.t or '-'}",
-                    result="skipped",
-                )
-            )
-            return QQEventResponse(ok=True, handled=False, reason="unsupported_event")
-
-        if event.group_openid != runtime.group_openid:
-            # 只处理配置的目标群，其它群的消息一律不执行
-            audit.write(
-                AuditEntry(
-                    event="qq.event.ignored",
-                    actor=f"qq:{event.sender_id}",
-                    target=event.group_openid,
-                    summary="非目标群的消息，已忽略",
-                    result="skipped",
-                )
-            )
-            return QQEventResponse(ok=True, handled=False, reason="other_group")
-
-        outcome = await runtime.dispatcher.handle(event)
-        replied = False
-        if outcome.reply:
-            sent = await runtime.client.send_group_message(
-                outcome.reply, group_openid=event.group_openid
-            )
-            replied = sent.ok
-        return QQEventResponse(
-            ok=True, handled=outcome.handled, replied=replied, reason=outcome.reason
-        )
+        return await handle_event(runtime=runtime, audit=audit, payload=payload)
 
     @app.get("/api/xianyu/status")
     async def xianyu_status(request: Request) -> ChannelStatus:
