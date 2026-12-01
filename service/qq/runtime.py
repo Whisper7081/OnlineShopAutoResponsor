@@ -1,0 +1,88 @@
+"""QQ 运行时装配：把配置、客户端、通知器、指令派发器拼成一个可注入对象。
+
+装配原则（见 docs/qq-bot.md）：
+- QQ 是**可选通知通道**：三项（AppID / AppSecret / 目标群 openid）全空 → 整体关闭，
+  不影响服务启动与自动回复（本地开发不需要 QQ 凭据）；
+- 只配了一部分 → 启动即失败（`ConfigError`），不做静默降级；
+- 客户端可注入（测试用假实现，不触网）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from config import Settings
+from core.audit import AuditSink
+from qq.client import HttpQQBotClient, QQBotClient
+from qq.dispatcher import CommandDispatcher
+from qq.notify import QQGroupNotifier
+from session.machine import SessionMachine
+
+
+@dataclass(slots=True)
+class QQRuntime:
+    """QQ 通道的运行时句柄；`client` 由本对象负责关闭。"""
+
+    client: QQBotClient
+    notifier: QQGroupNotifier
+    dispatcher: CommandDispatcher
+    group_openid: str
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
+
+def _qq_bot_fields(settings: Settings) -> list[str]:
+    """返回已填写的 Bot 三项配置名（用于判断「全空 / 部分配置」）。"""
+    present: list[str] = []
+    if settings.qq_bot_appid.strip():
+        present.append("QQ_BOT_APPID")
+    if settings.qq_bot_secret.get_secret_value().strip():
+        present.append("QQ_BOT_SECRET")
+    if settings.qq_target_group_openid.strip():
+        present.append("QQ_TARGET_GROUP_OPENID")
+    return present
+
+
+def build_qq_runtime(
+    settings: Settings,
+    *,
+    machine: SessionMachine,
+    audit: AuditSink,
+    client: QQBotClient | None = None,
+) -> QQRuntime | None:
+    """按配置装配 QQ 通道；未配置返回 None，部分配置抛 ConfigError。"""
+    if not _qq_bot_fields(settings):
+        return None
+
+    settings.require_qq()
+
+    bot_client: QQBotClient = client if client is not None else HttpQQBotClient(
+        api_base=settings.qq_api_base,
+        group_openid=settings.qq_target_group_openid,
+        appid=settings.qq_bot_appid,
+        secret=settings.qq_bot_secret.get_secret_value(),
+        token_url=settings.qq_token_url,
+        audit=audit,
+        max_attempts=settings.qq_max_send_attempts,
+        text_limit=settings.qq_notify_text_limit,
+        timeout=settings.qq_send_timeout_seconds,
+    )
+    notifier = QQGroupNotifier(
+        client=bot_client,
+        group_openid=settings.qq_target_group_openid,
+        audit=audit,
+        text_limit=settings.qq_notify_text_limit,
+    )
+    dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=settings.qq_admin_ids,
+        audit=audit,
+        notifier=notifier,
+    )
+    return QQRuntime(
+        client=bot_client,
+        notifier=notifier,
+        dispatcher=dispatcher,
+        group_openid=settings.qq_target_group_openid,
+    )

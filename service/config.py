@@ -52,7 +52,17 @@ class Settings(BaseSettings):
     qq_bot_secret: SecretStr = SecretStr("")
     qq_target_group_openid: str = ""
     qq_admin_user_ids: str = ""
-    qq_api_base: str = "https://bots.qq.com"
+    # 发消息的 API 域名（注意与取 token 的 bots.qq.com 不同）
+    qq_api_base: str = "https://api.sgroup.qq.com"
+    # 取 AppAccessToken 的地址
+    qq_token_url: str = "https://bots.qq.com/app/getAppAccessToken"
+    # token 提前刷新的安全余量（秒），避免临界过期
+    qq_token_refresh_margin_seconds: float = 60.0
+    # 群消息发送最多尝试次数；硬性上限 3（见 AGENTS.md §5.7）
+    qq_max_send_attempts: int = 3
+    qq_send_timeout_seconds: float = 10.0
+    # 单条群通知的最大字符数，超长截断（QQ 群消息有长度上限）
+    qq_notify_text_limit: int = 800
 
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）
@@ -86,6 +96,20 @@ class Settings(BaseSettings):
             raise ConfigError("缺少 LLM_BASE_URL")
         if not self.llm_model.strip():
             raise ConfigError("缺少 LLM_MODEL")
+
+    def require_qq(self) -> None:
+        """QQ Bot 启动校验：三项必须齐全，半配置一律启动失败，不做静默降级。"""
+        missing = [
+            name
+            for name, value in (
+                ("QQ_BOT_APPID", self.qq_bot_appid.strip()),
+                ("QQ_BOT_SECRET", self.qq_bot_secret.get_secret_value().strip()),
+                ("QQ_TARGET_GROUP_OPENID", self.qq_target_group_openid.strip()),
+            )
+            if not value
+        ]
+        if missing:
+            raise ConfigError("QQ Bot 配置不完整，缺少: " + ", ".join(missing))
 
 
 @lru_cache(maxsize=1)

@@ -1,0 +1,167 @@
+"""QQ 群通知实现：捞人报告 / 定制订单转发 / 异常告警。
+
+三条链路对应 `core.notify.Notifier`，格式化与发送都在这里；
+发送结果落审计（`qq.notify`），失败只返回 False —— 通知通道不能打断主链路。
+"""
+
+from __future__ import annotations
+
+from core.audit import AuditEntry, AuditSink
+from core.notify import AlertNotice, CustomizationNotice, EscalationNotice
+from qq.client import QQBotClient
+
+#: 审计摘要上限。
+SUMMARY_LIMIT = 120
+#: 单条通知最多列出的图片数量，避免消息过长。
+MAX_LISTED_IMAGES = 3
+
+
+def _truncate(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 0)] + "…"
+
+
+def _nick(nick: str) -> str:
+    return nick.strip() or "（昵称未获取）"
+
+
+def format_customization(notice: CustomizationNotice, *, text_limit: int = 800) -> str:
+    """定制订单转发模板：只描述事实，不替人工做价格/交期判断。"""
+    lines = [
+        "【定制订单】需要人工跟进",
+        f"买家：{_nick(notice.buyer_nick)}（{notice.buyer_id}）",
+        f"商品ID：{notice.item_id or '未提供'}",
+        f"买家说：{notice.text.strip() or '（仅发送了图片/附件）'}",
+    ]
+    if notice.image_urls:
+        lines.append(f"图片：{len(notice.image_urls)} 张")
+        lines.extend(f"- {url}" for url in notice.image_urls[:MAX_LISTED_IMAGES])
+        if len(notice.image_urls) > MAX_LISTED_IMAGES:
+            lines.append(f"- 其余 {len(notice.image_urls) - MAX_LISTED_IMAGES} 张省略")
+    lines.append("建议：请人工确认定制细节与报价；Agent 不承诺价格与交期。")
+    return _truncate("\n".join(lines), text_limit)
+
+
+def format_escalation(notice: EscalationNotice, *, text_limit: int = 800) -> str:
+    """捞人报告模板：说清为什么需要人接管、怎么恢复。"""
+    lines = [
+        "【捞人】自动回复已暂停，请人工接管",
+        f"买家：{_nick(notice.buyer_nick)}（{notice.buyer_id}）",
+        f"商品ID：{notice.item_id or '未提供'}",
+        f"原因：{notice.reason}",
+        f"最后一条：{notice.last_message.strip() or '（无）'}",
+        f"恢复方式：群里发送 resume {notice.buyer_id}",
+    ]
+    return _truncate("\n".join(lines), text_limit)
+
+
+def format_alert(notice: AlertNotice, *, text_limit: int = 800) -> str:
+    """异常告警模板：仅告警，明确要求人工确认。"""
+    lines = [f"【告警】{notice.title}"]
+    if notice.detail:
+        lines.append(notice.detail.strip())
+    if notice.target:
+        lines.append(f"对象：{notice.target}")
+    lines.append("说明：仅告警，不自动处置，请人工确认。")
+    return _truncate("\n".join(lines), text_limit)
+
+
+class QQGroupNotifier:
+    """`Notifier` 的 QQ 群实现。"""
+
+    def __init__(
+        self,
+        *,
+        client: QQBotClient,
+        group_openid: str,
+        audit: AuditSink,
+        text_limit: int = 800,
+    ) -> None:
+        if not group_openid:
+            raise ValueError("group_openid 不能为空，无法确定通知目标群")
+        self._client = client
+        self._group_openid = group_openid
+        self._audit = audit
+        self._text_limit = text_limit
+
+    @property
+    def group_openid(self) -> str:
+        return self._group_openid
+
+    # ------------------------------------------------------------------ 三条链路
+    async def send_customization(self, notice: CustomizationNotice) -> bool:
+        return await self._send(
+            kind="customization",
+            text=format_customization(notice, text_limit=self._text_limit),
+            target=notice.buyer_id,
+        )
+
+    async def send_escalation(self, notice: EscalationNotice) -> bool:
+        return await self._send(
+            kind="escalation",
+            text=format_escalation(notice, text_limit=self._text_limit),
+            target=notice.buyer_id,
+        )
+
+    async def send_alert(self, notice: AlertNotice) -> bool:
+        return await self._send(
+            kind="alert",
+            text=format_alert(notice, text_limit=self._text_limit),
+            target=notice.target or notice.kind,
+        )
+
+    # ------------------------------------------------------------------ 内部
+    async def _send(self, *, kind: str, text: str, target: str) -> bool:
+        try:
+            outcome = await self._client.send_group_message(
+                text, group_openid=self._group_openid
+            )
+        except Exception as exc:  # 通知失败绝不能抛进管线；按失败落审计
+            detail = f"{type(exc).__name__}: {exc}"
+            self._write(
+                kind=kind,
+                target=target,
+                result="failed",
+                summary=detail[:SUMMARY_LIMIT],
+                attempts=0,
+                error=detail,
+            )
+            return False
+
+        self._write(
+            kind=kind,
+            target=target,
+            result="ok" if outcome.ok else "failed",
+            summary=text.splitlines()[0] if text else kind,
+            attempts=outcome.attempts,
+            error=outcome.error,
+        )
+        return outcome.ok
+
+    def _write(
+        self,
+        *,
+        kind: str,
+        target: str,
+        result: str,
+        summary: str,
+        attempts: int,
+        error: str | None,
+    ) -> None:
+        self._audit.write(
+            AuditEntry(
+                event="qq.notify",
+                actor="notifier",
+                target=target,
+                summary=summary[:SUMMARY_LIMIT],
+                result=result,
+                extra={
+                    "kind": kind,
+                    "attempts": str(attempts),
+                    "error": (error or "")[:SUMMARY_LIMIT],
+                },
+            )
+        )

@@ -22,8 +22,12 @@ from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.rules import ReplyRules, load_reply_rules
 from config import ConfigError, Settings, get_settings
-from core.audit import JsonlAuditLog
+from core.audit import AuditEntry, AuditSink, JsonlAuditLog
 from pipeline import OutcomeStatus, SupportAgent
+from qq.client import QQBotClient
+from qq.events import VALIDATION_OP, parse_command_event
+from qq.models import QQEventResponse, QQStatusView, QQWebhookEvent
+from qq.runtime import QQRuntime, build_qq_runtime
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
@@ -42,6 +46,7 @@ class HealthResponse(BaseModel):
     session_backend: str
     xianyu_backend: str
     llm_active: str
+    qq_configured: bool
 
 
 class ChannelStatus(BaseModel):
@@ -167,6 +172,7 @@ def create_app(
     store: SessionStore | None = None,
     llm: LLMClient | None = None,
     llm_factory: Callable[[ProviderSpec], LLMClient] | None = None,
+    qq_client: QQBotClient | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
 
@@ -180,6 +186,11 @@ def create_app(
         session_store = store if store is not None else _build_store(resolved)
         machine = SessionMachine(
             session_store, audit, history_limit=resolved.session_history_limit
+        )
+        # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
+        # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
+        qq_runtime = build_qq_runtime(
+            resolved, machine=machine, audit=audit, client=qq_client
         )
         chat_channel = channel if channel is not None else _build_channel(resolved)
         await chat_channel.connect()
@@ -203,6 +214,8 @@ def create_app(
         app.state.channel = chat_channel
         app.state.session_store = session_store
         app.state.llm_registry = registry
+        app.state.audit = audit
+        app.state.qq = qq_runtime
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -211,6 +224,7 @@ def create_app(
             rules=rules,
             llm=llm_client,
             audit=audit,
+            notifier=qq_runtime.notifier if qq_runtime is not None else None,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(
@@ -223,6 +237,8 @@ def create_app(
             if isinstance(worker_task, asyncio.Task):
                 await InboundWorker.stop(worker_task)
             await chat_channel.close()
+            if qq_runtime is not None:
+                await qq_runtime.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -235,6 +251,9 @@ def create_app(
     def _machine(request: Request) -> SessionMachine:
         return cast(SessionMachine, request.app.state.machine)
 
+    def _qq(request: Request) -> QQRuntime | None:
+        return cast(QQRuntime | None, getattr(request.app.state, "qq", None))
+
     # ------------------------------------------------------------- 路由
     @app.get("/healthz")
     async def healthz(request: Request) -> HealthResponse:
@@ -246,6 +265,7 @@ def create_app(
             session_backend=resolved.session_backend,
             xianyu_backend=resolved.xianyu_backend,
             llm_active=registry.active_name if registry is not None else "injected",
+            qq_configured=_qq(request) is not None,
         )
 
     @app.get("/api/llm/providers")
@@ -265,6 +285,82 @@ def create_app(
         except ConfigError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return _providers_view(registry)
+
+    @app.get("/api/qq/status")
+    async def qq_status(request: Request) -> QQStatusView:
+        runtime = _qq(request)
+        return QQStatusView(
+            configured=runtime is not None,
+            api_base=resolved.qq_api_base,
+            group_configured=bool(resolved.qq_target_group_openid.strip()),
+            admin_count=len(resolved.qq_admin_ids),
+            commands_ready=runtime is not None and runtime.dispatcher.admin_count > 0,
+        )
+
+    @app.post("/api/qq/events")
+    async def qq_events(request: Request, payload: QQWebhookEvent) -> QQEventResponse:
+        """QQ 事件回调：群 @机器人 消息里的 pause/resume/status 指令。
+
+        不做签名校验（官方 Ed25519 验证需额外依赖，见 docs/qq-bot.md），
+        因此只接受**配置的目标群**、且发送者必须在 QQ_ADMIN_USER_IDS 白名单内。
+        """
+        runtime = _qq(request)
+        if runtime is None:
+            raise HTTPException(
+                status_code=409,
+                detail="QQ Bot 未配置（QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）",
+            )
+
+        audit = cast(AuditSink, request.app.state.audit)
+        if payload.op == VALIDATION_OP:
+            audit.write(
+                AuditEntry(
+                    event="qq.webhook.validation",
+                    actor="qq",
+                    summary="收到回调地址校验事件（op=13），当前未实现 Ed25519 签名",
+                    result="unsupported",
+                )
+            )
+            raise HTTPException(
+                status_code=501,
+                detail="回调地址校验需要 Ed25519 签名，当前版本未实现（见 docs/qq-bot.md）",
+            )
+
+        event = parse_command_event(payload)
+        if event is None:
+            audit.write(
+                AuditEntry(
+                    event="qq.event.ignored",
+                    actor="qq",
+                    summary=f"不支持的事件 op={payload.op} t={payload.t or '-'}",
+                    result="skipped",
+                )
+            )
+            return QQEventResponse(ok=True, handled=False, reason="unsupported_event")
+
+        if event.group_openid != runtime.group_openid:
+            # 只处理配置的目标群，其它群的消息一律不执行
+            audit.write(
+                AuditEntry(
+                    event="qq.event.ignored",
+                    actor=f"qq:{event.sender_id}",
+                    target=event.group_openid,
+                    summary="非目标群的消息，已忽略",
+                    result="skipped",
+                )
+            )
+            return QQEventResponse(ok=True, handled=False, reason="other_group")
+
+        outcome = await runtime.dispatcher.handle(event)
+        replied = False
+        if outcome.reply:
+            sent = await runtime.client.send_group_message(
+                outcome.reply, group_openid=event.group_openid
+            )
+            replied = sent.ok
+        return QQEventResponse(
+            ok=True, handled=outcome.handled, replied=replied, reason=outcome.reason
+        )
 
     @app.get("/api/xianyu/status")
     async def xianyu_status(request: Request) -> ChannelStatus:

@@ -21,6 +21,7 @@ from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.rules import ReplyRules, build_system_prompt
 from config import Settings
 from core.audit import AuditEntry, AuditSink
+from core.notify import CustomizationNotice, EscalationNotice, Notifier
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, ChatRole, SessionState
 from session.store import SessionStore
@@ -76,6 +77,15 @@ def _format_message(message: ChatMessage) -> str:
     return f"{who}：{message.text}"
 
 
+def _format_human_baseline(message: ChatMessage) -> str:
+    """人工接管后的口径基准：resume 后自动回复必须与之保持一致（AGENTS.md §5.7）。"""
+    return (
+        "[口径基准] 最近一条真人客服回复（人工接管期间发出）：\n"
+        f"{message.text}\n"
+        "要求：与上述口径保持一致，不得矛盾、不得重复承诺，也不得推翻真人已给出的答复。"
+    )
+
+
 class SupportAgent:
     def __init__(
         self,
@@ -87,6 +97,7 @@ class SupportAgent:
         rules: ReplyRules,
         llm: LLMClient,
         audit: AuditSink,
+        notifier: Notifier | None = None,
     ) -> None:
         self._settings = settings
         self._channel = channel
@@ -95,6 +106,7 @@ class SupportAgent:
         self._rules = rules
         self._llm = llm
         self._audit = audit
+        self._notifier = notifier
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
@@ -116,10 +128,12 @@ class SupportAgent:
         session = await self._machine.record_inbound(inbound)
 
         if inbound.wants_customization:
-            # 定制订单：固定话术，不承诺价格/交期；QQ 群转发在 P1 的通知层接入
-            return await self._send(
+            # 定制订单：固定话术（不承诺价格/交期）+ 转发人工群；通知失败不影响对买家的回复
+            outcome = await self._send(
                 inbound, CUSTOMIZATION_REPLY, OutcomeStatus.CUSTOMIZATION_FORWARDED
             )
+            await self._notify_customization(inbound)
+            return outcome
 
         try:
             reply = await self._generate(inbound, session)
@@ -139,6 +153,10 @@ class SupportAgent:
         item = await self._channel.get_item_info(inbound.item_id) if inbound.item_id else None
         if item is not None:
             turns.append(ChatTurn(role="user", content=_format_item(item)))
+        last_human = session.last_human_reply
+        if last_human is not None:
+            # 真人接管过：把最近一条真人回复作为口径基准，避免自动回复与人工口径冲突
+            turns.append(ChatTurn(role="user", content=_format_human_baseline(last_human)))
         turns.extend(
             ChatTurn(role="user", content=_format_message(message))
             for message in session.recent(self._settings.session_history_limit)
@@ -161,7 +179,7 @@ class SupportAgent:
         return PipelineOutcome(status, reply=text)
 
     async def _escalate(self, inbound: InboundMessage, *, reason: str) -> PipelineOutcome:
-        """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术。"""
+        """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
         await self._append(inbound.buyer_id, ESCALATION_REPLY, remote_id)
@@ -172,7 +190,53 @@ class SupportAgent:
             summary=reason,
             extra={"reply": ESCALATION_REPLY, "remote_msg_id": remote_id},
         )
+        await self._notify_escalation(inbound, reason=reason)
         return PipelineOutcome(OutcomeStatus.ESCALATED, reply=ESCALATION_REPLY, reason=reason)
+
+    # ------------------------------------------------------------------ 通知
+    async def _notify_customization(self, inbound: InboundMessage) -> None:
+        """定制订单转发到人工群；通知异常只记审计，绝不影响对买家的回复。"""
+        if self._notifier is None:
+            return
+        notice = CustomizationNotice(
+            buyer_id=inbound.buyer_id,
+            buyer_nick=inbound.buyer_nick,
+            text=inbound.text,
+            item_id=inbound.item_id,
+            image_urls=inbound.image_urls,
+            msg_id=inbound.msg_id,
+        )
+        try:
+            await self._notifier.send_customization(notice)
+        except Exception as exc:  # 通知通道故障不得打断主链路
+            self._log(
+                "notify.error",
+                inbound,
+                result="error",
+                summary=f"customization: {type(exc).__name__}",
+            )
+
+    async def _notify_escalation(self, inbound: InboundMessage, *, reason: str) -> None:
+        """捞人报告；通知异常只记审计，绝不影响已发出的兜底话术。"""
+        if self._notifier is None:
+            return
+        notice = EscalationNotice(
+            buyer_id=inbound.buyer_id,
+            buyer_nick=inbound.buyer_nick,
+            reason=reason,
+            last_message=inbound.text,
+            item_id=inbound.item_id,
+            msg_id=inbound.msg_id,
+        )
+        try:
+            await self._notifier.send_escalation(notice)
+        except Exception as exc:  # 通知通道故障不得打断主链路
+            self._log(
+                "notify.error",
+                inbound,
+                result="error",
+                summary=f"escalation: {type(exc).__name__}",
+            )
 
     # ------------------------------------------------------------------ 工具
     async def _append(self, buyer_id: str, text: str, remote_id: str) -> None:

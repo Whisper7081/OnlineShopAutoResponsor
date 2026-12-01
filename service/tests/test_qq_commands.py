@@ -1,0 +1,71 @@
+"""群指令解析测试：宽容前缀、参数校验、普通聊天不误判。"""
+
+from __future__ import annotations
+
+import pytest
+
+from qq.commands import USAGE_TEXT, Command, CommandKind, parse_command
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "buyer_id"),
+    [
+        ("pause buyer-1", CommandKind.PAUSE, "buyer-1"),
+        ("resume buyer-1", CommandKind.RESUME, "buyer-1"),
+        ("status buyer-1", CommandKind.STATUS, "buyer-1"),
+        ("/pause buyer-1", CommandKind.PAUSE, "buyer-1"),
+        ("／resume buyer-1", CommandKind.RESUME, "buyer-1"),
+        ("  /STATUS  buyer-1  ", CommandKind.STATUS, "buyer-1"),
+        ("<@!123456789> pause buyer-1", CommandKind.PAUSE, "buyer-1"),
+        (" <@!abc> /resume buyer-1", CommandKind.RESUME, "buyer-1"),
+        ("pause 1234567890", CommandKind.PAUSE, "1234567890"),
+        ("pause user_01.a@b", CommandKind.PAUSE, "user_01.a@b"),
+    ],
+)
+def test_parses_supported_commands(text: str, kind: CommandKind, buyer_id: str) -> None:
+    command = parse_command(text)
+    assert command.kind is kind
+    assert command.buyer_id == buyer_id
+    assert command.is_actionable is True
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("help", CommandKind.HELP),
+        ("/帮助", CommandKind.HELP),
+        ("你好，在吗", CommandKind.NOT_COMMAND),
+        ("今天的单子有点多", CommandKind.NOT_COMMAND),
+        ("", CommandKind.NOT_COMMAND),
+        ("   ", CommandKind.NOT_COMMAND),
+        ("<@!123>", CommandKind.NOT_COMMAND),
+        ("pause", CommandKind.INVALID),
+        ("pause a b", CommandKind.INVALID),
+        ("/resume", CommandKind.INVALID),
+        ("pause bad/id", CommandKind.INVALID),
+        ("/unknowncmd", CommandKind.INVALID),
+        ("/", CommandKind.INVALID),
+    ],
+)
+def test_non_actionable_and_invalid(text: str, kind: CommandKind) -> None:
+    command = parse_command(text)
+    assert command.kind is kind
+    assert command.is_actionable is False
+    if kind is CommandKind.INVALID:
+        assert command.error
+
+
+def test_buyer_id_length_is_bounded() -> None:
+    assert parse_command("pause " + "x" * 64).kind is CommandKind.PAUSE
+    assert parse_command("pause " + "x" * 65).kind is CommandKind.INVALID
+
+
+def test_usage_text_mentions_all_commands() -> None:
+    for verb in ("pause", "resume", "status"):
+        assert verb in USAGE_TEXT
+
+
+def test_command_dataclass_defaults() -> None:
+    command = Command(kind=CommandKind.HELP)
+    assert command.buyer_id is None
+    assert command.error is None
