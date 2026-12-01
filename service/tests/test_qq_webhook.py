@@ -12,6 +12,7 @@ from config import ConfigError, Settings
 from main import create_app
 from tests.fakes import FakeLLM, RecordingQQBotClient
 from xianyu.mock import MockXianyuChannel
+from xianyu.protocol import ItemInfo
 
 GROUP = "group-1"
 
@@ -408,3 +409,79 @@ def test_natural_language_disabled_ignores_chat(
     assert response.json()["reason"] == "not_command"
     assert state == "auto"
     assert llm.calls == []
+
+
+def test_chat_answers_in_group(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    llm = FakeLLM(["内部答疑：定制需要先确认材质与刻字内容。"])
+    qq_client = RecordingQQBotClient()
+    app = create_app(
+        settings=qq_settings(settings_factory, qq_chat_enabled=True),
+        channel=MockXianyuChannel(),
+        llm=llm,
+        qq_client=qq_client,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/qq/events", json=event_payload("这个商品能定制吗")
+        )
+        session = client.get("/api/sessions/buyer-1").json()
+        audit_events = [entry.event for entry in client.app.state.audit.read_all()]
+
+    assert response.json()["reason"] == "chat"
+    assert any("内部答疑" in text for text in qq_client.sent_texts)
+    # 群答疑不写买家会话历史、不改状态
+    assert session["state"] == "auto"
+    assert session["messages"] == []
+    assert "qq.chat" in audit_events
+
+
+def test_chat_with_buyer_context_injects_session_and_item(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    buyer_id = "123456789"
+    channel = MockXianyuChannel()
+    channel.register_item(
+        ItemInfo(item_id="item-1", title="手工皮具钱包 定制刻字", price="168.00")
+    )
+    llm = FakeLLM(["建议先按商品详情回答定制问题。", "该会话目前正常，可以继续自动回复。"])
+    qq_client = RecordingQQBotClient()
+    app = create_app(
+        settings=qq_settings(
+            settings_factory, qq_chat_enabled=True, qq_chat_context_enabled=True
+        ),
+        channel=channel,
+        llm=llm,
+        qq_client=qq_client,
+    )
+
+    with TestClient(app) as client:
+        inbound = client.post(
+            "/api/simulate/inbound",
+            json={
+                "msg_id": "sim-ctx-1",
+                "buyer_id": buyer_id,
+                "buyer_nick": "小明",
+                "text": "这个能刻字吗",
+                "item_id": "item-1",
+            },
+        )
+        assert inbound.json()["status"] == "replied"
+
+        response = client.post(
+            "/api/qq/events",
+            json=event_payload(f"{buyer_id} 现在什么情况", event_id="ctx-1"),
+        )
+
+    assert response.json()["reason"] == "chat"
+    assert any("可以继续自动回复" in text for text in qq_client.sent_texts)
+    # 第二次 LLM 调用是群答疑：提示词里应带买家上下文（会话 + 商品标题）
+    assert len(llm.calls) == 2
+    _, turns = llm.calls[1]
+    context_block = turns[0].content
+    assert "[买家上下文]" in context_block
+    assert buyer_id in context_block
+    assert "商品标题：手工皮具钱包 定制刻字" in context_block
+    assert "能刻字吗" in context_block

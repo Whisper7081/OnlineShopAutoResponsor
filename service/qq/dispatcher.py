@@ -14,18 +14,23 @@
 - **先回显提议、不执行**，等同一发送者回 `yes` 才执行（TTL 内有效），回 `no` 取消；
 - 非白名单成员的闲聊既不解析也不告警，避免刷屏；解析失败一律不执行。
 
+群内问答（可选，`QQ_CHAT_ENABLED=true`）：
+- 白名单成员 @机器人 提问（且不是可执行的指令/动作）→ 调 LLM 回答到群里；
+- 只回答：不写买家会话历史、不改会话状态；按人限频 + 按群限流，防刷 token。
+
 本模块不直接发 QQ 消息：返回回复文本，由调用方发送（便于单测与替换通道）。
 """
 
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from core.audit import AuditEntry, AuditSink
+from core.chat import ChatResponder
 from core.intent import IntentKind, IntentParser, ProposedAction
 from core.notify import AlertNotice, Notifier
 from qq.commands import USAGE_TEXT, Command, CommandKind, parse_command
@@ -44,6 +49,10 @@ STATUS_MESSAGE_LIMIT = 3
 DEFAULT_CONFIRM_TTL_SECONDS = 120.0
 #: 同时挂起的提议上限（每个 (群, 发送者) 一条）。
 PENDING_LIMIT = 64
+#: 群内问答默认限频：同一个人两次提问的最小间隔 / 单个群每分钟上限。
+DEFAULT_CHAT_MIN_INTERVAL_SECONDS = 5.0
+DEFAULT_CHAT_GROUP_PER_MINUTE = 20
+DEFAULT_CHAT_MAX_CHARS = 300
 
 #: 确认 / 取消词（大小写不敏感，允许尾随标点）。
 CONFIRM_WORDS = frozenset({"yes", "y", "确认", "确定", "是", "执行", "ok", "好的", "好"})
@@ -163,6 +172,11 @@ class CommandDispatcher:
         intent_parser: IntentParser | None = None,
         nl_enabled: bool = False,
         confirm_ttl_seconds: float = DEFAULT_CONFIRM_TTL_SECONDS,
+        chat_responder: ChatResponder | None = None,
+        chat_enabled: bool = False,
+        chat_max_chars: int = DEFAULT_CHAT_MAX_CHARS,
+        chat_min_interval_seconds: float = DEFAULT_CHAT_MIN_INTERVAL_SECONDS,
+        chat_group_per_minute: int = DEFAULT_CHAT_GROUP_PER_MINUTE,
         dedupe_limit: int = DEDUPE_LIMIT,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -174,10 +188,17 @@ class CommandDispatcher:
         self._intent_parser = intent_parser
         self._nl_enabled = nl_enabled and intent_parser is not None
         self._confirm_ttl = max(confirm_ttl_seconds, 1.0)
+        self._chat_responder = chat_responder
+        self._chat_enabled = chat_enabled and chat_responder is not None
+        self._chat_max_chars = max(chat_max_chars, 20)
+        self._chat_min_interval = max(chat_min_interval_seconds, 0.0)
+        self._chat_group_per_minute = max(chat_group_per_minute, 1)
         self._clock = clock
         self._dedupe_limit = max(dedupe_limit, 1)
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._pending: dict[tuple[str, str], _PendingAction] = {}
+        self._last_chat_at: dict[str, float] = {}
+        self._group_chat_times: dict[str, deque[float]] = {}
 
     @property
     def admin_count(self) -> int:
@@ -186,6 +207,10 @@ class CommandDispatcher:
     @property
     def natural_language_enabled(self) -> bool:
         return self._nl_enabled
+
+    @property
+    def chat_enabled(self) -> bool:
+        return self._chat_enabled
 
     async def handle(self, event: QQCommandEvent) -> CommandOutcome:
         if self._is_duplicate(event.event_id):
@@ -240,7 +265,7 @@ class CommandDispatcher:
             # 其他内容视为新请求，旧提议作废（继续往下解析）
 
         if not self._nl_enabled or self._intent_parser is None:
-            return CommandOutcome(handled=False, reason="not_command")
+            return await self._fallback_chat(event)
         if not self._is_admin(event.sender_id):
             # 非白名单成员的闲聊：不解析、不告警（避免群里每句话都刷告警）
             return CommandOutcome(handled=False, reason="not_command")
@@ -263,6 +288,9 @@ class CommandDispatcher:
             )
 
         if action.kind is IntentKind.NONE or not action.buyer_id:
+            # 不是对买家执行的动作 → 若开了群内问答，就当普通提问来答
+            if self._chat_enabled:
+                return await self._handle_chat(event)
             self._write(
                 event="qq.nl.none",
                 actor=f"qq:{event.sender_id}",
@@ -309,6 +337,79 @@ class CommandDispatcher:
                 reason="nl_invalid",
             )
         return await self._run_command(event, command, source="natural_language")
+
+    # ---------------------------------------------------------------- 群内问答
+    async def _fallback_chat(self, event: QQCommandEvent) -> CommandOutcome:
+        """未开启自然语言指令时：只有开了群内问答、且发送者在白名单，才回答。"""
+        if not self._chat_enabled or not self._is_admin(event.sender_id):
+            return CommandOutcome(handled=False, reason="not_command")
+        return await self._handle_chat(event)
+
+    async def _handle_chat(self, event: QQCommandEvent) -> CommandOutcome:
+        """白名单成员 @机器人 提问 → LLM 回答；只回答，不碰买家会话状态。"""
+        if self._chat_responder is None:
+            return CommandOutcome(handled=False, reason="not_command")
+        now = self._clock()
+        last = self._last_chat_at.get(event.sender_id)
+        if last is not None and now - last < self._chat_min_interval:
+            self._write(
+                event="qq.chat",
+                actor=f"qq:{event.sender_id}",
+                target="",
+                summary="提问过于频繁，已限流",
+                result="rate_limited",
+            )
+            return CommandOutcome(
+                handled=False,
+                reply="⏳ 你问得有点快，稍等几秒再问。",
+                reason="chat_rate_limited",
+            )
+
+        window = self._group_chat_times.setdefault(event.group_openid, deque())
+        while window and window[0] < now - 60.0:
+            window.popleft()
+        if len(window) >= self._chat_group_per_minute:
+            self._write(
+                event="qq.chat",
+                actor=f"qq:{event.sender_id}",
+                target=event.group_openid,
+                summary="本群提问过于频繁，已限流",
+                result="rate_limited",
+            )
+            return CommandOutcome(
+                handled=False,
+                reply="⏳ 本群问得有点频繁，稍后再问。",
+                reason="chat_rate_limited",
+            )
+
+        self._last_chat_at[event.sender_id] = now
+        window.append(now)
+        try:
+            answer = await self._chat_responder.answer(event.text)
+        except Exception as exc:  # 模型不可用：不重试轰炸，回兜底话术
+            self._write(
+                event="qq.chat",
+                actor=f"qq:{event.sender_id}",
+                target="",
+                summary=f"{type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
+                result="error",
+            )
+            return CommandOutcome(
+                handled=False,
+                reply="😵 我现在答不了（模型不可用），请稍后再问或直接用指令。",
+                reason="chat_failed",
+            )
+
+        answer = _clip(answer, self._chat_max_chars)
+        self._write(
+            event="qq.chat",
+            actor=f"qq:{event.sender_id}",
+            target="",
+            summary=_clip(event.text, SUMMARY_LIMIT),
+            result="ok",
+            extra={"answer_chars": str(len(answer))},
+        )
+        return CommandOutcome(handled=False, reply=answer, reason="chat")
 
     # ------------------------------------------------------------------ 执行
     async def _run_command(

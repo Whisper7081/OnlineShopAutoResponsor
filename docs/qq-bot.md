@@ -12,6 +12,8 @@
 | 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（WebSocket 或 `POST /api/qq/events` + 白名单） |
 | 群里 `/reply` 代发到闲鱼买家、`/note` 登记真人口径 → 反馈给客服 Agent | ✅ 已实现（`record_human_reply` + 口径基准注入） |
 | 群里 @机器人 说人话（自然语言指令），解析后**回显 + 二次确认**再执行 | ✅ 已实现（`QQ_NL_ENABLED=true` 时生效，默认关闭） |
+| 群里 @机器人 直接问问题 → LLM 回答（内部运营答疑） | ✅ 已实现（`QQ_CHAT_ENABLED=true`，白名单 + 限频 + 护栏，默认关闭） |
+| 群答疑可带**买家会话上下文**（状态/最近消息/真人口径/商品标题，只读脱敏） | ✅ 已实现（`QQ_CHAT_CONTEXT_ENABLED=true`，默认关闭） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
@@ -39,6 +41,11 @@
 | `QQ_WS_INTENTS` | 否 | 订阅的事件位：群聊/单聊 `1<<25 = 33554432`（默认）；频道消息 `1<<30`，可叠加 |
 | `QQ_NL_ENABLED` | 否 | `true` = 开启自然语言指令（白名单成员 @机器人 说人话 → LLM 解析 → 回显确认）；默认 `false` |
 | `QQ_NL_CONFIRM_TTL_SECONDS` | 否 | 自然语言提议的确认有效期，默认 120 秒；过期作废 |
+| `QQ_CHAT_ENABLED` | 否 | `true` = 群内 LLM 答疑：白名单成员 @机器人 提问 → LLM 回答到群里；默认 `false` |
+| `QQ_CHAT_MAX_CHARS` | 否 | 群答疑回答的最大字符数，默认 300 |
+| `QQ_CHAT_MIN_INTERVAL_SECONDS` | 否 | 同一个人两次提问的最小间隔（秒），默认 5 |
+| `QQ_CHAT_GROUP_PER_MINUTE` | 否 | 单个群每分钟最多回答几次，默认 20（防刷 token） |
+| `QQ_CHAT_CONTEXT_ENABLED` | 否 | `true` = 群答疑附带买家会话上下文（只读+脱敏）；默认 `false` |
 
 \* 三项**必须同时配置**：全空 → QQ 通知整体关闭（本地开发不需要 QQ 凭据，服务照常启动）；
 只配了一部分 → 启动失败并报 `QQ Bot 配置不完整，缺少: ...`（不做静默降级）。
@@ -107,6 +114,49 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 - 执行仍复用同一套逻辑与审计（`qq.command` 的 `extra.source=natural_language`），所以 `/reply` 依然会真的发到闲鱼买家——这正是必须二次确认的原因。
 
 > 关闭时（默认）行为与之前完全一致：只有 6 条明确指令被处理，其它 @ 消息静默忽略。
+
+### 3.2 群内 LLM 答疑（可选，`QQ_CHAT_ENABLED=true`）
+
+白名单成员 @机器人 问问题，后端用**同一套 LLM 客户端**回答到群里：
+
+```
+管理员: @机器人 这个定制单应该怎么回复买家
+机器人: 建议先确认刻字内容与材质，再按商品详情说明报价；不承诺交期……
+```
+
+规则：
+
+- 只回答问题：**不写买家会话历史、不改会话状态**（审计里只有 `qq.chat`，没有 `session.*`）；
+- 只对白名单成员生效；其它人 @ 消息仍然静默忽略；
+- **限频**：同一人默认 5 秒一次、单群每分钟 20 次，超了回一句提示并审计 `result=rate_limited`；
+- **护栏**：输出先过 `check_reply`（价格/交期/绝对化/隐私/线下交易），不通过就降级为固定话术，绝不外发；
+- **长度**：默认 300 字（`QQ_CHAT_MAX_CHARS`），超长截断；
+- system prompt 以 `agent/reply-rules.md` 为底座再追加「内部运营群」说明，不另起一套规则（§5.5）；
+- 与自然语言指令同时开启时：可执行的指令优先（回显确认），解析不出动作才当普通提问回答。
+
+### 3.3 群答疑带买家上下文（可选，`QQ_CHAT_CONTEXT_ENABLED=true`）
+
+问句里能识别出 `buyer_id` 时（长度 ≥6 且含至少 4 位数字，例如 `123456789 现在什么情况`），
+会把该会话的**只读快照**拼进提示词：
+
+```
+[买家上下文]（内部只读数据，来自闲鱼客服会话；不要原样复述给买家）
+buyer_id：123456789
+当前状态：paused（原因：guard:price_commitment）
+商品ID：item-9
+商品标题：手工皮具钱包 定制刻字
+最近真人口径：可以定制，稍后给报价
+最近消息：
+- 买家：能便宜点吗
+- 客服(真人)：可以定制，稍后给报价
+```
+
+- 数据来源：会话存储（状态/最近 5 条消息/最近真人回复）+ `pipeline` 登记的商品 ID → `get_item_info` 取标题；
+- **只读**：群答疑不写回会话；商品详情拿不到就降级为无标题，不影响回答；
+- **脱敏**：手机号、邮箱、≥11 位长数字在拼进提示词前替换为 `***`（防群里截图外流）；
+- 上下文加载失败按普通问答处理；模型不得编造上下文之外的信息。
+
+这样两个「LLM」不互相直接对话，而是**读同一份事实**（会话状态机）：群里的人工口径通过 `/note`、`/reply` 写入会话 → 闲鱼客服 LLM 在 `resume` 后拿到口径基准；闲鱼会话事实反过来只读供给群答疑 LLM。
 
 恢复后的口径一致：`resume` 之后 Agent 生成回复时，会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺。
 
@@ -187,6 +237,7 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `qq.nl.cancelled` | 管理员回 no 取消 | `summary` |
 | `qq.nl.none` | 解析不出可执行动作 | `summary`（模型理由） |
 | `qq.nl.failed` | 解析器异常（模型不可用/超时） | `summary` |
+| `qq.chat` | 群答疑结果 | `result`（ok/rate_limited/error）、`answer_chars` |
 | `notify.error` | 通知实现意外抛异常 | `summary` |
 
 `session.pause` / `session.resume` / `reply.human` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command|qq_human_reply|qq_human_note`），满足「状态切换与真人回复必须落审计」。
@@ -234,7 +285,9 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 | `test_qq_gateway.py` | 本地假网关下的 Hello/Identify/心跳、事件产出、断线 Resume、4006 换 token、token 失败重试、网关→worker 端到端 |
 | `test_qq_ws_worker.py` | 事件过滤（READY/进群通知跳过）、非目标群忽略、单条事件失败不影响后续 |
 | `test_intent.py` | 意图解析严格 JSON、代码块容错、非法/未知/缺 buyer_id/缺内容 → 一律 NONE、内容截断、LLM 错误外抛 |
-| `test_qq_dispatcher.py`（自然语言部分） | 提议不执行、确认后执行、取消、过期作废、新请求覆盖、仅本人可确认、非白名单不解析、解析失败不动作 |
+| `test_chat.py` | 群答疑：reply-rules 底座、买家上下文注入/无 buyer_id 不加载、护栏兜底、截断、LLM 错误 |
+| `test_context.py` | 上下文只读加载、未知买家 None、手机号/邮箱/长数字脱敏、商品标题降级、ItemTracker 容量 |
+| `test_qq_dispatcher.py`（自然语言/问答部分） | 提议不执行、确认后执行、取消、过期作废、新请求覆盖、仅本人可确认、非白名单不解析；群答疑白名单/限频/限流/失败兜底 |
 
 全部离线运行（`httpx.MockTransport` + 本地 `websockets` 假网关 + 假客户端），不需要真实 AppID/AppSecret 与公网。
 
@@ -246,6 +299,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 4. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
 5. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
 6. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则（§5.5）。
+7. **群答疑的成本与隐私**：`QQ_CHAT_ENABLED=true` 后每条白名单提问都会调 LLM（已按人/按群限频）；`QQ_CHAT_CONTEXT_ENABLED=true` 会把买家会话摘要（已脱敏）发进群里的提示词，属于"内部群可见"级别，不要在公开群开启。商品标题来自 `ItemTracker`（进程内，重启后需等该买家再次发消息才有）。
 
 ## 10. 附：平台申请操作清单（首次接入）
 

@@ -74,6 +74,16 @@ class Settings(BaseSettings):
     qq_nl_enabled: bool = False
     # 自然语言提议的确认有效期（秒）；过期作废，必须重新发起
     qq_nl_confirm_ttl_seconds: float = 120.0
+    # 群内 LLM 问答（可选）：白名单成员 @机器人 提问 → 后端调 LLM 回答到群里。
+    # 只回答、不写买家会话历史；默认关闭（每问一次消耗一次 LLM token）。
+    qq_chat_enabled: bool = False
+    qq_chat_max_chars: int = 300
+    # 单个人两次提问的最小间隔（秒）与单群每分钟上限，防刷 token
+    qq_chat_min_interval_seconds: float = 5.0
+    qq_chat_group_per_minute: int = 20
+    # 群答疑是否附带买家会话上下文（只读、脱敏：状态/最近消息/真人口径/商品标题）。
+    # 仅当问句里能识别出 buyer_id 时才加载；默认关闭。
+    qq_chat_context_enabled: bool = False
 
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）

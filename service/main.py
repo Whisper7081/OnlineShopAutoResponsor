@@ -18,6 +18,8 @@ from typing import cast
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from agent.chat import GroupChatResponder
+from agent.context import ItemTracker, SessionContextProvider
 from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
@@ -210,6 +212,28 @@ def create_app(
 
         # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
         intent_parser = LLMIntentParser(llm_client) if resolved.qq_nl_enabled else None
+        # 群答疑的只读上下文（QQ_CHAT_CONTEXT_ENABLED=true 时启用；只读、脱敏）
+        item_tracker = ItemTracker()
+        context_provider = (
+            SessionContextProvider(
+                store=session_store,
+                tracker=item_tracker,
+                item_lookup=chat_channel.get_item_info,
+            )
+            if resolved.qq_chat_context_enabled
+            else None
+        )
+        # 群内 LLM 问答（仅 QQ_CHAT_ENABLED=true 时构造；只回答，不碰买家会话）
+        chat_responder = (
+            GroupChatResponder(
+                llm=llm_client,
+                rules=rules,
+                max_chars=resolved.qq_chat_max_chars,
+                context_provider=context_provider,
+            )
+            if resolved.qq_chat_enabled
+            else None
+        )
 
         # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
         # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
@@ -220,6 +244,7 @@ def create_app(
             client=qq_client,
             human_sender=chat_channel,
             intent_parser=intent_parser,
+            chat_responder=chat_responder,
         )
         await chat_channel.connect()
 
@@ -239,6 +264,7 @@ def create_app(
             llm=llm_client,
             audit=audit,
             notifier=qq_runtime.notifier if qq_runtime is not None else None,
+            item_tracker=item_tracker,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(

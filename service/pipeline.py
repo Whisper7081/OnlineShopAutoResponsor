@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from agent.context import ItemTracker
 from agent.guard import check_reply
 from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.rules import ReplyRules, build_system_prompt
@@ -98,6 +99,7 @@ class SupportAgent:
         llm: LLMClient,
         audit: AuditSink,
         notifier: Notifier | None = None,
+        item_tracker: ItemTracker | None = None,
     ) -> None:
         self._settings = settings
         self._channel = channel
@@ -107,10 +109,14 @@ class SupportAgent:
         self._llm = llm
         self._audit = audit
         self._notifier = notifier
+        self._item_tracker = item_tracker
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
         session = await self._machine.get(inbound.buyer_id)
+        # 记录“该买家最近一次说话关联的商品”，供群答疑只读上下文使用（不改会话状态机）
+        if self._item_tracker is not None and inbound.item_id:
+            self._item_tracker.remember(inbound.buyer_id, inbound.item_id)
 
         if session.state is SessionState.CLOSED:
             self._log("message.skipped", inbound, result="closed", summary="会话已关闭")

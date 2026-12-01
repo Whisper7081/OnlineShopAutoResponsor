@@ -52,6 +52,23 @@ class FakeClock:
         self.now += seconds
 
 
+class StubChatResponder:
+    """记录被问的内容，按预设返回或抛错。"""
+
+    def __init__(self, answers: list[str | Exception] | None = None) -> None:
+        self._answers = list(answers or ["这是内部答疑内容。"])
+        self.questions: list[str] = []
+
+    async def answer(self, question: str) -> str:
+        self.questions.append(question)
+        if not self._answers:
+            raise AssertionError("StubChatResponder 没有更多预设回答")
+        item = self._answers.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
 def event(
     text: str,
     *,
@@ -80,6 +97,11 @@ def make_dispatcher(
     parser: object = None,
     confirm_ttl: float = 120.0,
     clock: object = None,
+    chat_responder: object = None,
+    chat_enabled: bool = False,
+    chat_min_interval: float = 5.0,
+    chat_group_per_minute: int = 20,
+    chat_max_chars: int = 300,
 ) -> tuple[CommandDispatcher, RecordingQQBotClient]:
     client = RecordingQQBotClient()
     notifier = (
@@ -101,6 +123,11 @@ def make_dispatcher(
         intent_parser=parser,  # type: ignore[arg-type]
         nl_enabled=nl_enabled,
         confirm_ttl_seconds=confirm_ttl,
+        chat_responder=chat_responder,  # type: ignore[arg-type]
+        chat_enabled=chat_enabled,
+        chat_max_chars=chat_max_chars,
+        chat_min_interval_seconds=chat_min_interval,
+        chat_group_per_minute=chat_group_per_minute,
         dedupe_limit=dedupe_limit,
         clock=clock or FakeClock(),  # type: ignore[arg-type]
     )
@@ -588,3 +615,136 @@ async def test_nl_confirm_executes_reply_with_content(
     assert (await machine.get(BUYER)).state is SessionState.PAUSED
     command_entries = [entry for entry in audit.entries if entry.event == "qq.command"]
     assert command_entries[-1].extra["source"] == "natural_language"
+
+
+# ----------------------------------------------------------------- 群内问答
+async def test_chat_answers_admin_question(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    responder = StubChatResponder(["建议先按商品详情说明回答。"])
+    dispatcher, _ = make_dispatcher(
+        machine, audit, chat_responder=responder, chat_enabled=True
+    )
+
+    outcome = await dispatcher.handle(event("这个商品能定制吗"))
+
+    assert outcome.reason == "chat"
+    assert outcome.reply == "建议先按商品详情说明回答。"
+    assert responder.questions == ["这个商品能定制吗"]
+    assert "qq.chat" in audit.events()
+    # 群答疑不碰买家会话状态
+    assert not [name for name in audit.events() if name.startswith("session.")]
+
+
+async def test_chat_disabled_is_silent(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    responder = StubChatResponder()
+    dispatcher, client = make_dispatcher(
+        machine, audit, chat_responder=responder, chat_enabled=False
+    )
+
+    outcome = await dispatcher.handle(event("这个商品能定制吗"))
+
+    assert outcome.reason == "not_command"
+    assert responder.questions == []
+    assert client.sent_texts == []
+
+
+async def test_chat_ignores_non_admin(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    responder = StubChatResponder()
+    dispatcher, _ = make_dispatcher(
+        machine, audit, chat_responder=responder, chat_enabled=True
+    )
+
+    outcome = await dispatcher.handle(event("这个商品能定制吗", sender="stranger"))
+
+    assert outcome.reason == "not_command"
+    assert responder.questions == []
+
+
+async def test_chat_per_sender_rate_limit(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    clock = FakeClock()
+    responder = StubChatResponder()
+    dispatcher, _ = make_dispatcher(
+        machine,
+        audit,
+        chat_responder=responder,
+        chat_enabled=True,
+        chat_min_interval=5.0,
+        clock=clock,
+    )
+
+    first = await dispatcher.handle(event("问题一", event_id="c-1"))
+    second = await dispatcher.handle(event("问题二", event_id="c-2"))
+
+    assert first.reason == "chat"
+    assert second.reason == "chat_rate_limited"
+    assert responder.questions == ["问题一"]
+    assert "rate_limited" in [entry.result for entry in audit.entries]
+
+
+async def test_chat_group_rate_limit(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    responder = StubChatResponder()
+    dispatcher, _ = make_dispatcher(
+        machine,
+        audit,
+        admins=("admin-1", "admin-2"),
+        chat_responder=responder,
+        chat_enabled=True,
+        chat_min_interval=0.0,
+        chat_group_per_minute=1,
+    )
+
+    first = await dispatcher.handle(event("问题一", event_id="g-1"))
+    second = await dispatcher.handle(
+        event("问题二", sender="admin-2", event_id="g-2")
+    )
+
+    assert first.reason == "chat"
+    assert second.reason == "chat_rate_limited"
+    assert responder.questions == ["问题一"]
+
+
+async def test_chat_failure_returns_friendly_message(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    responder = StubChatResponder([RuntimeError("llm timeout")])
+    dispatcher, _ = make_dispatcher(
+        machine, audit, chat_responder=responder, chat_enabled=True
+    )
+
+    outcome = await dispatcher.handle(event("这个商品能定制吗"))
+
+    assert outcome.reason == "chat_failed"
+    assert outcome.reply is not None
+    assert "答不了" in outcome.reply
+    assert audit.entries[-1].result == "error"
+
+
+async def test_chat_falls_back_when_natural_language_is_none(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    """同时开自然语言指令与问答时：解析不出动作 → 当普通提问回答。"""
+    parser = StubIntentParser([ProposedAction(IntentKind.NONE, reason="不是操作")])
+    responder = StubChatResponder(["这是答疑回答。"])
+    dispatcher, _ = make_dispatcher(
+        machine,
+        audit,
+        nl_enabled=True,
+        parser=parser,
+        chat_responder=responder,
+        chat_enabled=True,
+    )
+
+    outcome = await dispatcher.handle(event("这个商品能定制吗"))
+
+    assert outcome.reason == "chat"
+    assert outcome.reply == "这是答疑回答。"
+    assert parser.calls == ["这个商品能定制吗"]
