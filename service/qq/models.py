@@ -94,6 +94,10 @@ class QQStatusView(BaseModel):
     admin_count: int
     commands_ready: bool
     ws_enabled: bool
+    # WebSocket 连接观测（未启用 WS 时保持默认值）
+    ws_connected: bool = False
+    last_ws_event_at: str | None = None
+    last_ws_error: str | None = None
 
 
 class QQEventResponse(BaseModel):

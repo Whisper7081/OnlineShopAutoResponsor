@@ -123,6 +123,8 @@ def test_ws_enabled_runs_and_shuts_down_cleanly(
         status = client.get("/api/qq/status").json()
         assert status["configured"] is True
         assert status["ws_enabled"] is True
+        # 网关不可达：连接状态应如实反映为未连接（不假装在线）
+        assert status["ws_connected"] is False
 
 
 def test_status_reports_configured(
@@ -144,6 +146,9 @@ def test_status_reports_configured(
     assert status["admin_count"] == 2
     assert status["commands_ready"] is True
     assert status["api_base"].startswith("https://")
+    assert status["ws_connected"] is False  # 未开启 WS
+    assert status["last_ws_event_at"] is None
+    assert status["last_ws_error"] is None
     assert healthy["qq_configured"] is True
 
 
@@ -169,6 +174,8 @@ def test_admin_pause_command_pauses_and_replies(
         assert body["replied"] is True
         assert session["state"] == "paused"
         assert any("已暂停" in text for text in qq_client.sent_texts)
+        # 指令回复走被动回复：带上触发消息的 id（不消耗主动消息额度）
+        assert qq_client.reply_to_ids == ["evt-1"]
 
 
 def test_admin_resume_command_restores_session(

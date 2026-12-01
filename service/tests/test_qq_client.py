@@ -137,6 +137,52 @@ async def test_does_not_retry_on_4xx() -> None:
     await client.aclose()
 
 
+async def test_active_message_has_no_msg_id() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    client = make_client(harness, audit)
+
+    await client.send_group_message("主动通知")
+
+    assert harness.body() == {"content": "主动通知", "msg_type": 0}
+    send_entry = next(entry for entry in audit.entries if entry.event == "qq.send")
+    assert send_entry.extra["passive"] == "0"
+    await client.aclose()
+
+
+async def test_passive_reply_carries_msg_id_and_seq() -> None:
+    """指令回复走被动回复：带触发消息 msg_id + msg_seq，不消耗主动消息额度。"""
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_message(
+        "已暂停", reply_to_msg_id="msg-123", msg_seq=2
+    )
+
+    assert outcome.ok is True
+    assert harness.body() == {
+        "content": "已暂停",
+        "msg_type": 0,
+        "msg_id": "msg-123",
+        "msg_seq": 2,
+    }
+    send_entry = next(entry for entry in audit.entries if entry.event == "qq.send")
+    assert send_entry.extra["passive"] == "1"
+    await client.aclose()
+
+
+async def test_passive_reply_clamps_invalid_seq() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    client = make_client(harness, audit)
+
+    await client.send_group_message("ok", reply_to_msg_id="msg-1", msg_seq=0)
+
+    assert harness.body()["msg_seq"] == 1
+    await client.aclose()
+
+
 async def test_401_refreshes_token_and_retries() -> None:
     audit = InMemoryAuditLog()
     harness = Harness()

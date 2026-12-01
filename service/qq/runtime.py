@@ -21,6 +21,7 @@ from core.chat import ChatResponder
 from core.intent import IntentParser
 from qq.client import HttpQQBotClient, QQBotClient
 from qq.dispatcher import CommandDispatcher, HumanReplySender
+from qq.gateway import QQGateway
 from qq.notify import QQGroupNotifier
 from qq.token import AccessTokenManager
 from session.machine import SessionMachine
@@ -28,7 +29,10 @@ from session.machine import SessionMachine
 
 @dataclass(slots=True)
 class QQRuntime:
-    """QQ 通道的运行时句柄；`client` 与 `http` 由本对象负责关闭。"""
+    """QQ 通道的运行时句柄；`client` 与 `http` 由本对象负责关闭。
+
+    `gateway` 仅在 `QQ_WS_ENABLED=true` 时由 main 注入，供 `/api/qq/status` 暴露连接状态。
+    """
 
     client: QQBotClient
     notifier: QQGroupNotifier
@@ -36,6 +40,7 @@ class QQRuntime:
     group_openid: str
     token_manager: AccessTokenManager
     http: httpx.AsyncClient | None = None
+    gateway: QQGateway | None = None
 
     async def aclose(self) -> None:
         await self.client.aclose()

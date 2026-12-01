@@ -48,8 +48,11 @@ async def handle_event(
     outcome = await runtime.dispatcher.handle(event)
     replied = False
     if outcome.reply:
+        # 指令回复走**被动回复**（带触发消息 msg_id），不消耗主动消息额度
         sent = await runtime.client.send_group_message(
-            outcome.reply, group_openid=event.group_openid
+            outcome.reply,
+            group_openid=event.group_openid,
+            reply_to_msg_id=event.event_id or None,
         )
         replied = sent.ok
     return QQEventResponse(

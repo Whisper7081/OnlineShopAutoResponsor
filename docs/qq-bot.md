@@ -17,7 +17,7 @@
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
-| 主动消息额度 / 被动回复（`msg_id`） | ⚠️ 当前按「主动消息」发送，未携带被动回复 `msg_id`；高频推送需先确认官方额度 |
+| 主动消息额度 / 被动回复（`msg_id`） | ✅ 指令与问答回复已走**被动回复**（带触发消息 `msg_id` + `msg_seq`，不消耗主动额度）；捞人/定制等**主动推送**仍受额度限制 |
 | 发送图片消息 | ❌ 未实现（定制转发目前输出图片 URL 文本） |
 
 设计约束：QQ 只是**通知通道**，发送失败绝不打断自动回复主链路；凭据只走环境变量，审计与日志里不出现 AppSecret / access_token。
@@ -55,8 +55,13 @@
 
 ```bash
 curl -s http://127.0.0.1:8000/healthz       # qq_configured
-curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / admin_count / commands_ready / ws_enabled
+curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / admin_count /
+                                            # commands_ready / ws_enabled /
+                                            # ws_connected / last_ws_event_at / last_ws_error
 ```
+
+`/api/qq/status` 里的 `ws_connected` 如实反映网关连接状态（断线重连期间为 `false`），
+`last_ws_event_at` 是最近一条事件时间，`last_ws_error` 是最近一次连接/取 token 的错误摘要——真实群排障先看这三个字段。
 
 > `QQ_ADMIN_USER_IDS` 用的是群成员 openid（官方事件里的 `author.member_openid`），不是 QQ 号。
 > 上线前先在群里发一条 `/help`，从审计 `qq.command.denied` 的 `extra.sender_id` 里拿到自己的 openid 再填白名单。
@@ -84,6 +89,8 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
   - `resume` 后 Agent 生成回复时会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺；
   - 已关闭（`closed`）的会话拒绝这两条指令；内容上限 500 字。
 - 同一条事件（`event_id`）重复推送只处理一次（最近 256 条去重），防止 webhook 重试造成重复操作。
+- **指令/问答的回复走被动回复**：发送时携带触发消息的 `msg_id` 与 `msg_seq`（同一条消息多次回复时递增），**不消耗主动消息额度**；
+  捞人/定制订单/告警这类「买家消息触发的群通知」没有群侧触发消息，只能走主动推送（受官方额度限制）。
 - 非法参数（缺 buyer_id、缺内容、参数过多、buyer_id 含非法字符）只回用法提示，不触碰会话。
 - 只接受配置的 `QQ_TARGET_GROUP_OPENID` 群；其它群的事件直接忽略并审计。
 
@@ -218,7 +225,7 @@ buyer_id：123456789
 |---|---|---|
 | `qq.token.fetched` | access_token 刷新成功 | `ttl_seconds` |
 | `qq.token.failed` | 取 token 失败（网络/HTTP/解析） | `summary`（状态码+错误码，无密钥） |
-| `qq.send` | 群消息发送成功 | `attempts`、`message_id` |
+| `qq.send` | 群消息发送成功 | `attempts`、`message_id`、`passive`（1=被动回复/0=主动推送） |
 | `qq.send.retry` | 一次尝试失败、准备重试 | `attempt`、`reason` |
 | `qq.send.failed` | 3 次内仍未发出 | `attempts`、`summary` |
 | `qq.notify` | 三类通知的结果（成功/失败） | `kind`（customization/escalation/alert）、`attempts`、`error` |
@@ -294,7 +301,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 ## 9. 遗留 / 下一步
 
 1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：只有走 webhook 模式时需要，需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先确认后再加；在那之前请用 WebSocket 模式。
-2. **被动回复**：用触发消息的 `msg_id` + `msg_seq` 走被动回复，可回避主动消息额度限制，并让指令回复与提问成对。
+2. **主动推送额度**：捞人/定制/告警没有群侧触发消息，只能主动推送，受官方条数额度限制；指令与问答已改被动回复，不再占用额度。额度不足时看审计 `qq.send.failed`，必要时改用「按需查询」（群里 `/status`）替代高频推送。
 3. **图片消息**：定制转发的图片改为官方 `rich_media` / 上传接口发送，而不是只给 URL。
 4. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
 5. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。

@@ -32,9 +32,18 @@ class QQBotClient(Protocol):
     """发送客户端的抽象；测试用假实现替换，不触网。"""
 
     async def send_group_message(
-        self, text: str, *, group_openid: str | None = None
+        self,
+        text: str,
+        *,
+        group_openid: str | None = None,
+        reply_to_msg_id: str | None = None,
+        msg_seq: int = 1,
     ) -> SendOutcome:
-        """发一条群文本消息；失败返回 ok=False，不抛异常。"""
+        """发一条群文本消息；失败返回 ok=False，不抛异常。
+
+        `reply_to_msg_id` 非空时走**被动回复**（带触发消息的 `msg_id` + `msg_seq`），
+        可避免消耗主动消息额度；为空则是主动推送。
+        """
         ...
 
     async def aclose(self) -> None: ...
@@ -107,13 +116,24 @@ class HttpQQBotClient:
 
     # ------------------------------------------------------------------ 发送
     async def send_group_message(
-        self, text: str, *, group_openid: str | None = None
+        self,
+        text: str,
+        *,
+        group_openid: str | None = None,
+        reply_to_msg_id: str | None = None,
+        msg_seq: int = 1,
     ) -> SendOutcome:
         target = group_openid or self._group_openid
         content = _clip(text, self._text_limit)
         if not content:
             self._audit_failed(attempts=0, error="空消息，未发送", target=target)
             return SendOutcome(ok=False, attempts=0, error="空消息，未发送")
+
+        body: dict[str, object] = {"content": content, "msg_type": MSG_TYPE_TEXT}
+        if reply_to_msg_id:
+            # 被动回复：官方要求带触发消息的 msg_id 与 msg_seq（同一条消息多次回复时递增）
+            body["msg_id"] = reply_to_msg_id
+            body["msg_seq"] = max(msg_seq, 1)
 
         last_error = ""
         attempts = 0
@@ -131,7 +151,7 @@ class HttpQQBotClient:
             try:
                 response = await self._http.post(
                     f"{self._api_base}/v2/groups/{target}/messages",
-                    json={"content": content, "msg_type": MSG_TYPE_TEXT},
+                    json=body,
                     headers={"Authorization": f"QQBot {token}"},
                 )
             except httpx.HTTPError as exc:
@@ -151,7 +171,11 @@ class HttpQQBotClient:
                         target=target,
                         summary=_clip(content, SUMMARY_LIMIT),
                         result="ok",
-                        extra={"attempts": str(attempts), "message_id": message_id or ""},
+                        extra={
+                            "attempts": str(attempts),
+                            "message_id": message_id or "",
+                            "passive": "1" if reply_to_msg_id else "0",
+                        },
                     )
                 )
                 return SendOutcome(ok=True, message_id=message_id, attempts=attempts)

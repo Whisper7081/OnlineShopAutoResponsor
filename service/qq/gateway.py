@@ -21,6 +21,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from websockets.asyncio.client import connect as ws_connect
@@ -147,6 +148,10 @@ class QQGateway:
         self._sleep = sleep
         self._session = _Session()
         self._stopped = False
+        # ---- 只读观测字段（供 /api/qq/status 暴露，不在连接循环里被外部改写）
+        self.connected = False
+        self.last_event_at: str | None = None
+        self.last_error: str | None = None
 
     # ------------------------------------------------------------------ 生命周期
     def stop(self) -> None:
@@ -172,15 +177,18 @@ class QQGateway:
             connection: GatewayConnection | None = None
             try:
                 connection = await self._connect(self._url)
+                self.connected = True
                 self._write(event="qq.ws.connected", summary="WebSocket 已连接", result="ok")
                 async for event in self._run_connection(connection, token):
                     backoff = self._base_backoff
+                    self.last_event_at = _now_iso()
                     yield event
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # 网络/协议异常一律按「断开重连」处理，不向上抛
                 self._handle_connection_error(exc)
             finally:
+                self.connected = False
                 if connection is not None:
                     with contextlib.suppress(Exception):
                         await connection.close()
@@ -329,6 +337,8 @@ class QQGateway:
         result: str,
         extra: Mapping[str, str] | None = None,
     ) -> None:
+        if result in ("error", "failed"):
+            self.last_error = summary[:ERROR_SUMMARY_LIMIT]
         self._audit.write(
             AuditEntry(
                 event=event,
@@ -343,6 +353,10 @@ class QQGateway:
 
 class GatewayProtocolError(RuntimeError):
     """握手/报文不符合官方协议；按可重连错误处理。"""
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _heartbeat_interval(payload: Mapping[str, Any]) -> float:

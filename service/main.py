@@ -289,6 +289,8 @@ def create_app(
                 runtime=qq_runtime,
                 audit=audit,
             )
+            # 暴露连接状态给 /api/qq/status（只读观测字段）
+            qq_runtime.gateway = qq_ws_worker.gateway
             qq_ws_task = qq_ws_worker.start()
         try:
             yield
@@ -352,6 +354,7 @@ def create_app(
     @app.get("/api/qq/status")
     async def qq_status(request: Request) -> QQStatusView:
         runtime = _qq(request)
+        gateway = runtime.gateway if runtime is not None else None
         return QQStatusView(
             configured=runtime is not None,
             api_base=resolved.qq_api_base,
@@ -359,6 +362,9 @@ def create_app(
             admin_count=len(resolved.qq_admin_ids),
             commands_ready=runtime is not None and runtime.dispatcher.admin_count > 0,
             ws_enabled=resolved.qq_ws_enabled,
+            ws_connected=bool(gateway is not None and gateway.connected),
+            last_ws_event_at=gateway.last_event_at if gateway is not None else None,
+            last_ws_error=gateway.last_error if gateway is not None else None,
         )
 
     @app.post("/api/qq/events")

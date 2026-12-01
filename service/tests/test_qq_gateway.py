@@ -113,8 +113,9 @@ async def test_gateway_identifies_emits_events_and_heartbeats() -> None:
 
     server = await serve(handler, "127.0.0.1", 0)
     url = _url(server)
+    gateway = _gateway(tokens, audit, url)
     try:
-        events = await _collect(_gateway(tokens, audit, url), 2)
+        events = await _collect(gateway, 2)
     finally:
         server.close()
         await server.wait_closed()
@@ -132,6 +133,10 @@ async def test_gateway_identifies_emits_events_and_heartbeats() -> None:
     assert received[1]["op"] == 1  # 心跳
     assert {"qq.ws.connected", "qq.ws.identified", "qq.ws.ready"} <= set(audit.events())
     assert tokens.gets == 1
+    # 观测字段（供 /api/qq/status 使用）
+    assert gateway.last_event_at is not None
+    assert gateway.connected is False  # 消费方已退出，连接已释放
+    assert gateway.last_error is None
 
 
 async def test_gateway_resumes_existing_session_after_disconnect() -> None:

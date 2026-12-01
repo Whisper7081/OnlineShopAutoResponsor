@@ -28,6 +28,10 @@ class QQWebSocketWorker:
         self._runtime = runtime
         self._audit = audit
 
+    @property
+    def gateway(self) -> QQGateway:
+        return self._gateway
+
     async def run(self) -> None:
         async for event in self._gateway.events():
             if event.op != 0 or event.event_type not in GROUP_MESSAGE_EVENT_TYPES:

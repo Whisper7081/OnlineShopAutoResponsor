@@ -37,6 +37,7 @@ class RecordingQQBotClient:
         error: str = "mock send failure",
     ) -> None:
         self.sent: list[tuple[str, str]] = []
+        self.reply_to_ids: list[str | None] = []
         self.fail = fail
         self.raise_exc = raise_exc
         self.error = error
@@ -47,11 +48,17 @@ class RecordingQQBotClient:
         return [text for _, text in self.sent]
 
     async def send_group_message(
-        self, text: str, *, group_openid: str | None = None
+        self,
+        text: str,
+        *,
+        group_openid: str | None = None,
+        reply_to_msg_id: str | None = None,
+        msg_seq: int = 1,
     ) -> SendOutcome:
         if self.raise_exc is not None:
             raise self.raise_exc
         self.sent.append((group_openid or "", text))
+        self.reply_to_ids.append(reply_to_msg_id)
         if self.fail:
             return SendOutcome(ok=False, attempts=3, error=self.error)
         return SendOutcome(ok=True, message_id=f"qq-msg-{len(self.sent)}", attempts=1)
