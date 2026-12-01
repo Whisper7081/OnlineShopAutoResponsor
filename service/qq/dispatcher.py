@@ -9,18 +9,26 @@
    - **reply**：把真人内容经闲鱼通道代发给买家，记为 `human` 回复并暂停自动回复；
    - **note**：真人在闲鱼侧自己发过，只登记 `human` 口径并暂停自动回复。
 
+自然语言指令（可选，`QQ_NL_ENABLED=true`）：
+- 白名单成员 @机器人 说人话 → `IntentParser` 解析成 `ProposedAction`；
+- **先回显提议、不执行**，等同一发送者回 `yes` 才执行（TTL 内有效），回 `no` 取消；
+- 非白名单成员的闲聊既不解析也不告警，避免刷屏；解析失败一律不执行。
+
 本模块不直接发 QQ 消息：返回回复文本，由调用方发送（便于单测与替换通道）。
 """
 
 from __future__ import annotations
 
+import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from core.audit import AuditEntry, AuditSink
+from core.intent import IntentKind, IntentParser, ProposedAction
 from core.notify import AlertNotice, Notifier
-from qq.commands import USAGE_TEXT, CommandKind, parse_command
+from qq.commands import USAGE_TEXT, Command, CommandKind, parse_command
 from qq.events import QQCommandEvent
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, SessionState, SessionTransitionError
@@ -32,6 +40,32 @@ SUMMARY_LIMIT = 80
 SNIPPET_LIMIT = 40
 #: status 指令最多回显的最近消息条数。
 STATUS_MESSAGE_LIMIT = 3
+#: 自然语言提议的默认确认有效期（秒）。
+DEFAULT_CONFIRM_TTL_SECONDS = 120.0
+#: 同时挂起的提议上限（每个 (群, 发送者) 一条）。
+PENDING_LIMIT = 64
+
+#: 确认 / 取消词（大小写不敏感，允许尾随标点）。
+CONFIRM_WORDS = frozenset({"yes", "y", "确认", "确定", "是", "执行", "ok", "好的", "好"})
+CANCEL_WORDS = frozenset({"no", "n", "取消", "不用", "算了", "否", "不"})
+
+#: 自然语言动作 → 明确指令（复用同一套执行逻辑）。
+_INTENT_TO_COMMAND: dict[IntentKind, CommandKind] = {
+    IntentKind.PAUSE: CommandKind.PAUSE,
+    IntentKind.RESUME: CommandKind.RESUME,
+    IntentKind.STATUS: CommandKind.STATUS,
+    IntentKind.REPLY: CommandKind.REPLY,
+    IntentKind.NOTE: CommandKind.NOTE,
+}
+
+#: 回显提议时用的中文动作说明。
+_ACTION_LABELS: dict[CommandKind, str] = {
+    CommandKind.PAUSE: "暂停该会话的自动回复",
+    CommandKind.RESUME: "恢复该会话的自动回复",
+    CommandKind.STATUS: "查询该会话状态",
+    CommandKind.REPLY: "把内容代发到闲鱼该买家",
+    CommandKind.NOTE: "登记该买家的真人口径",
+}
 
 
 class HumanReplySender(Protocol):
@@ -53,11 +87,23 @@ class CommandOutcome:
     reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingAction:
+    action: ProposedAction
+    expires_at: float
+
+
 def _clip(text: str, limit: int) -> str:
     flat = " ".join(text.split())
     if len(flat) <= limit:
         return flat
     return flat[: max(limit - 1, 0)] + "…"
+
+
+def _normalize_word(text: str) -> str:
+    """把确认/取消词归一化：去空白、小写、去尾随标点。"""
+    word = " ".join(text.split()).strip().lower()
+    return word.rstrip("。.!！?？,，~ ")
 
 
 def _format_messages(messages: list[ChatMessage]) -> str:
@@ -92,6 +138,19 @@ def format_resume(session: BuyerSession, history: list[ChatMessage]) -> str:
     )
 
 
+def format_proposal(action: ProposedAction, ttl_seconds: float) -> str:
+    """把动作提议回显到群里；明确要求二次确认。"""
+    command_kind = _INTENT_TO_COMMAND[action.kind]
+    lines = [f"🤔 我理解为：{_ACTION_LABELS[command_kind]}（{action.buyer_id}）"]
+    if action.content:
+        lines.append(f"内容：{_clip(action.content, SNIPPET_LIMIT)}")
+    if action.reason:
+        lines.append(f"理由：{action.reason}")
+    lines.append(f"回复 yes 确认执行 / no 取消（{ttl_seconds:.0f}s 内有效，仅你本人可确认）")
+    lines.append("也可以直接用 /pause /resume /status /reply /note 指令。")
+    return "\n".join(lines)
+
+
 class CommandDispatcher:
     def __init__(
         self,
@@ -101,19 +160,32 @@ class CommandDispatcher:
         audit: AuditSink,
         notifier: Notifier | None = None,
         sender: HumanReplySender | None = None,
+        intent_parser: IntentParser | None = None,
+        nl_enabled: bool = False,
+        confirm_ttl_seconds: float = DEFAULT_CONFIRM_TTL_SECONDS,
         dedupe_limit: int = DEDUPE_LIMIT,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._machine = machine
         self._admin_ids = admin_ids
         self._audit = audit
         self._notifier = notifier
         self._sender = sender
+        self._intent_parser = intent_parser
+        self._nl_enabled = nl_enabled and intent_parser is not None
+        self._confirm_ttl = max(confirm_ttl_seconds, 1.0)
+        self._clock = clock
         self._dedupe_limit = max(dedupe_limit, 1)
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._pending: dict[tuple[str, str], _PendingAction] = {}
 
     @property
     def admin_count(self) -> int:
         return len(self._admin_ids)
+
+    @property
+    def natural_language_enabled(self) -> bool:
+        return self._nl_enabled
 
     async def handle(self, event: QQCommandEvent) -> CommandOutcome:
         if self._is_duplicate(event.event_id):
@@ -121,7 +193,7 @@ class CommandDispatcher:
 
         command = parse_command(event.text)
         if command.kind is CommandKind.NOT_COMMAND:
-            return CommandOutcome(handled=False, reason="not_command")
+            return await self._handle_natural_language(event)
 
         if not self._is_admin(event.sender_id):
             await self._deny(event)
@@ -144,15 +216,114 @@ class CommandDispatcher:
         if command.kind is CommandKind.HELP:
             return CommandOutcome(handled=False, reply=USAGE_TEXT, reason="help")
 
-        buyer_id = command.buyer_id or ""
+        return await self._run_command(event, command, source="explicit")
+
+    # ------------------------------------------------------------ 自然语言指令
+    async def _handle_natural_language(self, event: QQCommandEvent) -> CommandOutcome:
+        key = (event.group_openid, event.sender_id)
+        pending = self._pop_pending(key)
+        if pending is not None:
+            word = _normalize_word(event.text)
+            if word in CONFIRM_WORDS:
+                return await self._confirm(event, pending.action)
+            if word in CANCEL_WORDS:
+                self._write(
+                    event="qq.nl.cancelled",
+                    actor=f"qq:{event.sender_id}",
+                    target=pending.action.buyer_id or "",
+                    summary=_clip(event.text, SUMMARY_LIMIT),
+                    result="ok",
+                )
+                return CommandOutcome(
+                    handled=False, reply="好的，已取消，未执行任何操作。", reason="nl_cancelled"
+                )
+            # 其他内容视为新请求，旧提议作废（继续往下解析）
+
+        if not self._nl_enabled or self._intent_parser is None:
+            return CommandOutcome(handled=False, reason="not_command")
+        if not self._is_admin(event.sender_id):
+            # 非白名单成员的闲聊：不解析、不告警（避免群里每句话都刷告警）
+            return CommandOutcome(handled=False, reason="not_command")
+
         try:
-            if command.kind is CommandKind.PAUSE:
+            action = await self._intent_parser.parse(event.text)
+        except Exception as exc:  # 模型不可用/超时：不执行任何操作
+            self._write(
+                event="qq.nl.failed",
+                actor=f"qq:{event.sender_id}",
+                target="",
+                summary=f"{type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
+                result="error",
+            )
+            return CommandOutcome(
+                handled=False,
+                reply="🤔 我暂时理解不了这句（模型不可用或超时），请直接用明确指令：\n"
+                + USAGE_TEXT,
+                reason="nl_failed",
+            )
+
+        if action.kind is IntentKind.NONE or not action.buyer_id:
+            self._write(
+                event="qq.nl.none",
+                actor=f"qq:{event.sender_id}",
+                target="",
+                summary=_clip(action.reason or event.text, SUMMARY_LIMIT),
+                result="ok",
+            )
+            return CommandOutcome(
+                handled=False,
+                reply="🤔 没识别出要对哪个买家做什么操作。\n" + USAGE_TEXT,
+                reason="nl_none",
+            )
+
+        self._remember_pending(key, action)
+        self._write(
+            event="qq.nl.proposed",
+            actor=f"qq:{event.sender_id}",
+            target=action.buyer_id,
+            summary=f"{action.kind.value} {action.buyer_id}",
+            result="ok",
+            extra={"kind": action.kind.value, "buyer_id": action.buyer_id},
+        )
+        return CommandOutcome(
+            handled=False,
+            reply=format_proposal(action, self._confirm_ttl),
+            reason="nl_proposed",
+        )
+
+    async def _confirm(self, event: QQCommandEvent, action: ProposedAction) -> CommandOutcome:
+        self._write(
+            event="qq.nl.confirmed",
+            actor=f"qq:{event.sender_id}",
+            target=action.buyer_id or "",
+            summary=f"{action.kind.value} {action.buyer_id}",
+            result="ok",
+        )
+        command = parse_command(
+            f"{action.kind.value} {action.buyer_id} {action.content or ''}".strip()
+        )
+        if command.kind is CommandKind.INVALID:
+            return CommandOutcome(
+                handled=False,
+                reply=f"❌ 提议已确认但参数不合法：{command.error}\n{USAGE_TEXT}",
+                reason="nl_invalid",
+            )
+        return await self._run_command(event, command, source="natural_language")
+
+    # ------------------------------------------------------------------ 执行
+    async def _run_command(
+        self, event: QQCommandEvent, command: Command, *, source: str
+    ) -> CommandOutcome:
+        buyer_id = command.buyer_id or ""
+        kind = command.kind
+        try:
+            if kind is CommandKind.PAUSE:
                 reply = await self._pause(event, buyer_id)
-            elif command.kind is CommandKind.RESUME:
+            elif kind is CommandKind.RESUME:
                 reply = await self._resume(event, buyer_id)
-            elif command.kind is CommandKind.REPLY:
+            elif kind is CommandKind.REPLY:
                 reply = await self._reply(event, buyer_id, command.content or "")
-            elif command.kind is CommandKind.NOTE:
+            elif kind is CommandKind.NOTE:
                 reply = await self._note(event, buyer_id, command.content or "")
             else:
                 reply = await self._status(buyer_id)
@@ -164,10 +335,11 @@ class CommandDispatcher:
                 target=buyer_id,
                 summary=message,
                 result="failed",
+                extra={"source": source},
             )
             return CommandOutcome(
                 handled=True,
-                reply=f"❌ {command.kind.value} {buyer_id} 失败：{message}",
+                reply=f"❌ {kind.value} {buyer_id} 失败：{message}",
                 reason="failed",
             )
 
@@ -175,9 +347,9 @@ class CommandDispatcher:
             event="qq.command",
             actor=f"qq:{event.sender_id}",
             target=buyer_id,
-            summary=f"{command.kind.value} {buyer_id}",
+            summary=f"{kind.value} {buyer_id}",
             result="ok",
-            extra={"command": command.kind.value},
+            extra={"command": kind.value, "source": source},
         )
         return CommandOutcome(handled=True, reply=reply, reason="ok")
 
@@ -232,6 +404,22 @@ class CommandDispatcher:
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
             f"Agent 恢复后将按这段内容保持口径：resume {buyer_id}"
         )
+
+    # ------------------------------------------------------------------ 待确认提议
+    def _remember_pending(self, key: tuple[str, str], action: ProposedAction) -> None:
+        if len(self._pending) >= PENDING_LIMIT:
+            self._pending.pop(next(iter(self._pending)), None)
+        self._pending[key] = _PendingAction(
+            action=action, expires_at=self._clock() + self._confirm_ttl
+        )
+
+    def _pop_pending(self, key: tuple[str, str]) -> _PendingAction | None:
+        pending = self._pending.pop(key, None)
+        if pending is None:
+            return None
+        if self._clock() >= pending.expires_at:
+            return None
+        return pending
 
     # ------------------------------------------------------------------ 白名单
     def _is_admin(self, sender_id: str) -> bool:

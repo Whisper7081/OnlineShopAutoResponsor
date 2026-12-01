@@ -17,6 +17,7 @@ import httpx
 
 from config import Settings
 from core.audit import AuditSink
+from core.intent import IntentParser
 from qq.client import HttpQQBotClient, QQBotClient
 from qq.dispatcher import CommandDispatcher, HumanReplySender
 from qq.notify import QQGroupNotifier
@@ -60,11 +61,13 @@ def build_qq_runtime(
     audit: AuditSink,
     client: QQBotClient | None = None,
     human_sender: HumanReplySender | None = None,
+    intent_parser: IntentParser | None = None,
 ) -> QQRuntime | None:
     """按配置装配 QQ 通道；未配置返回 None，部分配置抛 ConfigError。
 
     `human_sender` 是闲鱼通道（`XianyuChannel.send_to`），供 `/reply` 代发使用；
     不注入时 `/reply` 会明确报错，`/note` 仍可用。
+    `intent_parser` 用于自然语言指令（`QQ_NL_ENABLED=true` 时生效），只产出提议、不执行。
     """
     if not _qq_bot_fields(settings):
         return None
@@ -102,6 +105,9 @@ def build_qq_runtime(
         audit=audit,
         notifier=notifier,
         sender=human_sender,
+        intent_parser=intent_parser,
+        nl_enabled=settings.qq_nl_enabled,
+        confirm_ttl_seconds=settings.qq_nl_confirm_ttl_seconds,
     )
     return QQRuntime(
         client=bot_client,

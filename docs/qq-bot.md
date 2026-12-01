@@ -11,6 +11,7 @@
 | 主动把「定制订单 / 捞人 / 异常告警」推到运营群 | ✅ 已实现（`qq.notify`） |
 | 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（WebSocket 或 `POST /api/qq/events` + 白名单） |
 | 群里 `/reply` 代发到闲鱼买家、`/note` 登记真人口径 → 反馈给客服 Agent | ✅ 已实现（`record_human_reply` + 口径基准注入） |
+| 群里 @机器人 说人话（自然语言指令），解析后**回显 + 二次确认**再执行 | ✅ 已实现（`QQ_NL_ENABLED=true` 时生效，默认关闭） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
@@ -36,6 +37,8 @@
 | `QQ_WS_ENABLED` | 否 | `true` = 启动后主动连官方 WebSocket 网关收事件（**没有公网回调时用这个**）；默认 `false` |
 | `QQ_WS_URL` | 否 | 网关地址，默认 `wss://api.sgroup.qq.com/websocket` |
 | `QQ_WS_INTENTS` | 否 | 订阅的事件位：群聊/单聊 `1<<25 = 33554432`（默认）；频道消息 `1<<30`，可叠加 |
+| `QQ_NL_ENABLED` | 否 | `true` = 开启自然语言指令（白名单成员 @机器人 说人话 → LLM 解析 → 回显确认）；默认 `false` |
+| `QQ_NL_CONFIRM_TTL_SECONDS` | 否 | 自然语言提议的确认有效期，默认 120 秒；过期作废 |
 
 \* 三项**必须同时配置**：全空 → QQ 通知整体关闭（本地开发不需要 QQ 凭据，服务照常启动）；
 只配了一部分 → 启动失败并报 `QQ Bot 配置不完整，缺少: ...`（不做静默降级）。
@@ -76,6 +79,34 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 - 同一条事件（`event_id`）重复推送只处理一次（最近 256 条去重），防止 webhook 重试造成重复操作。
 - 非法参数（缺 buyer_id、缺内容、参数过多、buyer_id 含非法字符）只回用法提示，不触碰会话。
 - 只接受配置的 `QQ_TARGET_GROUP_OPENID` 群；其它群的事件直接忽略并审计。
+
+### 3.1 自然语言指令（可选，`QQ_NL_ENABLED=true`）
+
+管理员在群里 @机器人 说人话，**不会直接执行**，而是先回显「我理解成什么」，等本人回 `yes` 才执行：
+
+```
+管理员: @机器人 帮我把 12345 这单先停一下
+
+机器人: 🤔 我理解为：暂停该会话的自动回复（12345）
+       理由：管理员要求先停止自动回复
+       回复 yes 确认执行 / no 取消（120s 内有效，仅你本人可确认）
+       也可以直接用 /pause /resume /status /reply /note 指令。
+
+管理员: yes
+
+机器人: ✅ 已暂停 12345 的自动回复（原因：qq_command）
+```
+
+规则：
+
+- **只有白名单成员**的 @ 消息会被送给 LLM 解析；非白名单成员的闲聊既不解析、也不告警（避免刷屏）；
+- 提议只对**同一个发送者**有效（防止别人替你点 yes）；默认 120 秒过期（`QQ_NL_CONFIRM_TTL_SECONDS`）；
+- 确认前又发新请求 → 旧提议作废、按新请求重新解析；
+- 回显内容包含模型给出的 `reason`，人能一眼看出理解对不对；`buyer_id` 必须原样出现在原话里，**模型不得编造**；
+- 解析失败 / 模型不可用 / 认不出动作 → 回用法提示，**不做任何操作**；
+- 执行仍复用同一套逻辑与审计（`qq.command` 的 `extra.source=natural_language`），所以 `/reply` 依然会真的发到闲鱼买家——这正是必须二次确认的原因。
+
+> 关闭时（默认）行为与之前完全一致：只有 6 条明确指令被处理，其它 @ 消息静默忽略。
 
 恢复后的口径一致：`resume` 之后 Agent 生成回复时，会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺。
 
@@ -151,6 +182,11 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `qq.ws.connected` / `qq.ws.identified` / `qq.ws.ready` | WebSocket 连接、鉴权、READY | `op`（2=Identify / 6=Resume） |
 | `qq.ws.closed` / `qq.ws.reconnect` | 正常关闭重连 / 服务端要求重连(op=7) | — |
 | `qq.ws.token_failed` / `qq.ws.error` / `qq.ws.event_error` | 取 token 失败 / 连接异常 / 单条事件处理失败 | `close_code`、`summary` |
+| `qq.nl.proposed` | 自然语言提议已回显（等待确认） | `kind`、`buyer_id` |
+| `qq.nl.confirmed` | 管理员回 yes 确认 | `summary`（动作+买家） |
+| `qq.nl.cancelled` | 管理员回 no 取消 | `summary` |
+| `qq.nl.none` | 解析不出可执行动作 | `summary`（模型理由） |
+| `qq.nl.failed` | 解析器异常（模型不可用/超时） | `summary` |
 | `notify.error` | 通知实现意外抛异常 | `summary` |
 
 `session.pause` / `session.resume` / `reply.human` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command|qq_human_reply|qq_human_note`），满足「状态切换与真人回复必须落审计」。
@@ -197,6 +233,8 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 | `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略、WS 启停生命周期 |
 | `test_qq_gateway.py` | 本地假网关下的 Hello/Identify/心跳、事件产出、断线 Resume、4006 换 token、token 失败重试、网关→worker 端到端 |
 | `test_qq_ws_worker.py` | 事件过滤（READY/进群通知跳过）、非目标群忽略、单条事件失败不影响后续 |
+| `test_intent.py` | 意图解析严格 JSON、代码块容错、非法/未知/缺 buyer_id/缺内容 → 一律 NONE、内容截断、LLM 错误外抛 |
+| `test_qq_dispatcher.py`（自然语言部分） | 提议不执行、确认后执行、取消、过期作废、新请求覆盖、仅本人可确认、非白名单不解析、解析失败不动作 |
 
 全部离线运行（`httpx.MockTransport` + 本地 `websockets` 假网关 + 假客户端），不需要真实 AppID/AppSecret 与公网。
 
@@ -207,6 +245,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 3. **图片消息**：定制转发的图片改为官方 `rich_media` / 上传接口发送，而不是只给 URL。
 4. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
 5. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
+6. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则（§5.5）。
 
 ## 10. 附：平台申请操作清单（首次接入）
 

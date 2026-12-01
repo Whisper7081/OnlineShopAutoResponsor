@@ -18,6 +18,7 @@ from typing import cast
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.rules import ReplyRules, load_reply_rules
@@ -192,16 +193,6 @@ def create_app(
         )
         # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
         chat_channel = channel if channel is not None else _build_channel(resolved)
-        # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
-        # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
-        qq_runtime = build_qq_runtime(
-            resolved,
-            machine=machine,
-            audit=audit,
-            client=qq_client,
-            human_sender=chat_channel,
-        )
-        await chat_channel.connect()
 
         registry: ProviderRegistry | None = None
         llm_client: LLMClient
@@ -216,6 +207,21 @@ def create_app(
                 active=resolved.llm_provider or None,
             )
             llm_client = registry
+
+        # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
+        intent_parser = LLMIntentParser(llm_client) if resolved.qq_nl_enabled else None
+
+        # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
+        # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
+        qq_runtime = build_qq_runtime(
+            resolved,
+            machine=machine,
+            audit=audit,
+            client=qq_client,
+            human_sender=chat_channel,
+            intent_parser=intent_parser,
+        )
+        await chat_channel.connect()
 
         app.state.rules = rules
         app.state.machine = machine

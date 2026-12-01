@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from core.audit import InMemoryAuditLog
+from core.intent import IntentKind, ProposedAction
 from qq.commands import USAGE_TEXT
 from qq.dispatcher import CommandDispatcher
 from qq.events import QQCommandEvent
@@ -21,6 +22,34 @@ BUYER = "buyer-1"
 class FailingSender:
     async def send_to(self, buyer_id: str, text: str) -> str:
         raise RuntimeError("pyxianyu 未就绪")
+
+
+class StubIntentParser:
+    """按顺序返回预设动作，并记录被解析的原文。"""
+
+    def __init__(self, actions: list[ProposedAction | Exception]) -> None:
+        self._actions = list(actions)
+        self.calls: list[str] = []
+
+    async def parse(self, text: str) -> ProposedAction:
+        self.calls.append(text)
+        if not self._actions:
+            raise AssertionError("StubIntentParser 没有更多预设动作")
+        item = self._actions.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
 
 
 def event(
@@ -47,6 +76,10 @@ def make_dispatcher(
     with_notifier: bool = True,
     dedupe_limit: int = 256,
     sender: object = None,
+    nl_enabled: bool = False,
+    parser: object = None,
+    confirm_ttl: float = 120.0,
+    clock: object = None,
 ) -> tuple[CommandDispatcher, RecordingQQBotClient]:
     client = RecordingQQBotClient()
     notifier = (
@@ -65,7 +98,11 @@ def make_dispatcher(
         audit=audit,
         notifier=notifier,
         sender=sender,  # type: ignore[arg-type]  # 测试替身只实现 send_to
+        intent_parser=parser,  # type: ignore[arg-type]
+        nl_enabled=nl_enabled,
+        confirm_ttl_seconds=confirm_ttl,
         dedupe_limit=dedupe_limit,
+        clock=clock or FakeClock(),  # type: ignore[arg-type]
     )
     return dispatcher, client
 
@@ -352,3 +389,202 @@ async def test_reply_on_closed_session_is_rejected_before_send(
 
     assert outcome.reason == "failed"
     assert channel.sent == []
+
+
+# --------------------------------------------------------------- 自然语言指令
+def _pause_action(buyer_id: str = BUYER, reason: str = "管理员要求先停止") -> ProposedAction:
+    return ProposedAction(kind=IntentKind.PAUSE, buyer_id=buyer_id, reason=reason)
+
+
+async def test_nl_proposal_is_not_executed_until_confirmed(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([_pause_action()])
+    dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
+
+    proposed = await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
+
+    assert proposed.reason == "nl_proposed"
+    assert proposed.reply is not None
+    assert "确认" in proposed.reply
+    assert "120s" in proposed.reply
+    assert (await machine.get(BUYER)).state is SessionState.AUTO  # 未执行
+    assert "qq.nl.proposed" in audit.events()
+
+    confirmed = await dispatcher.handle(event("yes", event_id="nl-2"))
+
+    assert confirmed.handled is True
+    assert confirmed.reason == "ok"
+    assert (await machine.get(BUYER)).state is SessionState.PAUSED
+    assert "qq.nl.confirmed" in audit.events()
+    assert parser.calls == ["帮我把 buyer-1 暂停一下"]
+
+
+async def test_nl_cancel_does_nothing(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([_pause_action()])
+    dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
+    await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
+
+    outcome = await dispatcher.handle(event("取消", event_id="nl-2"))
+
+    assert outcome.reason == "nl_cancelled"
+    assert (await machine.get(BUYER)).state is SessionState.AUTO
+    assert "qq.nl.cancelled" in audit.events()
+
+
+async def test_nl_disabled_keeps_chat_silent(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([_pause_action()])
+    dispatcher, client = make_dispatcher(machine, audit, nl_enabled=False, parser=parser)
+
+    outcome = await dispatcher.handle(event("帮我把 buyer-1 暂停一下"))
+
+    assert outcome.reason == "not_command"
+    assert parser.calls == []
+    assert client.sent_texts == []
+
+
+async def test_non_admin_chat_is_not_parsed(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([_pause_action()])
+    dispatcher, client = make_dispatcher(
+        machine, audit, admins=("admin-1",), nl_enabled=True, parser=parser
+    )
+
+    outcome = await dispatcher.handle(
+        event("帮我把 buyer-1 暂停一下", sender="stranger", event_id="nl-x")
+    )
+
+    assert outcome.reason == "not_command"
+    assert parser.calls == []
+    assert client.sent_texts == []  # 闲聊不告警
+    assert audit.entries == []
+
+
+async def test_nl_parser_error_is_reported_without_action(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([RuntimeError("llm timeout")])
+    dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
+
+    outcome = await dispatcher.handle(event("帮我把 buyer-1 暂停一下"))
+
+    assert outcome.reason == "nl_failed"
+    assert outcome.reply is not None
+    assert "明确指令" in outcome.reply
+    assert (await machine.get(BUYER)).state is SessionState.AUTO
+    assert "qq.nl.failed" in audit.events()
+
+
+async def test_nl_unrecognized_text_returns_usage(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser([ProposedAction(IntentKind.NONE, reason="只是闲聊")])
+    dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
+
+    outcome = await dispatcher.handle(event("今天好热啊"))
+
+    assert outcome.reason == "nl_none"
+    assert outcome.reply is not None
+    assert USAGE_TEXT in outcome.reply
+    assert "qq.nl.none" in audit.events()
+
+
+async def test_nl_proposal_expires(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    clock = FakeClock()
+    parser = StubIntentParser(
+        [_pause_action(), ProposedAction(IntentKind.NONE, reason="没有新指令")]
+    )
+    dispatcher, _ = make_dispatcher(
+        machine, audit, nl_enabled=True, parser=parser, clock=clock, confirm_ttl=30.0
+    )
+    await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
+    clock.advance(31.0)
+
+    outcome = await dispatcher.handle(event("yes", event_id="nl-2"))
+
+    # 过期提议作废，"yes" 被当作新消息重新解析 → NONE
+    assert outcome.reason == "nl_none"
+    assert (await machine.get(BUYER)).state is SessionState.AUTO
+    assert len(parser.calls) == 2
+
+
+async def test_nl_new_request_replaces_pending_proposal(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser(
+        [
+            _pause_action(),
+            ProposedAction(kind=IntentKind.STATUS, buyer_id=BUYER, reason="改为查询"),
+        ]
+    )
+    dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
+    await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
+
+    replaced = await dispatcher.handle(
+        event("算了，先看看 buyer-1 什么状态", event_id="nl-2")
+    )
+    confirmed = await dispatcher.handle(event("yes", event_id="nl-3"))
+
+    assert replaced.reason == "nl_proposed"
+    assert "查询" in (replaced.reply or "")
+    assert confirmed.handled is True
+    assert confirmed.reply is not None
+    assert "会话 buyer-1" in confirmed.reply
+    assert (await machine.get(BUYER)).state is SessionState.AUTO  # 只查询，未改状态
+
+
+async def test_nl_confirm_requires_same_sender(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    parser = StubIntentParser(
+        [_pause_action(), ProposedAction(IntentKind.NONE, reason="别人的话")]
+    )
+    dispatcher, _ = make_dispatcher(
+        machine, audit, admins=("admin-1", "admin-2"), nl_enabled=True, parser=parser
+    )
+    await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
+
+    # 另一个管理员发 yes：他名下没有待确认提议，会被当成新消息解析
+    outcome = await dispatcher.handle(
+        event("yes", sender="admin-2", event_id="nl-2")
+    )
+
+    assert outcome.reason == "nl_none"
+    assert (await machine.get(BUYER)).state is SessionState.AUTO
+
+
+async def test_nl_confirm_executes_reply_with_content(
+    machine: SessionMachine, audit: InMemoryAuditLog, channel: MockXianyuChannel
+) -> None:
+    parser = StubIntentParser(
+        [
+            ProposedAction(
+                kind=IntentKind.REPLY,
+                buyer_id=BUYER,
+                content="亲，可以定制刻字，稍等",
+                reason="管理员要求代发",
+            )
+        ]
+    )
+    dispatcher, _ = make_dispatcher(
+        machine, audit, sender=channel, nl_enabled=True, parser=parser
+    )
+
+    proposed = await dispatcher.handle(
+        event("帮我告诉 buyer-1 可以定制刻字", event_id="nl-1")
+    )
+    confirmed = await dispatcher.handle(event("yes", event_id="nl-2"))
+
+    assert proposed.reason == "nl_proposed"
+    assert confirmed.handled is True
+    assert channel.sent == [(BUYER, "亲，可以定制刻字，稍等")]
+    assert (await machine.get(BUYER)).state is SessionState.PAUSED
+    command_entries = [entry for entry in audit.entries if entry.event == "qq.command"]
+    assert command_entries[-1].extra["source"] == "natural_language"

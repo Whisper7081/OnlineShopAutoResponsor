@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     qq_ws_url: str = "wss://api.sgroup.qq.com/websocket"
     # 订阅的事件 intent：群聊@机器人/单聊 = 1<<25；频道消息 = 1<<30（可按位叠加）
     qq_ws_intents: int = 1 << 25
+    # 自然语言指令：白名单成员 @机器人 说人话 → LLM 解析成提议 → 群里回 yes 才执行。
+    # 默认关闭：开启会把白名单成员的 @ 消息交给 LLM 解析（有 token 成本）。
+    qq_nl_enabled: bool = False
+    # 自然语言提议的确认有效期（秒）；过期作废，必须重新发起
+    qq_nl_confirm_ttl_seconds: float = 120.0
 
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）

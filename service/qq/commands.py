@@ -18,17 +18,13 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-#: buyer_id 允许的字符集与长度；限制来源是为了避免把任意文本写进审计/日志。
-BUYER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
+from core.intent import BUYER_ID_PATTERN, MAX_CONTENT_CHARS
 
 #: QQ 消息里 @机器人 的标记前缀（形如 `<@!123456>`）。
 _LEADING_MENTION = re.compile(r"^\s*(?:<@!?[^>]{1,64}>\s*)+")
 
 #: 全角/半角指令前缀。
 _SLASHES = ("/", "／")
-
-#: reply/note 的内容上限；超过视为误用（也避免把超长文本写进审计）。
-MAX_CONTENT_CHARS = 500
 
 #: 需要「买家 ID + 内容」的指令。
 _CONTENT_KINDS = frozenset({"reply", "note"})

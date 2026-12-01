@@ -1,7 +1,8 @@
-"""QQ webhook 接口测试：配置校验、白名单、指令执行、非目标群/未知事件忽略。"""
+"""QQ webhook 接口测试：配置校验、白名单、指令执行、非目标群/未知事件忽略、自然语言确认。"""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
 import pytest
@@ -15,13 +16,15 @@ from xianyu.mock import MockXianyuChannel
 GROUP = "group-1"
 
 
-def qq_settings(settings_factory: Callable[..., Settings]) -> Settings:
-    return settings_factory(
-        qq_bot_appid="app-1",
-        qq_bot_secret="sekret",
-        qq_target_group_openid=GROUP,
-        qq_admin_user_ids="admin-1, admin-2",
-    )
+def qq_settings(settings_factory: Callable[..., Settings], **extra: object) -> Settings:
+    base: dict[str, object] = {
+        "qq_bot_appid": "app-1",
+        "qq_bot_secret": "sekret",
+        "qq_target_group_openid": GROUP,
+        "qq_admin_user_ids": "admin-1, admin-2",
+    }
+    base.update(extra)
+    return settings_factory(**base)
 
 
 def event_payload(
@@ -339,3 +342,69 @@ def test_note_then_resume_feeds_human_reply_to_agent(
     assert "[口径基准]" in joined
     assert "已和买家说好明天发货" in joined
     assert channel.sent_texts == ["好的，稍后给您确认发货时间。"]
+
+
+def test_natural_language_requires_confirmation(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """自然语言指令：先回显提议（不执行），群里回 yes 才执行。"""
+    llm = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "kind": "pause",
+                    "buyer_id": "buyer-1",
+                    "content": None,
+                    "reason": "管理员要求先停止自动回复",
+                },
+                ensure_ascii=False,
+            )
+        ]
+    )
+    qq_client = RecordingQQBotClient()
+    app = create_app(
+        settings=qq_settings(settings_factory, qq_nl_enabled=True),
+        channel=MockXianyuChannel(),
+        llm=llm,
+        qq_client=qq_client,
+    )
+
+    with TestClient(app) as client:
+        proposed = client.post(
+            "/api/qq/events", json=event_payload("帮我把 buyer-1 暂停一下", event_id="nl-1")
+        )
+        assert proposed.json()["reason"] == "nl_proposed"
+        # 提议阶段不执行任何状态变更
+        assert client.get("/api/sessions/buyer-1").json()["state"] == "auto"
+
+        confirmed = client.post(
+            "/api/qq/events", json=event_payload("yes", event_id="nl-2")
+        )
+        assert confirmed.json()["handled"] is True
+        assert client.get("/api/sessions/buyer-1").json()["state"] == "paused"
+
+    assert any("确认" in text for text in qq_client.sent_texts)
+    assert any("已暂停" in text for text in qq_client.sent_texts)
+
+
+def test_natural_language_disabled_ignores_chat(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    llm = FakeLLM([])  # 若被调用会抛 LLMError
+    app = create_app(
+        settings=qq_settings(settings_factory),  # 默认 qq_nl_enabled=False
+        channel=MockXianyuChannel(),
+        llm=llm,
+        qq_client=RecordingQQBotClient(),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/qq/events", json=event_payload("帮我把 buyer-1 暂停一下")
+        )
+        state = client.get("/api/sessions/buyer-1").json()["state"]
+
+    assert response.json()["handled"] is False
+    assert response.json()["reason"] == "not_command"
+    assert state == "auto"
+    assert llm.calls == []
