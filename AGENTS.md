@@ -12,13 +12,13 @@
   - `desktop/` — Electron 桌面端（结构见 §11.1；**当前尚未创建**，属 P1 工作）
   - `service/` — Python 后端服务（已可运行，接口见 §13.1）
     - `service/xianyu/` — 闲鱼适配层：`mock`（默认）与 `pyxianyu` 真实通道（待真实账号校准字段）
-    - `service/agent/` — LLM 客户端、多供应商注册与切换、reply-rules 加载、回复护栏
+    - `service/agent/` — LLM 客户端、多供应商注册与切换、reply-rules 加载、回复护栏；另含 `chat.py`（群内答疑）、`context.py`（买家上下文只读）、`intent.py`（LLM 意图解析）实现
     - `service/session/` — 会话状态机 + 存储（memory / Redis 双实现）
-    - `service/core/` — 审计日志（JSONL / 内存实现）
-    - `service/qq/` — QQ 官方 Bot 封装与群指令（**当前为空，待实现，P1**）
-    - `service/monitor/` — 异常识别、每日总结（**当前为空，P2**）
-    - `service/tests/` — pytest（当前 230 passed / 1 skipped，见 `docs/development-plan.md` §6）
-    - `service/scripts/` — 登录与自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`）
+    - `service/core/` — 跨层协议与基础件：`audit.py`（审计）、`notify.py`（通知协议）、`chat.py`（群答疑协议）、`context.py`（上下文协议）、`intent.py`（意图协议）
+    - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
+    - `service/monitor/` — 异常识别、每日总结、看板抓取（**当前为空，P2**）
+    - `service/tests/` — pytest（当前 399 passed / 1 skipped，含 QQ 用例；覆盖表见 `docs/qq-bot.md` §8）
+    - `service/scripts/` — 登录 / 自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
   - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
   - `scripts/` — 仓库工具脚本（沙箱推送 `push_with_gcm.ps1` / `.cmd`）
@@ -29,11 +29,11 @@
 - **桌面端状态与样式**：Zustand（只存 UI 状态与会话列表缓存，不存凭证）、Tailwind CSS 3（禁止内联 style）
 - **桌面端进程**：主进程（窗口 / 系统安全存储 / Python 子进程 / IPC）+ preload（`contextBridge` 白名单）+ 渲染进程（纯 UI）
 - **桌面端测试**：Vitest + React Testing Library
-- **后端**：Python 3.11+，FastAPI，Pydantic v2
+- **后端**：Python 3.11+，FastAPI，Pydantic v2，httpx，websockets（QQ WebSocket 网关）
 - **闲鱼通道**：`pyxianyu`（WebSocket 私信协议 + 商品详情，需 Cookie 登录态）
 - **会话状态**：Redis（生产）/ 内存（默认开发）；paused 期间消息缓冲
 - **LLM**：OpenAI 兼容 API（DeepSeek / OpenAI 均可；支持多供应商按 priority 故障转移）
-- **QQ 通知**：QQ 官方 Bot API（`POST /v2/groups/{group_openid}/messages`；后端模块待实现）
+- **QQ 通知**：QQ 官方 Bot API（主动消息 `/v2/groups/{group_openid}/messages` + 被动回复）；事件接入支持 **WebSocket 网关**（默认推荐，无需公网）与 webhook `POST /api/qq/events`（Ed25519 回调签名未实现，`op=13` 返回 501）
 - **看板抓取（二期）**：Playwright（鱼小铺数据看板页面，`@experimental`）
 - **包管理**：桌面端 `pnpm`，后端 `uv`
 - **测试**：后端 `pytest`，桌面端 `vitest`
@@ -47,6 +47,7 @@
 | 后端 lint | `cd service && uv run ruff check .` |
 | 后端类型检查 | `cd service && uv run mypy .` |
 | 健康检查 / 接口文档 | `curl http://127.0.0.1:8000/healthz`、`http://127.0.0.1:8000/docs` |
+| QQ 接入自检（取 token / 收群事件 / 发测试消息） | `cd service && uv run python scripts/qq_check.py` |
 | 安装桌面依赖 | `cd desktop && pnpm install` |
 | 启动桌面端 | `cd desktop && pnpm dev` |
 | 桌面端测试 | `cd desktop && pnpm test` |
@@ -140,9 +141,9 @@
 - 每日总结中“销售额/待发货/待处理工单”从订单消息和本地数据库聚合，不得声称从闲鱼官方 API 获取。
 
 ### 5.7 QQ 群指令
-- 支持指令：`resume {buyer_id}`、`pause {buyer_id}`、`status {buyer_id}`
-- 指令发送者必须在 `QQ_ADMIN_USER_IDS` 白名单中，否则忽略并告警。
-- `resume` 后 Agent 回复必须引用最近一条真人回复的内容作为口径基准。
+- 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
+- 指令发送者必须在 `QQ_ADMIN_USER_IDS`（**群成员 openid**）白名单中，否则忽略并告警（审计 `qq.command.denied`）；白名单留空 = 拒绝所有指令。
+- `resume` 后 Agent 回复必须引用最近一条真人回复的内容作为口径基准（提示词注入「[口径基准]」）。
 - 群消息发送失败必须记录审计日志，不自动重试超过 3 次。
 
 ### 5.8 依赖管理
@@ -153,6 +154,8 @@
 ## 6. 架构约束
 - **单向依赖**：`desktop/` 只通过 FastAPI 接口与 `service/` 通信，禁止桌面端直接调用闲鱼或 QQ API（QQ「测试连接」是唯一例外：主进程直连 QQ 开放平台鉴权接口，Secret 不出主进程，见 §11.6）。
 - **适配层隔离**：`service/xianyu/` 和 `service/qq/` 不得导入 `service/agent/`。
+- **跨层能力走 core 协议**：通知、群答疑、意图解析、买家上下文等跨层能力在 `service/core/` 定义协议，由 `service/agent/` 提供实现并经依赖注入使用；适配层（`xianyu/`、`qq/`）只依赖 `core/`、`session/`、`config`，不得直接依赖 `agent/`。
+- **QQ 事件接入**：优先用 WebSocket 网关（`QQ_WS_ENABLED=true`，无需公网）；webhook（`POST /api/qq/events`）的 Ed25519 签名校验未实现，`op=13` 显式返回 501，不假装成功。
 - **会话状态机**：Agent 每次生成回复前必须检查会话状态，`paused` 直接跳过。
 - **审计日志**：所有写操作（自动回复、QQ 群发送、状态切换、告警）必须落审计日志，包含时间、msg_id、内容摘要、结果。
 - **人工接管**：桌面端必须提供“暂停自动回复”开关，开启后 Agent 只记录不回复。
@@ -277,7 +280,7 @@ desktop/
 |---|---|---|---|
 | 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（已有，需扩展过期时间/账号信息）；`POST /api/xianyu/login`（**待补**） | 部分可用：当前登录需先跑 `service/scripts/xianyu_login.py`（CLI） |
 | 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**待补列表**）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 详情与操作可用；列表待补 |
-| 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts` 或 `GET /api/audit?event=...`（**待补**）；后端 `service/qq/`、`service/monitor/` 尚未实现 | 待补（P1/P2） |
+| 3 | 告警与捞人记录（列表、跳转会话） | **QQ 通知已实现**（`qq.notify`：定制 / 捞人 / 告警）；记录查询 `GET /api/alerts` 或 `GET /api/audit?event=...`（**待补**）；`service/monitor/` 尚未实现 | 通知可用；记录查询待补 |
 | 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**待补**） | 配置可做；审计待补 |
 | 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**待补**）、`POST /api/rules/reload`（**待补**）、`GET /healthz`（已有，返回 `rules_sha256`） | 健康检查可用；其余待补 |
 
@@ -291,9 +294,10 @@ desktop/
 - 验证通过后主进程签发 **5 分钟有效、仅存内存**的 session token；渲染进程只放 React state，禁止写 `localStorage`/`sessionStorage`。
 - 应用失焦超过 10 分钟或退出设置页：清空 token，回到密码门。
 - 保存按钮：请求期间 disabled 并显示「保存中…」；成功后刷新密钥状态（已配置/未配置），清空密码与密钥输入框。
-- 密钥字段（LLM API Key、QQ Bot Secret、QQ Bot Token）一律 `type="password"`，**不回显明文**，留空表示不修改。
-- 「测试连接」按钮：主进程用 AppID + Secret 调 `https://bots.qq.com/app/getAppAccessToken` 验证，成功提示「连接正常」，失败把错误码翻译为可读文案；该请求不经后端、Secret 不出主进程。
-- 后端尚未实现的字段（频率上限、每日总结时间、QQ Bot Token）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
+- 密钥字段（LLM API Key、QQ Bot Secret）一律 `type="password"`，**不回显明文**，留空表示不修改。
+- 「测试连接」按钮：主进程用 AppID + Secret 调 `QQ_TOKEN_URL`（默认 `https://bots.qq.com/app/getAppAccessToken`）验证，成功提示「连接正常」，失败把错误码翻译为可读文案；该请求不经后端、Secret 不出主进程。
+- **QQ 群 Bot 没有独立 Token**：AppSecret 同时用于取 access_token 与回调签名；不要设计「QQ Bot Token」设置项（QQ 频道 Bot 的 Token 模型不在本期范围）。
+- 后端尚未实现的字段（自动回复频率上限、每日总结时间）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
 
 ### 11.7 错误提示与文案
 - 统一 Toast；文案映射集中在 `desktop/src/api/errors.ts`（或同等位置）。
@@ -319,7 +323,7 @@ desktop/
 
 存储与注入规则：
 - 非敏感配置 → 主进程写入 `userData/config.json`。
-- 敏感配置（LLM API Key、QQ Bot Secret、QQ Bot Token、管理密码哈希）→ 主进程用 `safeStorage` 加密后落盘，禁止明文写 `config.json` 或 `.env`。
+- 敏感配置（LLM API Key、QQ Bot Secret、管理密码哈希）→ 主进程用 `safeStorage` 加密后落盘，禁止明文写 `config.json` 或 `.env`。
 - 启动 Python 子进程时，主进程把非敏感项 + 解密后的敏感项作为**环境变量**注入，只在内存中传递，不落盘；后端只读环境变量。
 - 桌面端不写 `.env`；`.env` 仅用于本地 CLI 调试（见 `service/.env.example`）。
 - 渲染进程只能通过 preload 的 `configAPI` 读写配置，且需 session token。
@@ -330,11 +334,14 @@ desktop/
 | LLM Model | `config.json` | `LLM_MODEL` | 已支持（默认 `deepseek-flash`） |
 | LLM API Key | `safeStorage` | `LLM_API_KEY` | 已支持（单供应商模式） |
 | LLM 多供应商 JSON（高级，P2） | `config.json` | `LLM_PROVIDERS_JSON` | 后端已支持；桌面端待做（含每家的独立 key 注入） |
-| QQ Bot AppID | `config.json` | `QQ_BOT_APPID` | 已定义；`service/qq/` 待实现（P1） |
-| QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` | 已定义；同上 |
-| QQ Bot Token | `safeStorage` | `QQ_BOT_TOKEN`（**后端暂未提供**） | 待实现：用于回调签名，接入 webhook 时补 |
-| QQ 目标群 openid | `config.json` | `QQ_TARGET_GROUP_OPENID` | 已定义；同上 |
-| 管理员 QQ 白名单 | `config.json` | `QQ_ADMIN_USER_IDS` | 后端已解析为白名单集合；指令模块待实现 |
+| QQ Bot AppID | `config.json` | `QQ_BOT_APPID` | 已支持（三项全空 = QQ 关闭；半配置 = 启动失败） |
+| QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` | 已支持（取 token 与回调签名共用，**无独立 Token**） |
+| QQ 目标群 openid | `config.json` | `QQ_TARGET_GROUP_OPENID` | 已支持 |
+| 管理员白名单（成员 openid） | `config.json` | `QQ_ADMIN_USER_IDS` | 已支持；留空 = 拒绝所有指令 |
+| QQ 发送 / 鉴权高级项 | `config.json` | `QQ_API_BASE`、`QQ_TOKEN_URL`、`QQ_TOKEN_REFRESH_MARGIN_SECONDS`、`QQ_MAX_SEND_ATTEMPTS`、`QQ_SEND_TIMEOUT_SECONDS`、`QQ_NOTIFY_TEXT_LIMIT` | 已支持（默认值可用） |
+| QQ 事件接入（WebSocket） | `config.json` | `QQ_WS_ENABLED`、`QQ_WS_URL`、`QQ_WS_INTENTS` | 已支持（无公网时推荐） |
+| QQ 自然语言指令 | `config.json` | `QQ_NL_ENABLED`、`QQ_NL_CONFIRM_TTL_SECONDS` | 已支持（默认关闭，有 LLM 成本） |
+| QQ 群答疑（可选带买家上下文） | `config.json` | `QQ_CHAT_ENABLED`、`QQ_CHAT_MAX_CHARS`、`QQ_CHAT_MIN_INTERVAL_SECONDS`、`QQ_CHAT_GROUP_PER_MINUTE`、`QQ_CHAT_CONTEXT_ENABLED` | 已支持（默认关闭） |
 | 会话后端（memory / redis） | `config.json` | `SESSION_BACKEND` | 已支持 |
 | Redis URL | `config.json` | `REDIS_URL` | 已支持（`SESSION_BACKEND=redis` 时生效） |
 | 闲鱼通道（mock / pyxianyu） | `config.json` | `XIANYU_BACKEND` | 已支持 |
@@ -349,9 +356,11 @@ desktop/
 ### 13.1 已实现接口（`service/main.py`，以 `/docs` 为准）
 | 方法 | 路径 | 用途 | 桌面端用途 |
 |---|---|---|---|
-| GET | `/healthz` | 健康检查（返回规则 sha、会话后端、通道、激活供应商） | 启动探活、规则版本展示 |
+| GET | `/healthz` | 健康检查（规则 sha、会话后端、通道、激活供应商、`qq_configured`） | 启动探活、规则版本展示 |
 | GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） | 设置页 LLM 状态 |
 | POST | `/api/llm/switch` | 运行时切换供应商（404 = 未知名称） | 设置页切换 |
+| GET | `/api/qq/status` | QQ 配置 / 白名单 / WS 开关与连接状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） | 设置页 QQ 状态、排障 |
+| POST | `/api/qq/events` | QQ webhook 事件入口（op=13 回调校验返回 501，Ed25519 未实现） | 备用接入方式（本地推荐 WebSocket） |
 | GET | `/api/xianyu/status` | 通道后端与连接状态 | 登录态页（需扩展过期时间） |
 | POST | `/api/simulate/inbound` | 直接处理一条假消息（仅 mock） | 仅开发联调 |
 | POST | `/api/simulate/push` | 入队假消息，走后台 worker（仅 mock） | 仅开发联调 |
@@ -368,7 +377,7 @@ desktop/
 | `POST /api/xianyu/login` + `GET /api/xianyu/status` 扩展 | 触发扫码/浏览器登录、返回过期时间 | 页面 1 | 需封装 `scripts/xianyu_login.py` 的登录流程；Cookie 仍只进系统钥匙串 |
 | `GET /api/items/{item_id}` | 商品详情只读 | 页面 5 | 复用 `channel.get_item_info()` |
 | `POST /api/rules/reload` | 重新加载 `agent/reply-rules.md` 并返回 sha/版本 | 页面 5 | 与 `/healthz` 的 `rules_sha256` 对齐 |
-| QQ Bot 封装（`service/qq/`） | 群消息发送、`resume/pause/status` 指令解析、webhook 回调 | 页面 3、设置页 | 需 `QQ_BOT_TOKEN` 做回调签名；发送失败审计、重试 ≤3 次 |
+| `POST /api/qq/events` 的 Ed25519 签名校验 | webhook 回调地址校验（op=13）与请求签名 | 页面 3、设置页 | 需新增加密依赖（`cryptography` / `PyNaCl`），按 §5.8 先确认；当前 op=13 返回 501 |
 
 ### 13.3 规则
 - `/api/simulate/*` 仅用于开发联调（且只在 `XIANYU_BACKEND=mock` 时可用），生产 UI 不得依赖。

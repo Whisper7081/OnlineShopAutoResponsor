@@ -85,6 +85,8 @@ pnpm dev
 
 Cookie 和登录态不放在 `.env`，由桌面端写入系统钥匙串。
 
+QQ Bot 的完整配置项（WebSocket 接入、自然语言指令、群答疑等）见 [docs/qq-bot.md](docs/qq-bot.md) §2。
+
 多供应商的动机、各厂商 `base_url`/模型名对照、切换与故障转移语义，见 [`docs/llm-providers.md`](docs/llm-providers.md)；
 一条命令自检各家 API 是否连通：`cd service && uv run python scripts/llm_check.py`。
 
