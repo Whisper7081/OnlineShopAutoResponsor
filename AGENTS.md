@@ -1,33 +1,40 @@
 # AGENTS.md — xianyu-custom-agent 工作约定
 
-> 本文件融合了两份约定：**通用工作约定**（理解任务、实现与协作、来源与数据、审查与反馈、验证与交付、沟通，见 §4）与**项目约定**（项目上下文、技术栈、代码硬性规则、架构约束、权限分层，见 §1–§3、§5–§9），并按维护者要求补充了**仓库与交付流程**（提交、推送、Issue、日志，见 §10）。
-> 两份约定冲突时，以限制更严、指向更具体的一条为准：项目硬性规则（§5–§7）优先于通用建议；§10 的仓库流程与 §7 权限分层同等强制。
+> 本文件由四部分约定合并而成：**通用工作约定**（§4）、**项目与后端约定**（§1–§3、§5–§9）、**仓库与交付流程**（§10）、**桌面端开发规范与契约对照**（§11–§13）。
+> 冲突时以限制更严、指向更具体者为准：项目硬性规则（§5–§7）优先于通用建议；§11–§13 是桌面端的权威约定，与 §5.2 / §6 / §7 互相引用。
+> §12（配置字段）与 §13（接口）按**当前后端实际实现**校准：未实现的能力一律标注「待实现」，不得当作已可用。
 
 ## 1. 项目概述
 - **项目名称**：xianyu-custom-agent
 - **一句话描述**：Electron 桌面端 Agent，自动监听闲鱼网页版客服消息，理解商品信息并自动回复，识别定制订单并转发 QQ 群，监控异常并每日总结，支持真人接管与恢复。
 - **核心链路**：闲鱼消息 → 会话状态机 → Agent 决策 → 自动回复 / 捞人 / 告警 → QQ 群通知
 - **仓库结构**：
-  - `desktop/` — Electron + React + TypeScript 桌面壳
-  - `service/` — Python 后端服务
-  - `service/xianyu/` — 闲鱼消息与商品信息适配层（基于 pyxianyu）
-  - `service/agent/` — LLM 调用、reply-rules 加载、意图分类
-  - `service/session/` — 会话状态机（auto / paused / closed）
-  - `service/qq/` — QQ 官方 Bot API 封装与群指令解析
-  - `service/monitor/` — 异常识别、每日总结、看板抓取（experimental）
+  - `desktop/` — Electron 桌面端（结构见 §11.1；**当前尚未创建**，属 P1 工作）
+  - `service/` — Python 后端服务（已可运行，接口见 §13.1）
+    - `service/xianyu/` — 闲鱼适配层：`mock`（默认）与 `pyxianyu` 真实通道（待真实账号校准字段）
+    - `service/agent/` — LLM 客户端、多供应商注册与切换、reply-rules 加载、回复护栏
+    - `service/session/` — 会话状态机 + 存储（memory / Redis 双实现）
+    - `service/core/` — 审计日志（JSONL / 内存实现）
+    - `service/qq/` — QQ 官方 Bot 封装与群指令（**当前为空，待实现，P1**）
+    - `service/monitor/` — 异常识别、每日总结（**当前为空，P2**）
+    - `service/tests/` — pytest（当前 230 passed / 1 skipped，见 `docs/development-plan.md` §6）
+    - `service/scripts/` — 登录与自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
-  - `docs/` — 架构与接入说明
-  - `scripts/` — 本地工具脚本（如沙箱推送 `push_with_gcm.ps1`）
+  - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
+  - `scripts/` — 仓库工具脚本（沙箱推送 `push_with_gcm.ps1` / `.cmd`）
   - `日志.md` — 交付与问题解决日志（每次交付/修复追加一条，见 §10）
 
 ## 2. 技术栈（精确版本）
-- **桌面端**：Electron + React 18 + TypeScript 5.x（strict）
+- **桌面端**：Electron 28+、React 18、TypeScript 5.x（strict）、Vite 5、React Router 6
+- **桌面端状态与样式**：Zustand（只存 UI 状态与会话列表缓存，不存凭证）、Tailwind CSS 3（禁止内联 style）
+- **桌面端进程**：主进程（窗口 / 系统安全存储 / Python 子进程 / IPC）+ preload（`contextBridge` 白名单）+ 渲染进程（纯 UI）
+- **桌面端测试**：Vitest + React Testing Library
 - **后端**：Python 3.11+，FastAPI，Pydantic v2
 - **闲鱼通道**：`pyxianyu`（WebSocket 私信协议 + 商品详情，需 Cookie 登录态）
-- **会话状态**：Redis（会话状态 + paused 期间消息缓冲）
-- **LLM**：OpenAI 兼容 API（DeepSeek / OpenAI 均可）
-- **QQ 通知**：QQ 官方 Bot API（`POST /v2/groups/{group_openid}/messages`）
-- **看板抓取（二期）**：Playwright（鱼小铺数据看板页面）
+- **会话状态**：Redis（生产）/ 内存（默认开发）；paused 期间消息缓冲
+- **LLM**：OpenAI 兼容 API（DeepSeek / OpenAI 均可；支持多供应商按 priority 故障转移）
+- **QQ 通知**：QQ 官方 Bot API（`POST /v2/groups/{group_openid}/messages`；后端模块待实现）
+- **看板抓取（二期）**：Playwright（鱼小铺数据看板页面，`@experimental`）
 - **包管理**：桌面端 `pnpm`，后端 `uv`
 - **测试**：后端 `pytest`，桌面端 `vitest`
 
@@ -36,19 +43,24 @@
 |------|------|
 | 安装后端依赖 | `cd service && uv sync` |
 | 启动后端 | `cd service && uv run uvicorn main:app --reload --port 8000` |
-| 安装桌面依赖 | `cd desktop && pnpm install` |
-| 启动桌面端 | `cd desktop && pnpm dev` |
 | 后端测试 | `cd service && uv run pytest` |
 | 后端 lint | `cd service && uv run ruff check .` |
 | 后端类型检查 | `cd service && uv run mypy .` |
+| 健康检查 / 接口文档 | `curl http://127.0.0.1:8000/healthz`、`http://127.0.0.1:8000/docs` |
+| 安装桌面依赖 | `cd desktop && pnpm install` |
+| 启动桌面端 | `cd desktop && pnpm dev` |
+| 桌面端测试 | `cd desktop && pnpm test` |
 | 桌面端类型检查 | `cd desktop && pnpm tsc --noEmit` |
 | 桌面端 lint | `cd desktop && pnpm lint` |
+| 桌面端构建 | `cd desktop && pnpm build` |
 | 查看改动 | `git status --short && git diff` |
 | 本地提交（审查通过后） | `git add -A && git commit -m "<type>: <摘要>"` |
 | 推送到远端（须先询问维护者） | `git push origin main` |
 | 沙箱内推送（凭据来自凭据管理器，脚本不含 token） | `scripts\push_with_gcm.cmd` |
 
-**提交前必须通过**：`uv run ruff check . && uv run mypy . && uv run pytest`（后端）；`pnpm lint && pnpm tsc --noEmit`（桌面端）。
+**提交前必须通过**：`uv run ruff check . && uv run mypy . && uv run pytest`（后端）；`pnpm lint && pnpm tsc --noEmit && pnpm test`（桌面端）。
+
+> `desktop/` 目录尚未创建，上述 pnpm 命令在桌面端工程初始化后生效；初始化前，桌面端相关改动应在对应 PR/提交说明中标注。
 
 本节同时是 §4.5 交付验收的依据。
 
@@ -67,11 +79,12 @@
 - 多人或多智能体协作时明确职责。共享文件和配置同一时间由一方负责写入，接管时记录已完成事项、待办和复现方法。
 - 共享接口、类型和数据契约采用同一权威定义。变更时同步调用方、测试和文档，必要时说明兼容性和迁移方式。
 - 依赖增减、`agent/reply-rules.md`、适配层/状态机/QQ 封装、CI 与包配置的改动，按 §7「确认后执行」先取得确认。
+- **接口契约以 §13 为准**：新增或变更接口先改后端（含 pytest），再改前端（含 vitest），并在 §13 登记；前端不得调用 §13 未列出的接口，也不得对「待补接口」伪造数据。
 
 ### 4.3 来源与数据
 - 让关键来源和核对依据可追溯。按实际证据记录来源定位、原文留存、机器校验和人工审核的进度。缺失、未核实或不支持的内容保留原有状态。
 - 将测试数据与真实数据隔离。审核状态依据实际记录填写。
-- 凭据、个人信息和敏感日志留在版本库之外，交付前检查是否误带（Cookie / AppSecret / AppID / API Key 的存放要求见 §5.1、§5.3）。
+- 凭据、个人信息和敏感日志留在版本库之外，交付前检查是否误带（Cookie / AppSecret / AppID / API Key 的存放要求见 §5.1、§5.3、§12）。
 - 闲鱼、QQ、看板数据的取用边界见 §5.6：核心链路只依赖消息通道与本地数据库，不虚构官方接口能力。
 
 ### 4.4 审查与反馈
@@ -83,6 +96,7 @@
 - 运行与改动直接相关的检查，根据实际使用入口验证结果。分别记录本地检查、集成验证和最终验收的完成情况。
 - 交付时说清已完成的内容、实际验证结果、仍待处理的问题和复现方法。按需记录团队下一次能复用的操作步骤。
 - 提交前跑通 §3 的检查；未运行测试不得声称任务完成（§7.3）。
+- 桌面端 UI 改动需附手动验证路径（本地起后端 + `pnpm dev`，或说明依赖的待补接口），仅靠类型检查不算验证通过。
 - 每次交付或解决完一个问题：先向 `日志.md` 追加一条记录（做了什么、验证结果、遗留项），再询问维护者是否需要 `git push`；未获确认不得推送远端，本地 commit 也应在审查通过后进行（见 §10）。
 
 ### 4.6 沟通
@@ -96,9 +110,12 @@
 - 禁止在业务代码中硬编码 Cookie、AppSecret、AppID、API Key，全部走环境变量或系统钥匙串。
 
 ### 5.2 TypeScript / React
-- 禁止 `any`，不确定用 `unknown` 并收窄。
+- 禁止 `any`，不确定用 `unknown` 并收窄；跨进程 / 跨网络的数据结构必须来自 `desktop/src/shared/` 的共享类型，禁止在组件里重新声明一份。
 - 只使用函数组件 + Hooks，禁止 class 组件。
-- 组件文件 PascalCase，工具函数 camelCase。
+- 组件文件 PascalCase，工具函数 camelCase，Hook 以 `use` 开头。
+- 样式一律 Tailwind class，禁止内联 `style`、禁止新增独立 CSS 文件（全局 `index.css` 只允许放 Tailwind 指令与 CSS 变量）。
+- 所有请求必须经 `desktop/src/api/client.ts`，禁止组件内直接 `fetch`/`axios`。
+- 服务端数据不复制进 Zustand：会话列表只做缓存与去重，界面状态一律以后端返回为准。
 
 ### 5.3 闲鱼通道
 - 所有闲鱼消息收发必须经过 `service/xianyu/` 适配层，**禁止在 Agent 逻辑中直接调用 pyxianyu**。
@@ -134,23 +151,31 @@
 - 禁止使用第三方逆向 QQ 协议。
 
 ## 6. 架构约束
-- **单向依赖**：`desktop/` 只通过 FastAPI 接口与 `service/` 通信，禁止桌面端直接调用闲鱼或 QQ API。
+- **单向依赖**：`desktop/` 只通过 FastAPI 接口与 `service/` 通信，禁止桌面端直接调用闲鱼或 QQ API（QQ「测试连接」是唯一例外：主进程直连 QQ 开放平台鉴权接口，Secret 不出主进程，见 §11.6）。
 - **适配层隔离**：`service/xianyu/` 和 `service/qq/` 不得导入 `service/agent/`。
 - **会话状态机**：Agent 每次生成回复前必须检查会话状态，`paused` 直接跳过。
 - **审计日志**：所有写操作（自动回复、QQ 群发送、状态切换、告警）必须落审计日志，包含时间、msg_id、内容摘要、结果。
 - **人工接管**：桌面端必须提供“暂停自动回复”开关，开启后 Agent 只记录不回复。
+- **Electron 进程边界**：主进程负责窗口、`safeStorage` 密钥存储、Python 子进程生命周期与 IPC 路由；渲染进程只做 UI，禁止访问文件系统、钥匙串、环境变量与 Node API（§11.2）。
+- **preload 白名单**：`contextBridge` 只暴露显式方法，禁止暴露通用 `ipcRenderer.send/invoke`；每个方法有明确入参与返回类型（§11.3）。
+- **配置注入**：主进程把 `config.json` 与 `safeStorage` 解密后的值作为环境变量传给 Python 子进程；后端只读环境变量，**不得读 `config.json`**；桌面端不得写 `.env`（§12）。
+- **契约单一来源**：运行期契约以 FastAPI `/docs` 为准，前端类型同步到 `desktop/src/shared/`；§13 为登记表，未登记接口不得使用。
 
 ## 7. 权限分层
 
 ### 7.1 自动执行
 - 读取文件、搜索代码、运行 lint / 类型检查 / 测试
-- 在 `service/` 和 `desktop/` 内创建或修改普通业务代码
-- 运行本地开发服务器
+- 在 `service/` 和 `desktop/src/renderer/`、`desktop/src/shared/` 内创建或修改普通业务代码
+- 运行本地开发服务器、`pnpm dev`、`pnpm build`
+- 更新 `日志.md`（追加记录）
 
 ### 7.2 确认后执行
-- 安装或删除依赖
+- 安装或删除依赖（含桌面端新增 npm 包、后端新增 Python 包）
 - 修改 `agent/reply-rules.md`
 - 修改 `service/xianyu/` 适配层、`service/session/` 状态机或 QQ Bot 封装
+- 修改 `service/main.py` 的路由 / 接口契约或 `.env.example`
+- 修改 `desktop/src/main/`（窗口、密钥存储、子进程管理）、`desktop/src/preload/`、新增或变更 IPC 通道
+- 修改 `desktop/package.json`、`vite.config.ts`、Electron 打包 / 构建配置
 - 修改 CI 配置、`pyproject.toml`、`package.json`
 - 删除任何已有文件
 - `git commit`、`git push`，创建/关闭 Issue，开/合并 PR
@@ -164,10 +189,18 @@
 - `git push --force`
 - 覆盖他人提交、`git reset --hard` 丢弃他人改动、未经审查的 `git push`
 - 将 GitHub 凭据、Cookie 或 `.env` 内容写入仓库、提交信息或日志
+- 渲染进程使用 `require` / `import` Node 内置模块，或访问文件系统、钥匙串、环境变量
+- 关闭 `contextIsolation`、开启 `nodeIntegration`，或把 Node 能力直接暴露给渲染进程
+- 把 Cookie、token、AppSecret、LLM Key 写入 `localStorage` / `sessionStorage` / Zustand / 日志 / `config.json` 明文
+- 绕过 §11.6 的密码门与 session token 校验执行配置读写 IPC
+- 前端自行推断会话状态（`paused` / `closed`）或伪造后端未实现的数据（§13.2）
+- 前端直接把后端原始错误码 / 堆栈展示给用户
 
 ## 8. 编码风格
 - Python：ruff 默认规则，行宽 100，双引号。
-- TypeScript：2 空格缩进，单引号，Prettier 管理格式。
+- TypeScript：2 空格缩进，单引号，Prettier 管理格式；ESLint 必过。
+- React：组件文件 PascalCase、文件内默认导出组件；Hook 单文件单职责。
+- Tailwind：class 顺序按 布局 → 尺寸 → 间距 → 颜色 → 状态；条件 class 用工具函数拼接，禁止字符串手拼易错逻辑。
 - 提交信息遵循 Conventional Commits：`feat:`、`fix:`、`refactor:`。
 
 ## 9. 异常处理
@@ -175,6 +208,8 @@
 - 改动范围最小化，禁止顺手重构无关代码。
 - 遇到 lint / 类型 / 测试失败，修复后再继续，禁止注释掉失败检查。
 - 无法访问 GitHub（本机 TLS 拦截）时不静默跳过：按 §10 的降级办法留好记录，并在交付说明中告知维护者。
+- 桌面端错误必须映射为用户可读文案（§11.7），统一走全局 Toast，禁止 `alert`；后端错误结构以 FastAPI `{detail}` 为准，前端只做映射，不做基于字符串匹配的业务判断。
+- 后端不可用（未启动 / 端口占用 / 崩溃）时，界面必须明确提示「无法连接本地服务」，并保留「重启后端」入口，不得白屏或静默重试。
 
 ## 10. 仓库与交付流程
 
@@ -187,5 +222,156 @@
 - **Issue 流程**：发现缺陷、需求或风险 → 先在 GitHub Issues 建单（标题、现象、最小复现、影响范围、建议方案、关联 commit/PR），修复后链接并关闭；Issue 正文不留密钥与个人信息。
 - **本机网络受限的降级**：本机访问 GitHub 的 TLS 被中间人拦截（见 `docs/development-plan.md` §7.2），`git ls-remote` / `git push` 可能失败。此时把 Issue 草稿与推送待办写进 `日志.md`，在交付说明中明确告知维护者，由维护者在沙箱外代为推送或补录 Issue；如需临时调整 TLS 或代理设置，先与维护者确认并记录。
 - **日志**：每次交付、修复问题向 `日志.md` 追加一条（日期、类型、范围、改动、验证、遗留、commit/push 状态、关联 Issue），只追加不覆盖历史。
+- **不入库**：`node_modules/`、桌面端构建产物（`dist/`、`out/`、`release/`）、后端缓存与运行数据（见 `.gitignore`）。
 - **权限边界**：仓库只接受 contributor 的改动；非 contributor 不得直接提交或覆盖既有代码（含强推、`git reset --hard` 后强推、整文件覆盖式重写）。agent 作为 contributor 仍须经维护者审查。
 - **凭据**：GitHub 凭据只走系统凭据管理器，不得写入仓库、提交信息、日志或对话内容。
+
+## 11. 桌面端开发规范
+
+### 11.1 工程与技术栈
+- Electron 28+、React 18、TypeScript 5.x（strict）、Vite 5、React Router 6、Zustand、Tailwind CSS 3、Vitest + React Testing Library。
+- 目录结构（由主进程 / preload / 渲染进程三层隔离）：
+
+```
+desktop/
+├── src/
+│   ├── main/            # Electron 主进程：窗口、safeStorage、Python 子进程、IPC 路由
+│   ├── preload/         # contextBridge 暴露的受限 API（白名单 + 类型）
+│   ├── renderer/
+│   │   ├── pages/       # 页面级组件
+│   │   ├── components/  # 通用组件
+│   │   ├── stores/      # Zustand store（仅 UI 状态与会话列表缓存）
+│   │   ├── api/         # 后端 HTTP 封装（client.ts）
+│   │   └── hooks/       # 自定义 Hook
+│   └── shared/          # 主进程 / preload / 渲染进程共享的类型与常量
+├── vite.config.ts
+├── package.json
+└── tsconfig.json
+```
+
+### 11.2 进程架构（硬性）
+- **主进程**负责：窗口管理、系统安全存储（`safeStorage`）、启动/停止并探活 Python 后端子进程、IPC 路由、管理密码与 session token。
+- **渲染进程**只做 UI，**禁止**直接访问文件系统、钥匙串、环境变量、Node API。
+- `nodeIntegration: false`、`contextIsolation: true`、保持 Electron 默认 sandbox 开启；所有敏感能力经 preload 的 `contextBridge` 暴露。
+- Python 子进程：开发态由主进程启动 `uv run uvicorn main:app --port 8000`；启动前做 `/healthz` 探活（重试若干次），失败时在 UI 展示可读错误与日志入口。
+- 子进程退出/崩溃：主进程记录原因、通知渲染进程、提供「重启后端」操作；不得静默吞掉。
+
+### 11.3 preload 与 IPC 规范
+- 每个暴露的方法必须独立、有入参与返回类型（`desktop/src/shared/` 定义），禁止暴露通用 `ipcRenderer.send` / `invoke`。
+- 通道命名 `domain:action`（如 `config:read`、`config:save`、`session:pause`、`backend:restart`）。
+- 配置读写类 IPC（`config:*`）**必须校验 session token**，未授权直接抛错（§11.6）。
+- 主进程对 IPC 入参做校验（类型、长度、枚举），非法入参返回可读错误，不执行副作用。
+- 渲染进程调用 IPC 失败时拿到的是可读错误码，由 `client.ts` / Toast 统一映射。
+
+### 11.4 渲染进程规则
+- 禁止在渲染进程保存 Cookie、token、AppSecret 等任何凭证；凭证状态只显示「已配置 / 未配置」。
+- 业务判断（会话状态、是否可恢复、告警级别）一律由后端返回，前端不做二次判断；会话状态展示必须与后端一致。
+- 轮询或 WebSocket 更新会话列表时必须去重与节流，避免频繁重渲染。
+- 错误提示统一走全局 Toast，禁止 `alert`；写操作按钮（暂停、恢复、重新加载规则、保存配置）必须有 loading 与二次确认。
+- 所有请求经 `desktop/src/api/client.ts`：统一 baseURL、超时、错误映射；禁止硬编码后端地址（来自配置）。
+
+### 11.5 页面清单与依赖接口
+开发顺序即下表顺序；「状态」列按 §13 现状标注，未就绪的接口不得由前端假造。
+
+| 顺序 | 页面 | 依赖接口 | 当前状态 |
+|---|---|---|---|
+| 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（已有，需扩展过期时间/账号信息）；`POST /api/xianyu/login`（**待补**） | 部分可用：当前登录需先跑 `service/scripts/xianyu_login.py`（CLI） |
+| 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**待补列表**）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 详情与操作可用；列表待补 |
+| 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts` 或 `GET /api/audit?event=...`（**待补**）；后端 `service/qq/`、`service/monitor/` 尚未实现 | 待补（P1/P2） |
+| 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**待补**） | 配置可做；审计待补 |
+| 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**待补**）、`POST /api/rules/reload`（**待补**）、`GET /healthz`（已有，返回 `rules_sha256`） | 健康检查可用；其余待补 |
+
+### 11.6 设置页与密码门
+**分组（Tab）**：LLM 配置 / QQ Bot 配置 / 通用配置 / 安全（管理密码）。
+字段与后端环境的对应关系见 §12。
+
+交互规则：
+- 进入设置页先过密码门：未设密码引导设置（≥6 位、二次确认）；已设密码显示验证框。
+- 验证失败提示区分「密码错误」与「已锁定，请 N 秒后重试」；连续失败 5 次锁定 5 分钟（主进程维护）。
+- 验证通过后主进程签发 **5 分钟有效、仅存内存**的 session token；渲染进程只放 React state，禁止写 `localStorage`/`sessionStorage`。
+- 应用失焦超过 10 分钟或退出设置页：清空 token，回到密码门。
+- 保存按钮：请求期间 disabled 并显示「保存中…」；成功后刷新密钥状态（已配置/未配置），清空密码与密钥输入框。
+- 密钥字段（LLM API Key、QQ Bot Secret、QQ Bot Token）一律 `type="password"`，**不回显明文**，留空表示不修改。
+- 「测试连接」按钮：主进程用 AppID + Secret 调 `https://bots.qq.com/app/getAppAccessToken` 验证，成功提示「连接正常」，失败把错误码翻译为可读文案；该请求不经后端、Secret 不出主进程。
+- 后端尚未实现的字段（频率上限、每日总结时间、QQ Bot Token）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
+
+### 11.7 错误提示与文案
+- 统一 Toast；文案映射集中在 `desktop/src/api/errors.ts`（或同等位置）。
+- 示例：`409` → 「该会话当前状态不允许此操作」；`404` → 「未找到该资源」；连接失败 → 「无法连接本地服务，请确认后端已启动」；配置未配置 → 「请先在设置页填写并保存」；密码锁定 → 「已锁定，请 N 秒后重试」。
+- 禁止展示后端原始错误码、堆栈、文件路径。
+
+### 11.8 测试与联调
+- Vitest + RTL 至少覆盖：`api/client` 超时与错误映射、`stores` 去重/节流、密码门状态机、会话列表与详情渲染、写操作 loading/二次确认。
+- 主进程逻辑用 vitest（node 环境）单测：配置读写（mock `safeStorage`）、IPC 白名单、session token 校验、锁定计数。
+- 联调：后端用默认 `XIANYU_BACKEND=mock`，通过 `POST /api/simulate/push`（仅 mock 通道可用）注入消息，走完整管线；桌面端 `pnpm dev` 连本地 `127.0.0.1:8000`。
+- 提交前：`pnpm lint && pnpm tsc --noEmit && pnpm test` 全过；UI 改动附手动验证路径。
+
+### 11.9 禁止事项（汇总）
+- 禁止渲染进程使用 `require` / `import` Node 内置模块。
+- 禁止把凭证写进 Zustand、`localStorage`、`sessionStorage`。
+- 禁止在渲染进程缓存或回显任何密钥明文。
+- 禁止在未校验 session token 的情况下执行配置读写 IPC。
+- 禁止在前端硬编码后端地址，统一走配置。
+- 禁止跳过 `pnpm lint` / `pnpm tsc --noEmit` / `pnpm test` 提交。
+- 禁止调用或伪造 §13.2 未实现的接口。
+
+## 12. 配置与密钥对照（桌面端 ↔ 后端）
+
+存储与注入规则：
+- 非敏感配置 → 主进程写入 `userData/config.json`。
+- 敏感配置（LLM API Key、QQ Bot Secret、QQ Bot Token、管理密码哈希）→ 主进程用 `safeStorage` 加密后落盘，禁止明文写 `config.json` 或 `.env`。
+- 启动 Python 子进程时，主进程把非敏感项 + 解密后的敏感项作为**环境变量**注入，只在内存中传递，不落盘；后端只读环境变量。
+- 桌面端不写 `.env`；`.env` 仅用于本地 CLI 调试（见 `service/.env.example`）。
+- 渲染进程只能通过 preload 的 `configAPI` 读写配置，且需 session token。
+
+| 设置页字段 | 存储位置 | 后端环境变量 | 后端状态 |
+|---|---|---|---|
+| LLM Base URL | `config.json` | `LLM_BASE_URL` | 已支持 |
+| LLM Model | `config.json` | `LLM_MODEL` | 已支持（默认 `deepseek-flash`） |
+| LLM API Key | `safeStorage` | `LLM_API_KEY` | 已支持（单供应商模式） |
+| LLM 多供应商 JSON（高级，P2） | `config.json` | `LLM_PROVIDERS_JSON` | 后端已支持；桌面端待做（含每家的独立 key 注入） |
+| QQ Bot AppID | `config.json` | `QQ_BOT_APPID` | 已定义；`service/qq/` 待实现（P1） |
+| QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` | 已定义；同上 |
+| QQ Bot Token | `safeStorage` | `QQ_BOT_TOKEN`（**后端暂未提供**） | 待实现：用于回调签名，接入 webhook 时补 |
+| QQ 目标群 openid | `config.json` | `QQ_TARGET_GROUP_OPENID` | 已定义；同上 |
+| 管理员 QQ 白名单 | `config.json` | `QQ_ADMIN_USER_IDS` | 后端已解析为白名单集合；指令模块待实现 |
+| 会话后端（memory / redis） | `config.json` | `SESSION_BACKEND` | 已支持 |
+| Redis URL | `config.json` | `REDIS_URL` | 已支持（`SESSION_BACKEND=redis` 时生效） |
+| 闲鱼通道（mock / pyxianyu） | `config.json` | `XIANYU_BACKEND` | 已支持 |
+| 自动回复频率上限（分钟/条） | `config.json` | `AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（**后端未实现**） | 待实现，UI 标注「待实现」 |
+| 每日总结发送时间 | `config.json` | `DAILY_SUMMARY_AT`（**后端未实现**） | 待实现（P2） |
+| 回复长度上限（高级） | `config.json` | `MAX_REPLY_CHARS` | 已支持（默认 200） |
+| 审计日志路径（开发者） | `config.json` | `AUDIT_LOG_PATH` | 已支持 |
+| 回复规则路径（开发者） | `config.json` | `REPLY_RULES_PATH` | 已支持（默认 `agent/reply-rules.md`） |
+
+## 13. 前后端接口对照
+
+### 13.1 已实现接口（`service/main.py`，以 `/docs` 为准）
+| 方法 | 路径 | 用途 | 桌面端用途 |
+|---|---|---|---|
+| GET | `/healthz` | 健康检查（返回规则 sha、会话后端、通道、激活供应商） | 启动探活、规则版本展示 |
+| GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） | 设置页 LLM 状态 |
+| POST | `/api/llm/switch` | 运行时切换供应商（404 = 未知名称） | 设置页切换 |
+| GET | `/api/xianyu/status` | 通道后端与连接状态 | 登录态页（需扩展过期时间） |
+| POST | `/api/simulate/inbound` | 直接处理一条假消息（仅 mock） | 仅开发联调 |
+| POST | `/api/simulate/push` | 入队假消息，走后台 worker（仅 mock） | 仅开发联调 |
+| GET | `/api/sessions/{buyer_id}` | 单会话详情（状态、暂停原因、最近消息） | 会话详情 |
+| POST | `/api/sessions/{buyer_id}/pause` | 暂停自动回复（409 = 状态冲突） | 一键暂停 |
+| POST | `/api/sessions/{buyer_id}/resume` | 恢复并返回最近历史（409 = 非 paused） | 一键恢复 |
+
+### 13.2 待补接口（实现前前端不得调用或伪造）
+| 建议接口 | 用途 | 依赖页面 | 备注 |
+|---|---|---|---|
+| `GET /api/sessions?state=&limit=` | 会话列表（buyer_id、state、pause_reason、updated_at、最近一条摘要） | 页面 2 | 需给 `SessionStore` 增加列举能力（memory / Redis 均要实现） |
+| `GET /api/audit?limit=&event=&buyer_id=` | 审计查询 | 页面 3、4 | `JsonlAuditLog.read_all()` 已有，需暴露为只读接口 + 过滤 |
+| `GET /api/alerts?limit=` | 捞人/告警记录 | 页面 3 | 可从审计按事件类型派生，或单独存储 |
+| `POST /api/xianyu/login` + `GET /api/xianyu/status` 扩展 | 触发扫码/浏览器登录、返回过期时间 | 页面 1 | 需封装 `scripts/xianyu_login.py` 的登录流程；Cookie 仍只进系统钥匙串 |
+| `GET /api/items/{item_id}` | 商品详情只读 | 页面 5 | 复用 `channel.get_item_info()` |
+| `POST /api/rules/reload` | 重新加载 `agent/reply-rules.md` 并返回 sha/版本 | 页面 5 | 与 `/healthz` 的 `rules_sha256` 对齐 |
+| QQ Bot 封装（`service/qq/`） | 群消息发送、`resume/pause/status` 指令解析、webhook 回调 | 页面 3、设置页 | 需 `QQ_BOT_TOKEN` 做回调签名；发送失败审计、重试 ≤3 次 |
+
+### 13.3 规则
+- `/api/simulate/*` 仅用于开发联调（且只在 `XIANYU_BACKEND=mock` 时可用），生产 UI 不得依赖。
+- 接口新增/变更必须：后端实现 + pytest → 更新本节 → 前端更新 `shared/` 类型 + vitest。
+- 错误码约定：`409` 状态冲突、`404` 未知资源/供应商、`401/403` 仅用于未来鉴权；前端按 §11.7 映射文案。
+- 前端类型与 `/docs` 不一致时，以 `/docs` 为准并修前端；如需自动生成类型（`openapi-typescript` 等）须先按 §7.2 确认依赖。

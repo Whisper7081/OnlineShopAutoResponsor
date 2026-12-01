@@ -133,7 +133,7 @@ xianyu-custom-agent/
 │   ├── qq/                # QQ Bot 封装与群指令解析
 │   ├── monitor/           # 异常识别、每日总结、看板抓取（experimental）
 │   └── main.py
-├── desktop/               # Electron + React
+├── desktop/               # Electron + React（尚未初始化，规范见 AGENTS.md §11）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
 └── docs/
 ```
@@ -162,8 +162,8 @@ xianyu-custom-agent/
 # 后端
 cd service && uv run ruff check . && uv run mypy . && uv run pytest
 
-# 桌面端
-cd desktop && pnpm lint && pnpm tsc --noEmit
+# 桌面端（desktop/ 初始化后生效）
+cd desktop && pnpm lint && pnpm tsc --noEmit && pnpm test
 ```
 
 编码规范见 `AGENTS.md`，客服回复规范见 `agent/reply-rules.md`。
