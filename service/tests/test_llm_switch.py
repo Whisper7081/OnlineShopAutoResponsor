@@ -1,4 +1,4 @@
-"""多供应商 LLM 在 HTTP 层的接线测试：状态查询、运行时切换、自动故障转移、审计。
+﻿"""多供应商 LLM 在 HTTP 层的接线测试：状态查询、运行时切换、自动故障转移、审计。
 
 供应商的客户端用注入的 factory 替换，不联网。
 """
@@ -64,7 +64,7 @@ def test_short_alias_env_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
 
-    specs = load_provider_specs(Settings())
+    specs = load_provider_specs(Settings(_env_file=None))
 
     assert [spec.name for spec in specs] == ["deepseek"]
     assert specs[0].model == "deepseek-flash"
@@ -91,7 +91,7 @@ def test_long_env_takes_precedence_over_short_alias(
         ),
     )
 
-    specs = load_provider_specs(Settings())
+    specs = load_provider_specs(Settings(_env_file=None))
 
     assert [spec.name for spec in specs] == ["only-deepseek"]
 

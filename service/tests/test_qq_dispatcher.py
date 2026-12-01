@@ -1,4 +1,4 @@
-"""指令派发测试：白名单、幂等去重、状态机联动、回复口径。"""
+"""指令派发测试：白名单、幂等去重、状态机联动、真人回复代发与口径登记。"""
 
 from __future__ import annotations
 
@@ -12,9 +12,15 @@ from qq.notify import QQGroupNotifier
 from session.machine import SessionMachine
 from session.models import SessionState
 from tests.fakes import RecordingQQBotClient
+from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import InboundMessage
 
 BUYER = "buyer-1"
+
+
+class FailingSender:
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        raise RuntimeError("pyxianyu 未就绪")
 
 
 def event(
@@ -40,6 +46,7 @@ def make_dispatcher(
     admins: Iterable[str] = ("admin-1",),
     with_notifier: bool = True,
     dedupe_limit: int = 256,
+    sender: object = None,
 ) -> tuple[CommandDispatcher, RecordingQQBotClient]:
     client = RecordingQQBotClient()
     notifier = (
@@ -57,6 +64,7 @@ def make_dispatcher(
         admin_ids=frozenset(admins),
         audit=audit,
         notifier=notifier,
+        sender=sender,  # type: ignore[arg-type]  # 测试替身只实现 send_to
         dedupe_limit=dedupe_limit,
     )
     return dispatcher, client
@@ -229,7 +237,7 @@ async def test_transition_error_is_reported_not_raised(
     outcome = await dispatcher.handle(event("resume buyer-1"))
 
     assert outcome.handled is True
-    assert outcome.reason == "transition_error"
+    assert outcome.reason == "failed"
     assert outcome.reply is not None
     assert "失败" in outcome.reply
     assert "qq.command.failed" in audit.events()
@@ -251,3 +259,96 @@ async def test_notifier_failure_does_not_break_denial(
 
     assert outcome.reason == "not_admin"
     assert "qq.command.denied" in audit.events()
+
+
+# --------------------------------------------------------------- 真人接管闭环
+async def test_note_records_human_reply_and_pauses(
+    machine: SessionMachine, audit: InMemoryAuditLog, channel: MockXianyuChannel
+) -> None:
+    dispatcher, _ = make_dispatcher(machine, audit)  # note 不需要闲鱼通道
+
+    outcome = await dispatcher.handle(event("note buyer-1 已和买家说好明天发货"))
+
+    assert outcome.handled is True
+    assert outcome.reply is not None
+    assert "已登记真人口径" in outcome.reply
+    session = await machine.get(BUYER)
+    assert session.state is SessionState.PAUSED
+    assert session.pause_reason == "qq_human_note"
+    assert session.last_human_reply is not None
+    assert session.last_human_reply.text == "已和买家说好明天发货"
+    assert "reply.human" in audit.events()
+    assert channel.sent == []  # note 不代发
+
+
+async def test_reply_sends_to_buyer_and_records_human_reply(
+    machine: SessionMachine, audit: InMemoryAuditLog, channel: MockXianyuChannel
+) -> None:
+    dispatcher, _ = make_dispatcher(machine, audit, sender=channel)
+
+    outcome = await dispatcher.handle(event("reply buyer-1 亲，可以定制刻字，稍等"))
+
+    assert outcome.handled is True
+    assert outcome.reply is not None
+    assert "已代发" in outcome.reply
+    assert channel.sent == [(BUYER, "亲，可以定制刻字，稍等")]
+    session = await machine.get(BUYER)
+    assert session.state is SessionState.PAUSED
+    assert session.pause_reason == "qq_human_reply"
+    assert session.last_human_reply is not None
+    assert session.last_human_reply.text == "亲，可以定制刻字，稍等"
+
+
+async def test_reply_failure_does_not_record_or_pause(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    dispatcher, _ = make_dispatcher(machine, audit, sender=FailingSender())
+
+    outcome = await dispatcher.handle(event("reply buyer-1 在吗"))
+
+    assert outcome.handled is True
+    assert outcome.reason == "failed"
+    assert outcome.reply is not None
+    assert "失败" in outcome.reply
+    session = await machine.get(BUYER)
+    assert session.state is SessionState.AUTO  # 没发出去就不写历史、不暂停
+    assert session.last_human_reply is None
+    assert "qq.command.failed" in audit.events()
+
+
+async def test_reply_without_xianyu_channel_is_reported(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    dispatcher, _ = make_dispatcher(machine, audit)
+
+    outcome = await dispatcher.handle(event("reply buyer-1 在吗"))
+
+    assert outcome.reason == "failed"
+    assert outcome.reply is not None
+    assert "未接入闲鱼发送通道" in outcome.reply
+
+
+async def test_note_rejected_on_closed_session(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    await machine.close(BUYER, actor="tester", reason="done")
+    dispatcher, _ = make_dispatcher(machine, audit)
+
+    outcome = await dispatcher.handle(event("note buyer-1 备注"))
+
+    assert outcome.reason == "failed"
+    assert outcome.reply is not None
+    assert "已关闭" in outcome.reply
+    assert (await machine.get(BUYER)).last_human_reply is None
+
+
+async def test_reply_on_closed_session_is_rejected_before_send(
+    machine: SessionMachine, audit: InMemoryAuditLog, channel: MockXianyuChannel
+) -> None:
+    await machine.close(BUYER, actor="tester", reason="done")
+    dispatcher, _ = make_dispatcher(machine, audit, sender=channel)
+
+    outcome = await dispatcher.handle(event("reply buyer-1 在吗"))
+
+    assert outcome.reason == "failed"
+    assert channel.sent == []

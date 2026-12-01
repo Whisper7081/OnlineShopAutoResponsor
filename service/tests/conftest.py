@@ -85,6 +85,8 @@ def write_rules(path: Path) -> Path:
 def settings_factory(tmp_path: Path) -> Callable[..., Settings]:
     def make(**overrides: object) -> Settings:
         base: dict[str, object] = {
+            # 显式禁用 service/.env：本机可能已填真实凭据，测试不能依赖它
+            "_env_file": None,
             "llm_api_key": "test-key",
             "llm_base_url": "http://llm.invalid/v1",
             "llm_model": "test-model",

@@ -274,3 +274,68 @@ def test_other_group_is_ignored(
     assert response.json()["reason"] == "other_group"
     assert session["state"] == "auto"
     assert qq_client.sent_texts == []
+
+
+def test_reply_command_sends_to_xianyu_buyer(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """群里 /reply → 经闲鱼通道代发给买家 → 记为真人回复并暂停自动回复。"""
+    channel = MockXianyuChannel()
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=channel,
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/qq/events", json=event_payload("reply buyer-1 亲，可以定制刻字，稍等")
+        )
+        session = client.get("/api/sessions/buyer-1").json()
+
+    assert response.json()["handled"] is True
+    assert channel.sent == [("buyer-1", "亲，可以定制刻字，稍等")]
+    assert session["state"] == "paused"
+    assert any("human:" in item for item in session["messages"])
+
+
+def test_note_then_resume_feeds_human_reply_to_agent(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """完整闭环：群里 /note 登记真人口径 → /resume → 自动回复注入该口径。"""
+    channel = MockXianyuChannel()
+    llm = FakeLLM(["好的，稍后给您确认发货时间。"])
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=channel,
+        llm=llm,
+        qq_client=RecordingQQBotClient(),
+    )
+
+    with TestClient(app) as client:
+        noted = client.post(
+            "/api/qq/events",
+            json=event_payload("/note buyer-1 已和买家说好明天发货"),
+        )
+        assert noted.json()["handled"] is True
+        assert client.get("/api/sessions/buyer-1").json()["state"] == "paused"
+
+        resumed = client.post(
+            "/api/qq/events",
+            json=event_payload("resume buyer-1", event_id="evt-2"),
+        )
+        assert resumed.json()["handled"] is True
+
+        replied = client.post(
+            "/api/simulate/inbound",
+            json={"msg_id": "sim-note", "buyer_id": "buyer-1", "text": "什么时候发货"},
+        )
+        assert replied.json()["status"] == "replied"
+
+    assert len(llm.calls) == 1
+    _, turns = llm.calls[0]
+    joined = "\n".join(turn.content for turn in turns)
+    assert "[口径基准]" in joined
+    assert "已和买家说好明天发货" in joined
+    assert channel.sent_texts == ["好的，稍后给您确认发货时间。"]

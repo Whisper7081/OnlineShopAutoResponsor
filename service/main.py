@@ -190,12 +190,17 @@ def create_app(
         machine = SessionMachine(
             session_store, audit, history_limit=resolved.session_history_limit
         )
+        # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
+        chat_channel = channel if channel is not None else _build_channel(resolved)
         # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
         # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
         qq_runtime = build_qq_runtime(
-            resolved, machine=machine, audit=audit, client=qq_client
+            resolved,
+            machine=machine,
+            audit=audit,
+            client=qq_client,
+            human_sender=chat_channel,
         )
-        chat_channel = channel if channel is not None else _build_channel(resolved)
         await chat_channel.connect()
 
         registry: ProviderRegistry | None = None

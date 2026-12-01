@@ -61,11 +61,51 @@ def test_buyer_id_length_is_bounded() -> None:
 
 
 def test_usage_text_mentions_all_commands() -> None:
-    for verb in ("pause", "resume", "status"):
+    for verb in ("pause", "resume", "status", "reply", "note"):
         assert verb in USAGE_TEXT
 
 
 def test_command_dataclass_defaults() -> None:
     command = Command(kind=CommandKind.HELP)
     assert command.buyer_id is None
+    assert command.content is None
     assert command.error is None
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "content"),
+    [
+        ("reply buyer-1 亲，这款可以定制，稍等", CommandKind.REPLY, "亲，这款可以定制，稍等"),
+        ("/note buyer-1 已和买家说好明天发货", CommandKind.NOTE, "已和买家说好明天发货"),
+        ("<@!99> /reply buyer-1 在的", CommandKind.REPLY, "在的"),
+        ("note buyer-1 多个   空格  会 合并", CommandKind.NOTE, "多个 空格 会 合并"),
+    ],
+)
+def test_reply_and_note_parse_content(
+    text: str, kind: CommandKind, content: str
+) -> None:
+    command = parse_command(text)
+    assert command.kind is kind
+    assert command.buyer_id == "buyer-1"
+    assert command.content == content
+    assert command.is_actionable is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "reply buyer-1",
+        "note buyer-1",
+        "/reply",
+        "reply",
+        "reply buyer-1 " + "长" * 501,
+    ],
+)
+def test_reply_and_note_require_valid_content(text: str) -> None:
+    command = parse_command(text)
+    assert command.kind is CommandKind.INVALID
+    assert command.error
+
+
+def test_reply_content_limit_boundary() -> None:
+    assert parse_command("note buyer-1 " + "长" * 500).kind is CommandKind.NOTE

@@ -57,6 +57,15 @@ class MockXianyuChannel:
         self.sent.append((in_reply_to.buyer_id, text))
         return remote_id
 
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        """按 buyer_id 主动发送（QQ 群人工接管代发用），本地记录即可。"""
+        if not self.connected:
+            raise RuntimeError("mock 通道未连接，禁止发送")
+        self._next_id += 1
+        remote_id = f"mock-out-{self._next_id}"
+        self.sent.append((buyer_id, text))
+        return remote_id
+
     def reset(self) -> None:
         self.sent.clear()
         self._next_id = 0

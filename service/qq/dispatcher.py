@@ -1,10 +1,13 @@
-"""QQ 群指令派发：白名单校验 + 指纹去重 + 调用会话状态机。
+"""QQ 群指令派发：白名单校验 + 指纹去重 + 调用会话状态机 / 闲鱼通道。
 
 顺序即硬性约束（见 AGENTS.md §5.7）：
 1. 幂等：同一条事件（event_id）只处理一次；
 2. 白名单：发送者不在 `QQ_ADMIN_USER_IDS` → **忽略指令并告警**，绝不做状态变更；
 3. 解析：非法参数只回用法提示，不触碰会话；
-4. 执行：pause/resume/status 一律走 `SessionMachine`（状态切换自带审计）。
+4. 执行：
+   - pause/resume/status 走 `SessionMachine`（状态切换自带审计）；
+   - **reply**：把真人内容经闲鱼通道代发给买家，记为 `human` 回复并暂停自动回复；
+   - **note**：真人在闲鱼侧自己发过，只登记 `human` 口径并暂停自动回复。
 
 本模块不直接发 QQ 消息：返回回复文本，由调用方发送（便于单测与替换通道）。
 """
@@ -13,13 +16,14 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from typing import Protocol
 
 from core.audit import AuditEntry, AuditSink
 from core.notify import AlertNotice, Notifier
 from qq.commands import USAGE_TEXT, CommandKind, parse_command
 from qq.events import QQCommandEvent
 from session.machine import SessionMachine
-from session.models import BuyerSession, ChatMessage, SessionTransitionError
+from session.models import BuyerSession, ChatMessage, SessionState, SessionTransitionError
 
 #: 去重窗口大小（最近 N 条事件 id）。
 DEDUPE_LIMIT = 256
@@ -28,6 +32,16 @@ SUMMARY_LIMIT = 80
 SNIPPET_LIMIT = 40
 #: status 指令最多回显的最近消息条数。
 STATUS_MESSAGE_LIMIT = 3
+
+
+class HumanReplySender(Protocol):
+    """把真人回复发到闲鱼买家（`XianyuChannel.send_to` 满足该协议）。"""
+
+    async def send_to(self, buyer_id: str, text: str) -> str: ...
+
+
+class HumanReplyError(RuntimeError):
+    """真人回复代发失败（通道不可用 / 没有该买家会话 / 会话已关闭）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,12 +100,14 @@ class CommandDispatcher:
         admin_ids: frozenset[str],
         audit: AuditSink,
         notifier: Notifier | None = None,
+        sender: HumanReplySender | None = None,
         dedupe_limit: int = DEDUPE_LIMIT,
     ) -> None:
         self._machine = machine
         self._admin_ids = admin_ids
         self._audit = audit
         self._notifier = notifier
+        self._sender = sender
         self._dedupe_limit = max(dedupe_limit, 1)
         self._seen: OrderedDict[str, None] = OrderedDict()
 
@@ -134,9 +150,13 @@ class CommandDispatcher:
                 reply = await self._pause(event, buyer_id)
             elif command.kind is CommandKind.RESUME:
                 reply = await self._resume(event, buyer_id)
+            elif command.kind is CommandKind.REPLY:
+                reply = await self._reply(event, buyer_id, command.content or "")
+            elif command.kind is CommandKind.NOTE:
+                reply = await self._note(event, buyer_id, command.content or "")
             else:
-                reply = await self._status(event, buyer_id)
-        except SessionTransitionError as exc:
+                reply = await self._status(buyer_id)
+        except (SessionTransitionError, HumanReplyError) as exc:
             message = str(exc)
             self._write(
                 event="qq.command.failed",
@@ -148,7 +168,7 @@ class CommandDispatcher:
             return CommandOutcome(
                 handled=True,
                 reply=f"❌ {command.kind.value} {buyer_id} 失败：{message}",
-                reason="transition_error",
+                reason="failed",
             )
 
         self._write(
@@ -174,9 +194,44 @@ class CommandDispatcher:
         )
         return format_resume(session, history)
 
-    async def _status(self, event: QQCommandEvent, buyer_id: str) -> str:
+    async def _status(self, buyer_id: str) -> str:
         session = await self._machine.get(buyer_id)
         return format_status(session)
+
+    async def _reply(self, event: QQCommandEvent, buyer_id: str, content: str) -> str:
+        """真人接管代发：先发闲鱼，成功后才写历史并暂停（避免出现"记了但没发"）。"""
+        actor = f"qq:{event.sender_id}"
+        session = await self._machine.get(buyer_id)
+        if session.state is SessionState.CLOSED:
+            raise HumanReplyError("会话已关闭，不再发送")
+        if self._sender is None:
+            raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
+        try:
+            remote_id = await self._sender.send_to(buyer_id, content)
+        except Exception as exc:  # 通道侧失败一律转为可读错误，不把异常抛给 webhook/worker
+            raise HumanReplyError(f"发送到闲鱼失败：{exc}") from exc
+
+        await self._machine.record_human_reply(buyer_id, content, actor=actor)
+        await self._machine.pause(buyer_id, reason="qq_human_reply", actor=actor)
+        return (
+            f"✅ 已代发给 {buyer_id}（消息ID：{remote_id}）并暂停自动回复\n"
+            f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
+            f"处理完继续自动回复：resume {buyer_id}"
+        )
+
+    async def _note(self, event: QQCommandEvent, buyer_id: str, content: str) -> str:
+        """只登记真人口径（真人在闲鱼侧自己回复过），并暂停自动回复。"""
+        actor = f"qq:{event.sender_id}"
+        session = await self._machine.get(buyer_id)
+        if session.state is SessionState.CLOSED:
+            raise HumanReplyError("会话已关闭，不再登记口径")
+        await self._machine.record_human_reply(buyer_id, content, actor=actor)
+        await self._machine.pause(buyer_id, reason="qq_human_note", actor=actor)
+        return (
+            f"✅ 已登记真人口径（{buyer_id}）并暂停自动回复\n"
+            f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
+            f"Agent 恢复后将按这段内容保持口径：resume {buyer_id}"
+        )
 
     # ------------------------------------------------------------------ 白名单
     def _is_admin(self, sender_id: str) -> bool:

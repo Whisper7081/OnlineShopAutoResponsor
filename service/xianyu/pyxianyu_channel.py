@@ -316,15 +316,23 @@ class PyxianyuChannel:
         )
 
     async def send_reply(self, in_reply_to: InboundMessage, text: str) -> str:
+        return await self.send_to(in_reply_to.buyer_id, text)
+
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        """按 buyer_id 主动发消息（QQ 群人工接管代发）。
+
+        依赖此前收到过该买家的消息（用于拿会话 cid）；没有记录就报错，
+        绝不猜测/新建会话。
+        """
         if self._live is None or self._ws is None:
             raise PyxianyuChannelError("WebSocket 尚未就绪，无法发送回复")
-        ref = self._conversations.get(in_reply_to.buyer_id)
+        ref = self._conversations.get(buyer_id)
         if ref is None:
             raise PyxianyuChannelError(
-                f"没有与买家 {in_reply_to.buyer_id} 的会话记录，无法发送（需先收到该买家消息）"
+                f"没有与买家 {buyer_id} 的会话记录，无法发送（需先收到该买家消息）"
             )
         await self._live.send_msg(
-            self._ws, ref.cid, in_reply_to.buyer_id, {"type": "text", "text": text}
+            self._ws, ref.cid, buyer_id, {"type": "text", "text": text}
         )
         return f"pyxianyu-{int(time.time() * 1000)}"
 

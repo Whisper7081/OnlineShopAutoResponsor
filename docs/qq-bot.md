@@ -10,6 +10,7 @@
 |---|---|
 | 主动把「定制订单 / 捞人 / 异常告警」推到运营群 | ✅ 已实现（`qq.notify`） |
 | 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（WebSocket 或 `POST /api/qq/events` + 白名单） |
+| 群里 `/reply` 代发到闲鱼买家、`/note` 登记真人口径 → 反馈给客服 Agent | ✅ 已实现（`record_human_reply` + 口径基准注入） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
@@ -57,6 +58,8 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `/pause {buyer_id}` | 暂停该会话自动回复（原因 `qq_command`），之后买家消息只记录不回复 | `✅ 已暂停 buyer-1 的自动回复（原因：qq_command）` |
 | `/resume {buyer_id}` | 恢复自动回复；回显历史条数与**口径基准**（最近一条真人回复） | `✅ 已恢复 buyer-1 的自动回复` + `口径基准：最近真人回复「…」` |
 | `/status {buyer_id}` | 查询状态、暂停原因与最近 3 条消息 | `ℹ️ 会话 buyer-1：paused …` |
+| `/reply {buyer_id} {内容}` | **真人接管代发**：把内容经闲鱼通道发给该买家，成功后才记为 `human` 回复并暂停自动回复 | `✅ 已代发给 buyer-1（消息ID：…）并暂停自动回复` |
+| `/note {buyer_id} {内容}` | **只登记口径**：真人已在闲鱼侧自己回复过，这里补记一条 `human` 回复并暂停自动回复，供 Agent 对齐口径 | `✅ 已登记真人口径（buyer-1）并暂停自动回复` |
 | `/help` | 用法说明 | 指令清单 |
 
 细节：
@@ -64,8 +67,14 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 - 前缀 `/` 可省略（`pause buyer-1` 同样生效）；`／` 全角斜杠也兼容；指令名大小写不敏感；自动去掉 `@机器人` 前缀。
 - 群里普通聊天（首个词不是指令）**不会被当成指令**，也不写审计，避免刷屏。
 - 指令发送者必须在 `QQ_ADMIN_USER_IDS` 白名单；否则指令被忽略，写审计 `qq.command.denied`，并向群里发一条拒绝告警，**不做任何状态变更**。
+- **`/reply` 与 `/note` 是人工接管闭环的关键**：
+  - `/reply` 走 `XianyuChannel.send_to(buyer_id, text)`，要求**此前收到过该买家的消息**（通道用它定位会话）；发送失败不会写历史、不会暂停，群里会收到失败原因；
+  - `/note` 不发送任何消息，只写会话历史（`reply.human` 审计）；
+  - 两者成功后都会把会话置为 `paused`（原因 `qq_human_reply` / `qq_human_note`），避免 Agent 与真人抢话；处理完用 `/resume` 恢复；
+  - `resume` 后 Agent 生成回复时会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺；
+  - 已关闭（`closed`）的会话拒绝这两条指令；内容上限 500 字。
 - 同一条事件（`event_id`）重复推送只处理一次（最近 256 条去重），防止 webhook 重试造成重复操作。
-- 非法参数（缺 buyer_id、参数过多、buyer_id 含非法字符）只回用法提示，不触碰会话。
+- 非法参数（缺 buyer_id、缺内容、参数过多、buyer_id 含非法字符）只回用法提示，不触碰会话。
 - 只接受配置的 `QQ_TARGET_GROUP_OPENID` 群；其它群的事件直接忽略并审计。
 
 恢复后的口径一致：`resume` 之后 Agent 生成回复时，会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺。
@@ -144,7 +153,7 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `qq.ws.token_failed` / `qq.ws.error` / `qq.ws.event_error` | 取 token 失败 / 连接异常 / 单条事件处理失败 | `close_code`、`summary` |
 | `notify.error` | 通知实现意外抛异常 | `summary` |
 
-`session.pause` / `session.resume` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command`），满足「状态切换必须落审计」。
+`session.pause` / `session.resume` / `reply.human` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command|qq_human_reply|qq_human_note`），满足「状态切换与真人回复必须落审计」。
 
 ## 7. 本地联调
 
@@ -181,8 +190,8 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 |---|---|
 | `test_qq_token.py` | 缓存命中、字符串 `expires_in`、提前刷新、并发只取一次、失败审计且不泄漏 secret |
 | `test_qq_client.py` | 请求形状（URL/Authorization/body）、5xx 与网络错误重试且 ≤3 次、4xx 不重试、401 换 token、文本截断、审计无 token |
-| `test_qq_commands.py` | 指令解析宽容度（`/`、全角、@前缀、大小写）、非法参数、普通聊天不误判 |
-| `test_qq_dispatcher.py` | 白名单拒绝+告警、幂等去重与窗口、状态机联动、口径基准回复、拒绝不抛异常 |
+| `test_qq_commands.py` | 指令解析宽容度（`/`、全角、@前缀、大小写）、`reply`/`note` 内容与上限、非法参数、普通聊天不误判 |
+| `test_qq_dispatcher.py` | 白名单拒绝+告警、幂等去重与窗口、状态机联动、`/note` 登记口径、`/reply` 代发成功/失败/无通道/已关闭、拒绝不抛异常 |
 | `test_qq_notify.py` | 三类模板必含要素、截断、发送失败/异常落审计 |
 | `test_qq_pipeline.py` | 定制转发、捞人报告、通知故障隔离、真人回复口径基准注入 |
 | `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略、WS 启停生命周期 |

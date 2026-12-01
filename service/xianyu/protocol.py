@@ -77,3 +77,10 @@ class XianyuChannel(Protocol):
     async def send_reply(self, in_reply_to: InboundMessage, text: str) -> str:
         """发送回复，返回通道侧消息 id。"""
         ...
+
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        """按 buyer_id 主动发消息（QQ 群人工接管代发用），返回通道侧消息 id。
+
+        实现方在拿不到该买家的会话记录时必须抛错，禁止猜测会话。
+        """
+        ...

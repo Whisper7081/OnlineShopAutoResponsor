@@ -267,6 +267,36 @@ async def test_send_reply_after_close_raises() -> None:
         await channel.send_reply(inbound, "关掉了还能发吗")
 
 
+async def test_send_to_uses_known_conversation() -> None:
+    """QQ 群 /reply 代发：只要收到过该买家消息，就能按 buyer_id 主动发送。"""
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+    await live.push(push(mid="m-e"))
+    await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    remote_id = await channel.send_to("buyer-1", "群里代发的内容")
+
+    assert remote_id.startswith("pyxianyu-")
+    assert live.sent == [("conv-1", "buyer-1", {"type": "text", "text": "群里代发的内容"})]
+    await channel.close()
+
+
+async def test_send_to_unknown_buyer_raises() -> None:
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+    await live.push(push(mid="m-f"))  # 只登记 buyer-1，连接已就绪
+    await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    with pytest.raises(PyxianyuChannelError, match="会话记录"):
+        await channel.send_to("buyer-unknown", "没有会话不能猜")
+
+    await channel.close()
+
+
 async def test_get_item_info_maps_payload() -> None:
     payload = {"data": {"item": {"title": "钱包", "soldPrice": "99", "desc": "牛皮"}}}
     channel, live, apis = build_channel(apis_payload=payload)

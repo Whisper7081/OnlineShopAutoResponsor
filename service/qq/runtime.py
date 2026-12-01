@@ -18,7 +18,7 @@ import httpx
 from config import Settings
 from core.audit import AuditSink
 from qq.client import HttpQQBotClient, QQBotClient
-from qq.dispatcher import CommandDispatcher
+from qq.dispatcher import CommandDispatcher, HumanReplySender
 from qq.notify import QQGroupNotifier
 from qq.token import AccessTokenManager
 from session.machine import SessionMachine
@@ -59,8 +59,13 @@ def build_qq_runtime(
     machine: SessionMachine,
     audit: AuditSink,
     client: QQBotClient | None = None,
+    human_sender: HumanReplySender | None = None,
 ) -> QQRuntime | None:
-    """按配置装配 QQ 通道；未配置返回 None，部分配置抛 ConfigError。"""
+    """按配置装配 QQ 通道；未配置返回 None，部分配置抛 ConfigError。
+
+    `human_sender` 是闲鱼通道（`XianyuChannel.send_to`），供 `/reply` 代发使用；
+    不注入时 `/reply` 会明确报错，`/note` 仍可用。
+    """
     if not _qq_bot_fields(settings):
         return None
 
@@ -96,6 +101,7 @@ def build_qq_runtime(
         admin_ids=settings.qq_admin_ids,
         audit=audit,
         notifier=notifier,
+        sender=human_sender,
     )
     return QQRuntime(
         client=bot_client,
