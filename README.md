@@ -2,6 +2,18 @@
 
 一个 Electron 桌面端 Agent，自动监听闲鱼网页版客服消息，理解商品信息并自动回复，识别定制订单并转发 QQ 群，监控异常并每日总结，支持真人接管与恢复。
 
+## 当前状态
+
+| 模块 | 状态 |
+|---|---|
+| 后端：闲鱼管线、会话状态机、审计、回复护栏、多供应商 LLM | ✅ 可用（`XIANYU_BACKEND=mock` 即可跑通） |
+| QQ 官方 Bot：WebSocket/webhook 接入、6 条指令、三类通知、被动回复 | ✅ 已实现（真实群接入只需配置 `group_openid` 与白名单） |
+| 拟人化打字节奏、定制固定话术、`copysend` 文字+图片原样转发 | ✅ 已实现 |
+| 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
+| 桌面端（Electron UI） | ⬜ 尚未初始化（P1） |
+| 异常识别 / 每日总结（`service/monitor/`） | ⬜ 未实现（P2） |
+| 闲鱼图 → QQ 群真图（富媒体） | ⬜ 待真实图片推送样本校准 + QQ 素材上传接口 |
+
 ## 它能做什么
 
 - **商品信息应答**：买家询问商品信息时，基于商品详情自动回答，不编造属性
@@ -12,6 +24,10 @@
 - **每日总结**：汇总订单、待打印、待发货、工单、销售额、捞人记录、高频问题
 - **捞人机制**：遇到不确定的问题，回复固定话术并触发 QQ 群人工介入
 - **真人接管与恢复**：真人介入后暂停自动回复，QQ 群指令恢复后加载上下文继续，保持口径一致
+- **QQ 群接管闭环**：群里 `pause` / `resume` / `status` / `reply`（代发买家）/ `note`（只登记口径）/ `copysend`（把群里的文字+图片原样转发给买家）
+- **QQ 事件接入**：WebSocket 网关主动收群消息，无需公网回调地址；同时保留 webhook 路由
+- **拟人化节奏**：自动回复按字数模拟打字时间再发送，避免秒回像机器
+- **群内答疑（可选）**：白名单成员 @机器人 提问 → LLM 回答，可带脱敏后的买家会话上下文
 
 ## 它不做什么
 
@@ -31,7 +47,7 @@
 | 闲鱼通道 | pyxianyu（WebSocket 私信协议 + 商品详情） |
 | 会话状态 | Redis（auto / paused / closed + paused 期间消息缓冲） |
 | LLM | OpenAI 兼容 API（DeepSeek / OpenAI） |
-| QQ 通知 | QQ 官方 Bot API |
+| QQ 通知 | QQ 官方 Bot API（主动消息 + 被动回复；事件接入用 WebSocket 网关，无需公网回调） |
 | 看板抓取（二期） | Playwright（鱼小铺数据看板，`@experimental`） |
 | 包管理 | pnpm（桌面端）、uv（后端） |
 
@@ -49,9 +65,13 @@ cd OnlineShopAutoResponsor
 ```bash
 cd service
 uv sync
-cp .env.example .env   # 填入 LLM API Key、QQ Bot AppID/AppSecret、目标 group_openid、管理员 QQ 白名单
+cp .env.example .env   # 填入 LLM API Key；QQ Bot 三项（AppID/AppSecret/目标群 openid）可留空先跑 mock
 uv run uvicorn main:app --reload --port 8000
 ```
+
+- 默认 `XIANYU_BACKEND=mock`，不连真实闲鱼也能跑通整条链路；真实通道需先跑 `scripts/xianyu_login.py`。
+- QQ 是可选通道：三项全空 = 关闭；配齐后可用 `curl http://127.0.0.1:8000/api/qq/status` 查看状态（含 `ws_connected`）。
+- 接入自检：`uv run python scripts/qq_check.py`（取 token）；加 `--watch 60` 在群里 @机器人 发 `/help`，会打印真实 `group_openid` 与发送者 openid。
 
 ### 2. 桌面端
 
@@ -78,14 +98,20 @@ pnpm dev
 | `SESSION_BACKEND` | `memory`（默认）或 `redis`（生产） |
 | `XIANYU_BACKEND` | `mock`（默认，假通道）或 `pyxianyu`（真实通道，需先跑 `scripts/xianyu_login.py`） |
 | `QQ_BOT_APPID` | QQ 开放平台机器人 AppID |
-| `QQ_BOT_SECRET` | QQ 开放平台机器人 AppSecret |
+| `QQ_BOT_SECRET` | QQ 开放平台机器人 AppSecret（取 token 与回调签名共用，没有独立 Token） |
 | `QQ_TARGET_GROUP_OPENID` | 接收定制通知、告警、每日总结的群 openid |
-| `QQ_ADMIN_USER_IDS` | 允许发送 `resume` / `pause` / `status` 指令的管理员 QQ 白名单，逗号分隔 |
+| `QQ_ADMIN_USER_IDS` | 允许发群指令的管理员**群成员 openid**（不是 QQ 号），逗号分隔；留空 = 拒绝所有指令 |
+| `QQ_WS_ENABLED` | `true` = 后端主动连官方 WebSocket 网关收群事件（推荐，无需公网）；默认 `false` |
+| `QQ_NL_ENABLED` | `true` = 白名单成员 @机器人 说人话，LLM 解析成提议、群里回 `yes` 才执行；默认 `false` |
+| `QQ_CHAT_ENABLED` | `true` = 白名单成员 @机器人 提问 → LLM 回答到群里；默认 `false` |
+| `QQ_CHAT_CONTEXT_ENABLED` | `true` = 群答疑附带买家会话上下文（只读、脱敏）；默认 `false` |
+| `HUMANLIKE_TYPING_ENABLED` | `true` = 自动回复前按字数模拟打字时间（默认 `true`） |
+| `HUMANLIKE_MS_PER_CHAR` | 每字毫秒数，默认 `40`；配合 `HUMANLIKE_MIN/MAX_DELAY_MS`（默认 400 / 4000）钳制 |
 | `REDIS_URL` | Redis 连接地址 |
 
-Cookie 和登录态不放在 `.env`，由桌面端写入系统钥匙串。
+Cookie 和登录态不放在 `.env`，由桌面端写入系统钥匙串（本地 CLI 调试时可跑 `scripts/xianyu_login.py`）。
 
-QQ Bot 的完整配置项（WebSocket 接入、自然语言指令、群答疑等）见 [docs/qq-bot.md](docs/qq-bot.md) §2。
+QQ Bot 的完整配置项（发送重试、WS 订阅位、NL/群答疑限频等）与指令细节见 [docs/qq-bot.md](docs/qq-bot.md) §2–§3。
 
 多供应商的动机、各厂商 `base_url`/模型名对照、切换与故障转移语义，见 [`docs/llm-providers.md`](docs/llm-providers.md)；
 一条命令自检各家 API 是否连通：`cd service && uv run python scripts/llm_check.py`。
@@ -113,11 +139,30 @@ QQ Bot 的完整配置项（WebSocket 接入、自然语言指令、群答疑等
 
 | 指令 | 说明 |
 |---|---|
-| `resume {buyer_id}` | 恢复该买家会话的自动回复 |
 | `pause {buyer_id}` | 暂停该买家会话的自动回复 |
+| `resume {buyer_id}` | 恢复该买家会话的自动回复，并回显「口径基准」（最近一条真人回复） |
 | `status {buyer_id}` | 查询该会话当前状态和最近消息摘要 |
+| `reply {buyer_id} {内容}` | 真人接管：把内容经闲鱼发给该买家，并记为真人回复、暂停自动回复 |
+| `note {buyer_id} {内容}` | 真人已在闲鱼侧回复过：只登记口径，供 Agent 恢复后对齐 |
+| `copysend {buyer_id} {内容}` | 把这条消息的文字（及随消息附带的图片）**原样**转发给该买家，不经 LLM 改写；文字可空、只发图 |
+| `help` | 用法说明 |
 
-指令发送者必须在 `QQ_ADMIN_USER_IDS` 白名单中，否则忽略并告警。
+- 指令可省略 `/` 前缀，`／` 全角斜杠也兼容，指令名大小写不敏感，`@机器人` 前缀自动去掉；
+- 发送者必须在 `QQ_ADMIN_USER_IDS`（群成员 openid）白名单，否则忽略并告警（审计 `qq.command.denied`）；
+- 指令/问答回复走**被动回复**（带触发消息 `msg_id`），不消耗主动消息额度；捞人/定制/告警仍为主动推送；
+- `pause` / `resume` / 状态切换都落审计；`reply` / `copysend` 成功后才写会话历史，发送失败不会污染会话。
+
+## QQ 事件接入
+
+- **推荐 WebSocket**：`QQ_WS_ENABLED=true` 后后端主动连 `wss://api.sgroup.qq.com/websocket`，
+  Hello → Identify → 心跳 → Resume 自动重连，无需公网回调地址；
+- **备用 webhook**：`POST /api/qq/events`，但 op=13 回调校验需要 Ed25519 签名（暂未实现，返回 501）；
+- 连接状态可查：`curl http://127.0.0.1:8000/api/qq/status`（`ws_enabled` / `ws_connected` / `last_ws_event_at` / `last_ws_error`）。
+
+## 拟人化与定制话术
+
+- 自动回复发送前会按字数等待「打字时间」（`HUMANLIKE_*`），避免秒回像机器人；不想要可设 `HUMANLIKE_TYPING_ENABLED=false`。
+- 买家发定制图/提「定制」时，先发 `agent/reply-rules.md` 里 `## 定制订单话术` 这段固定话术（卖家口吻，如「今晚有空时先把效果图发你，你觉得 OK 就可以下单」），再把需求转发到 QQ 群；改话术只改 `reply-rules.md`，不用改代码。
 
 ## 项目结构
 
@@ -127,17 +172,19 @@ xianyu-custom-agent/
 ├── README.md
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
-│   └── reply-rules.md     # 客服运行时回复规则
-├── service/               # Python 后端
-│   ├── xianyu/            # 闲鱼消息与商品信息适配层
-│   ├── agent/             # LLM 调用、规则加载、意图分类
-│   ├── session/           # 会话状态机
-│   ├── qq/                # QQ Bot 封装与群指令解析
-│   ├── monitor/           # 异常识别、每日总结、看板抓取（experimental）
+│   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
+├── service/               # Python 后端（当前 424 passed / 1 skipped）
+│   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
+│   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
+│   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文
+│   ├── session/           # 会话状态机（memory / Redis）
+│   ├── qq/                # QQ Bot：token、发送、指令、WS 网关、通知、事件接入
+│   ├── monitor/           # 异常识别、每日总结、看板抓取（P2，当前为空）
+│   ├── scripts/           # 自检/登录脚本（qq_check / xianyu_login / xianyu_probe / llm_check）
 │   └── main.py
 ├── desktop/               # Electron + React（尚未初始化，规范见 AGENTS.md §11）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
-└── docs/
+└── docs/                  # qq-bot.md / development-plan.md / xianyu-setup.md / llm-providers.md
 ```
 
 ## 仓库与协作
@@ -153,7 +200,10 @@ xianyu-custom-agent/
 
 - **闲鱼消息通道依赖社区逆向方案**：闲鱼官方未开放 IM 消息接口，收发消息依赖 pyxianyu，存在账号风控风险。建议先用小号验证，并保持人工接管开关可用。
 - **流量/销量看板为二期功能**：闲鱼无公开卖家侧数据 API，二期计划用 Playwright 抓取鱼小铺看板页面，标记为 `@experimental`，核心链路不依赖。订单/售后告警优先走消息通道。
-- **QQ 官方 Bot 主动消息有条数限制**：高频推送场景需提前确认额度。
+- **QQ 主动消息有条数限制**：指令与问答回复已走被动回复（不占额度），但**捞人/定制/告警通知**没有群侧触发消息，只能主动推送，高频场景需提前确认额度；额度不足时看审计 `qq.send.failed`。
+- **copysend 的图片有时效风险**：QQ 图片链接带签名/过期时间，闲鱼侧拉取可能失败；失败时文字照发并在群里提示，审计 `qq.copysend` 记录成功/失败张数。
+- **闲鱼图 → QQ 群真图尚未实现**：目前定制转发只输出图片 URL 文本；买家在闲鱼发的图也还提取不到 URL（推送结构待真实样本校准），QQ 侧还需官方的素材上传接口。
+- **拟人化延迟会拉长响应**：默认每条自动回复等待 0.4–4 秒；排队消息多时更明显，可调小 `HUMANLIKE_MS_PER_CHAR` 或关闭。
 - **自动回复涉及对外沟通**：上线前应在 `agent/reply-rules.md` 中把禁止承诺项写清楚，并在桌面端保留一键暂停。
 
 ## 开发
