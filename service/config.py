@@ -102,6 +102,13 @@ class Settings(BaseSettings):
     # ---- 回复护栏 ----
     max_reply_chars: int = 200
 
+    # ---- 拟人化节奏 ----
+    # 发送前按字符数模拟“打字时间”，避免秒回被识别为机器人；关闭即不等待。
+    humanlike_typing_enabled: bool = True
+    humanlike_ms_per_char: int = 40
+    humanlike_min_delay_ms: int = 400
+    humanlike_max_delay_ms: int = 4000
+
     @property
     def qq_admin_ids(self) -> frozenset[str]:
         """管理员 QQ 白名单，逗号分隔，自动去空。"""

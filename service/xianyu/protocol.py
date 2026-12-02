@@ -84,3 +84,12 @@ class XianyuChannel(Protocol):
         实现方在拿不到该买家的会话记录时必须抛错，禁止猜测会话。
         """
         ...
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        """按 buyer_id 发一张图片（copysend 转发群图片用），返回通道侧消息 id。
+
+        `image_url` 必须是平台可直接拉取的公网地址；实现方拿不到会话时必须抛错。
+        """
+        ...

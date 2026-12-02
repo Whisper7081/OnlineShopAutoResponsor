@@ -324,6 +324,29 @@ class PyxianyuChannel:
         依赖此前收到过该买家的消息（用于拿会话 cid）；没有记录就报错，
         绝不猜测/新建会话。
         """
+        return await self._send_payload(buyer_id, {"type": "text", "text": text})
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        """按 buyer_id 发图片（copysend 转发群图片）。
+
+        pyxianyu 的图片消息按 URL 发送，平台会自行拉取；URL 失效/需要鉴权时
+        发送会失败，调用方应降级为文本链接。宽高缺失传 0，由平台侧处理。
+        """
+        if not image_url.strip():
+            raise PyxianyuChannelError("图片 URL 为空，无法发送")
+        return await self._send_payload(
+            buyer_id,
+            {
+                "type": "image",
+                "image_url": image_url,
+                "width": max(width, 0),
+                "height": max(height, 0),
+            },
+        )
+
+    async def _send_payload(self, buyer_id: str, message: Mapping[str, Any]) -> str:
         if self._live is None or self._ws is None:
             raise PyxianyuChannelError("WebSocket 尚未就绪，无法发送回复")
         ref = self._conversations.get(buyer_id)
@@ -331,9 +354,7 @@ class PyxianyuChannel:
             raise PyxianyuChannelError(
                 f"没有与买家 {buyer_id} 的会话记录，无法发送（需先收到该买家消息）"
             )
-        await self._live.send_msg(
-            self._ws, ref.cid, buyer_id, {"type": "text", "text": text}
-        )
+        await self._live.send_msg(self._ws, ref.cid, buyer_id, message)
         return f"pyxianyu-{int(time.time() * 1000)}"
 
     async def get_item_info(self, item_id: str) -> ItemInfo | None:

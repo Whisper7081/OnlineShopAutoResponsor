@@ -16,6 +16,7 @@ class MockXianyuChannel:
     def __init__(self, items: Mapping[str, ItemInfo] | None = None) -> None:
         self.items: dict[str, ItemInfo] = dict(items or {})
         self.sent: list[tuple[str, str]] = []
+        self.sent_images: list[tuple[str, str]] = []
         self.connected = False
         self._next_id = 0
         self._queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue()
@@ -66,6 +67,18 @@ class MockXianyuChannel:
         self.sent.append((buyer_id, text))
         return remote_id
 
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        """按 buyer_id 发图片（copysend 用）；本地记录 URL，不发网络。"""
+        if not self.connected:
+            raise RuntimeError("mock 通道未连接，禁止发送")
+        self._next_id += 1
+        remote_id = f"mock-img-{self._next_id}"
+        self.sent_images.append((buyer_id, image_url))
+        return remote_id
+
     def reset(self) -> None:
         self.sent.clear()
+        self.sent_images.clear()
         self._next_id = 0

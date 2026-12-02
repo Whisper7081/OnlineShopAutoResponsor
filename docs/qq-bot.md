@@ -14,11 +14,14 @@
 | 群里 @机器人 说人话（自然语言指令），解析后**回显 + 二次确认**再执行 | ✅ 已实现（`QQ_NL_ENABLED=true` 时生效，默认关闭） |
 | 群里 @机器人 直接问问题 → LLM 回答（内部运营答疑） | ✅ 已实现（`QQ_CHAT_ENABLED=true`，白名单 + 限频 + 护栏，默认关闭） |
 | 群答疑可带**买家会话上下文**（状态/最近消息/真人口径/商品标题，只读脱敏） | ✅ 已实现（`QQ_CHAT_CONTEXT_ENABLED=true`，默认关闭） |
+| 群里 `/copysend {buyer_id} …` ：把这条消息的**文字+图片原样转发给闲鱼买家**（不经 LLM 改写） | ✅ 已实现（文字 + QQ 附件图片；图片按 URL 直发，失败会回显） |
+| 自动回复**拟人化节奏**：按字数模拟打字时间再发送 | ✅ 已实现（`HUMANLIKE_TYPING_ENABLED=true`，默认 40ms/字，0.4–4s 钳制） |
+| 定制订单：QQ 群通知 + 买家固定话术（来自 `reply-rules.md`） | ✅ 已实现（`## 定制订单话术`，缺省回退内置话术） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
 | 主动消息额度 / 被动回复（`msg_id`） | ✅ 指令与问答回复已走**被动回复**（带触发消息 `msg_id` + `msg_seq`，不消耗主动额度）；捞人/定制等**主动推送**仍受额度限制 |
-| 发送图片消息 | ❌ 未实现（定制转发目前输出图片 URL 文本） |
+| 发送图片消息 | ⚠️ QQ 群发图（`rich_media` 上传接口）**未实现**，定制转发仍输出图片 URL 文本；**闲鱼→买家**发图已支持（`/copysend`）。买家在闲鱼发的图**提取不到 URL**（推送结构待真实样本校准），暂时只能靠 `has_attachment` 标记定制意图 |
 
 设计约束：QQ 只是**通知通道**，发送失败绝不打断自动回复主链路；凭据只走环境变量，审计与日志里不出现 AppSecret / access_token。
 
@@ -46,6 +49,9 @@
 | `QQ_CHAT_MIN_INTERVAL_SECONDS` | 否 | 同一个人两次提问的最小间隔（秒），默认 5 |
 | `QQ_CHAT_GROUP_PER_MINUTE` | 否 | 单个群每分钟最多回答几次，默认 20（防刷 token） |
 | `QQ_CHAT_CONTEXT_ENABLED` | 否 | `true` = 群答疑附带买家会话上下文（只读+脱敏）；默认 `false` |
+| `HUMANLIKE_TYPING_ENABLED` | 否 | `true` = 自动回复前按字数模拟打字时间；默认 `true`（测试里关闭） |
+| `HUMANLIKE_MS_PER_CHAR` | 否 | 每字毫秒数，默认 40 |
+| `HUMANLIKE_MIN_DELAY_MS` / `HUMANLIKE_MAX_DELAY_MS` | 否 | 打字延迟上下限，默认 400 / 4000 ms |
 
 \* 三项**必须同时配置**：全空 → QQ 通知整体关闭（本地开发不需要 QQ 凭据，服务照常启动）；
 只配了一部分 → 启动失败并报 `QQ Bot 配置不完整，缺少: ...`（不做静默降级）。
@@ -75,6 +81,7 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 | `/status {buyer_id}` | 查询状态、暂停原因与最近 3 条消息 | `ℹ️ 会话 buyer-1：paused …` |
 | `/reply {buyer_id} {内容}` | **真人接管代发**：把内容经闲鱼通道发给该买家，成功后才记为 `human` 回复并暂停自动回复 | `✅ 已代发给 buyer-1（消息ID：…）并暂停自动回复` |
 | `/note {buyer_id} {内容}` | **只登记口径**：真人已在闲鱼侧自己回复过，这里补记一条 `human` 回复并暂停自动回复，供 Agent 对齐口径 | `✅ 已登记真人口径（buyer-1）并暂停自动回复` |
+| `/copysend {buyer_id} {内容}` | **原样转发**：把这条指令后面的文字（以及随消息附带的图片）原样发给该买家，记为 `human` 回复并暂停自动回复；文字可为空（仅图片），图片按 QQ 附件的 URL 逐张转发 | `✅ 已原样转发给 buyer-1` + `文字：…` + `图片：成功 2/2 张` |
 | `/help` | 用法说明 | 指令清单 |
 
 细节：
@@ -88,6 +95,10 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
   - 两者成功后都会把会话置为 `paused`（原因 `qq_human_reply` / `qq_human_note`），避免 Agent 与真人抢话；处理完用 `/resume` 恢复；
   - `resume` 后 Agent 生成回复时会把最近一条真人回复作为「[口径基准]」注入提示词（`pipeline.py::_format_human_baseline`），要求不矛盾、不重复承诺；
   - 已关闭（`closed`）的会话拒绝这两条指令；内容上限 500 字。
+- **`/copysend` 是给群图片设计的**：群里 @机器人 发 `/copysend 12345`（可带文字，也可只带图），
+  文字原样发、图片逐张按 URL 发，**不经过 LLM 改写**；图片发送走 `XianyuChannel.send_image_to()`（pyxianyu 按 URL 透传）。
+  注意：QQ 图片链接可能带签名/时效，闲鱼侧拉不到时会失败——此时文字照发，图片失败会在群里回显
+  `⚠️ 部分图片发送失败`，审计 `qq.copysend` 记录成功/失败张数。
 - 同一条事件（`event_id`）重复推送只处理一次（最近 256 条去重），防止 webhook 重试造成重复操作。
 - **指令/问答的回复走被动回复**：发送时携带触发消息的 `msg_id` 与 `msg_seq`（同一条消息多次回复时递增），**不消耗主动消息额度**；
   捞人/定制订单/告警这类「买家消息触发的群通知」没有群侧触发消息，只能走主动推送（受官方额度限制）。
@@ -245,6 +256,7 @@ buyer_id：123456789
 | `qq.nl.none` | 解析不出可执行动作 | `summary`（模型理由） |
 | `qq.nl.failed` | 解析器异常（模型不可用/超时） | `summary` |
 | `qq.chat` | 群答疑结果 | `result`（ok/rate_limited/error）、`answer_chars` |
+| `qq.copysend` | `/copysend` 原样转发结果 | `images_sent`、`images_failed`、`has_text` |
 | `notify.error` | 通知实现意外抛异常 | `summary` |
 
 `session.pause` / `session.resume` / `reply.human` 由会话状态机另行记录（`actor=qq:{sender}`、`reason=qq_command|qq_human_reply|qq_human_note`），满足「状态切换与真人回复必须落审计」。
@@ -284,8 +296,9 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 |---|---|
 | `test_qq_token.py` | 缓存命中、字符串 `expires_in`、提前刷新、并发只取一次、失败审计且不泄漏 secret |
 | `test_qq_client.py` | 请求形状（URL/Authorization/body）、5xx 与网络错误重试且 ≤3 次、4xx 不重试、401 换 token、文本截断、审计无 token |
-| `test_qq_commands.py` | 指令解析宽容度（`/`、全角、@前缀、大小写）、`reply`/`note` 内容与上限、非法参数、普通聊天不误判 |
-| `test_qq_dispatcher.py` | 白名单拒绝+告警、幂等去重与窗口、状态机联动、`/note` 登记口径、`/reply` 代发成功/失败/无通道/已关闭、拒绝不抛异常 |
+| `test_qq_commands.py` | 指令解析宽容度（`/`、全角、@前缀、大小写）、`reply`/`note`/`copysend` 内容与上限、copysend 允许空文字、非法参数、普通聊天不误判 |
+| `test_qq_dispatcher.py` | 白名单拒绝+告警、幂等去重与窗口、状态机联动、`/note` 登记口径、`/reply` 代发成功/失败/无通道/已关闭、copysend 文字/图片/仅图片/部分图片失败/空内容/非白名单/已关闭、拒绝不抛异常 |
+| `test_qq_events.py` | 群消息 `attachments` 解析：只收图片、字符串宽高、缺 url 跳过、数量上限 |
 | `test_qq_notify.py` | 三类模板必含要素、截断、发送失败/异常落审计 |
 | `test_qq_pipeline.py` | 定制转发、捞人报告、通知故障隔离、真人回复口径基准注入 |
 | `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略、WS 启停生命周期 |
@@ -302,11 +315,17 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 
 1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：只有走 webhook 模式时需要，需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先确认后再加；在那之前请用 WebSocket 模式。
 2. **主动推送额度**：捞人/定制/告警没有群侧触发消息，只能主动推送，受官方条数额度限制；指令与问答已改被动回复，不再占用额度。额度不足时看审计 `qq.send.failed`，必要时改用「按需查询」（群里 `/status`）替代高频推送。
-3. **图片消息**：定制转发的图片改为官方 `rich_media` / 上传接口发送，而不是只给 URL。
-4. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
-5. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
-6. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则（§5.5）。
-7. **群答疑的成本与隐私**：`QQ_CHAT_ENABLED=true` 后每条白名单提问都会调 LLM（已按人/按群限频）；`QQ_CHAT_CONTEXT_ENABLED=true` 会把买家会话摘要（已脱敏）发进群里的提示词，属于"内部群可见"级别，不要在公开群开启。商品标题来自 `ItemTracker`（进程内，重启后需等该买家再次发消息才有）。
+3. **闲鱼 → QQ 群真图**：买家在闲鱼发的定制图，目前提取不到图片 URL（推送里只有 `contentType=2` 标记），
+   只能靠 `has_attachment` 判断"这是图"。需要一次真实定制图推送样本（`scripts/xianyu_probe.py` 或真实入站）
+   校准字段后再做；QQ 侧还需要 `rich_media` 上传接口（`/v2/groups/{group_openid}/files`）才能真图发送。
+4. **copysend 图片的时效风险**：QQ 附件 URL 带签名/过期时间，闲鱼侧拉取失败时只发文字并回显失败；
+   后续可加"先下载再转存到 Nginx/对象存储"的兜底（需要存储配置）。
+5. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
+6. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
+7. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则（§5.5）。
+8. **群答疑的成本与隐私**：`QQ_CHAT_ENABLED=true` 后每条白名单提问都会调 LLM（已按人/按群限频）；`QQ_CHAT_CONTEXT_ENABLED=true` 会把买家会话摘要（已脱敏）发进群里的提示词，属于"内部群可见"级别，不要在公开群开启。商品标题来自 `ItemTracker`（进程内，重启后需等该买家再次发消息才有）。
+9. **打字延迟的副作用**：`HUMANLIKE_TYPING_ENABLED=true` 会让每条自动回复在发送前等待 0.4–4s（按字数），
+   排队消息多时会拉长响应；如觉得慢可调小 `HUMANLIKE_MS_PER_CHAR` 或关闭。
 
 ## 10. 附：平台申请操作清单（首次接入）
 

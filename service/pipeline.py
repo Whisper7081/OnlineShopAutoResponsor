@@ -13,13 +13,15 @@ LLM 异常同样降级为人工接管，绝不对外发送半成品。
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
 from agent.context import ItemTracker
 from agent.guard import check_reply
 from agent.llm import ChatTurn, LLMClient, LLMError
-from agent.rules import ReplyRules, build_system_prompt
+from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
 from core.audit import AuditEntry, AuditSink
 from core.notify import CustomizationNotice, EscalationNotice, Notifier
@@ -29,7 +31,10 @@ from session.store import SessionStore
 from xianyu.protocol import InboundMessage, ItemInfo, XianyuChannel
 
 ESCALATION_REPLY = "稍等，我帮您确认一下"
+#: 兜底定制话术；`reply-rules.md` 的 `## 定制订单话术` 存在时优先用文件里的版本。
 CUSTOMIZATION_REPLY = "图片已收到，我们会尽快确认并联系您。"
+#: 规则文件里承载定制固定话术的二级标题。
+CUSTOMIZATION_SECTION = "定制订单话术"
 SUMMARY_LIMIT = 40
 
 
@@ -100,6 +105,7 @@ class SupportAgent:
         audit: AuditSink,
         notifier: Notifier | None = None,
         item_tracker: ItemTracker | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
         self._channel = channel
@@ -110,6 +116,11 @@ class SupportAgent:
         self._audit = audit
         self._notifier = notifier
         self._item_tracker = item_tracker
+        self._sleep = sleep
+        # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
+        self._customization_reply = (
+            extract_section(rules, CUSTOMIZATION_SECTION) or CUSTOMIZATION_REPLY
+        )
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
@@ -136,7 +147,7 @@ class SupportAgent:
         if inbound.wants_customization:
             # 定制订单：固定话术（不承诺价格/交期）+ 转发人工群；通知失败不影响对买家的回复
             outcome = await self._send(
-                inbound, CUSTOMIZATION_REPLY, OutcomeStatus.CUSTOMIZATION_FORWARDED
+                inbound, self._customization_reply, OutcomeStatus.CUSTOMIZATION_FORWARDED
             )
             await self._notify_customization(inbound)
             return outcome
@@ -173,6 +184,9 @@ class SupportAgent:
     async def _send(
         self, inbound: InboundMessage, text: str, status: OutcomeStatus
     ) -> PipelineOutcome:
+        delay = self._typing_delay(text)
+        if delay > 0:
+            await self._sleep(delay)
         remote_id = await self._channel.send_reply(inbound, text)
         await self._append(inbound.buyer_id, text, remote_id)
         self._log(
@@ -180,9 +194,22 @@ class SupportAgent:
             inbound,
             result="ok",
             summary=_summarize(text),
-            extra={"remote_msg_id": remote_id, "mode": status.value},
+            extra={
+                "remote_msg_id": remote_id,
+                "mode": status.value,
+                "typing_delay_ms": str(int(delay * 1000)),
+            },
         )
         return PipelineOutcome(status, reply=text)
+
+    def _typing_delay(self, text: str) -> float:
+        """按字符数模拟打字时间（秒）：ms/字 × 字数，再按上下限钳制。"""
+        cfg = self._settings
+        if not cfg.humanlike_typing_enabled:
+            return 0.0
+        raw_ms = len(text) * max(cfg.humanlike_ms_per_char, 0)
+        bounded = min(max(raw_ms, cfg.humanlike_min_delay_ms), cfg.humanlike_max_delay_ms)
+        return max(bounded, 0) / 1000.0
 
     async def _escalate(self, inbound: InboundMessage, *, reason: str) -> PipelineOutcome:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""

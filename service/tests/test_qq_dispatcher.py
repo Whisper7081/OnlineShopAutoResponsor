@@ -8,7 +8,7 @@ from core.audit import InMemoryAuditLog
 from core.intent import IntentKind, ProposedAction
 from qq.commands import USAGE_TEXT
 from qq.dispatcher import CommandDispatcher
-from qq.events import QQCommandEvent
+from qq.events import QQAttachment, QQCommandEvent
 from qq.notify import QQGroupNotifier
 from session.machine import SessionMachine
 from session.models import SessionState
@@ -22,6 +22,32 @@ BUYER = "buyer-1"
 class FailingSender:
     async def send_to(self, buyer_id: str, text: str) -> str:
         raise RuntimeError("pyxianyu 未就绪")
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        raise RuntimeError("pyxianyu 未就绪")
+
+
+class RecordingSender:
+    """记录 copysend 的文字/图片；`fail_images` 用于验证“部分图片失败”的降级。"""
+
+    def __init__(self, *, fail_images: bool = False) -> None:
+        self.texts: list[tuple[str, str]] = []
+        self.images: list[tuple[str, str]] = []
+        self.fail_images = fail_images
+
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        self.texts.append((buyer_id, text))
+        return f"txt-{len(self.texts)}"
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        if self.fail_images:
+            raise RuntimeError("图片链接可能已过期")
+        self.images.append((buyer_id, image_url))
+        return f"img-{len(self.images)}"
 
 
 class StubIntentParser:
@@ -748,3 +774,150 @@ async def test_chat_falls_back_when_natural_language_is_none(
     assert outcome.reason == "chat"
     assert outcome.reply == "这是答疑回答。"
     assert parser.calls == ["这个商品能定制吗"]
+
+
+# ------------------------------------------------------------------ copysend
+def copy_event(
+    text: str,
+    *,
+    images: tuple[tuple[str, int, int], ...] = (),
+    sender: str = "admin-1",
+    event_id: str = "copy-1",
+) -> QQCommandEvent:
+    return QQCommandEvent(
+        event_type="GROUP_AT_MESSAGE_CREATE",
+        event_id=event_id,
+        sender_id=sender,
+        group_openid="group-1",
+        text=text,
+        attachments=tuple(
+            QQAttachment(url=url, width=width, height=height, content_type="image/png")
+            for url, width, height in images
+        ),
+    )
+
+
+async def test_copysend_forwards_text_verbatim_and_pauses(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(copy_event("copysend buyer-1 这个是效果图，你看看"))
+
+    assert outcome.handled is True
+    assert sender.texts == [(BUYER, "这个是效果图，你看看")]
+    session = await machine.get(BUYER)
+    assert session.state is SessionState.PAUSED
+    assert session.pause_reason == "qq_human_copy"
+    last = session.messages[-1]
+    assert last.role.value == "human"
+    assert last.text == "这个是效果图，你看看"
+    assert "qq.copysend" in audit.events()
+    copied = next(entry for entry in audit.entries if entry.event == "qq.copysend")
+    assert copied.extra["has_text"] == "1"
+    assert copied.extra["images_sent"] == "0"
+
+
+async def test_copysend_forwards_images(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(
+        copy_event(
+            "copysend buyer-1 效果图",
+            images=(
+                ("https://cdn.example.com/a.png", 800, 600),
+                ("https://cdn.example.com/b.png", 0, 0),
+            ),
+        )
+    )
+
+    assert outcome.handled is True
+    assert sender.texts == [(BUYER, "效果图")]
+    assert [url for _, url in sender.images] == [
+        "https://cdn.example.com/a.png",
+        "https://cdn.example.com/b.png",
+    ]
+    assert "图片：成功 2/2 张" in (outcome.reply or "")
+    session = await machine.get(BUYER)
+    assert session.state is SessionState.PAUSED
+
+
+async def test_copysend_images_only(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(
+        copy_event("copysend buyer-1", images=(("https://cdn.example.com/a.png", 10, 10),))
+    )
+
+    assert sender.texts == []
+    assert len(sender.images) == 1
+    session = await machine.get(BUYER)
+    assert session.messages[-1].text == "[图片 x1]"
+    assert "已原样转发" in (outcome.reply or "")
+
+
+async def test_copysend_partial_image_failure_is_reported(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender(fail_images=True)
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(
+        copy_event("copysend buyer-1 图", images=(("https://cdn.example.com/a.png", 10, 10),))
+    )
+
+    assert sender.texts == [(BUYER, "图")]
+    assert "图片：成功 0/1 张" in (outcome.reply or "")
+    assert "部分图片发送失败" in (outcome.reply or "")
+    copied = next(entry for entry in audit.entries if entry.event == "qq.copysend")
+    assert copied.extra["images_failed"] == "1"
+
+
+async def test_copysend_without_text_or_image_fails(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(copy_event("copysend buyer-1"))
+
+    assert outcome.reason == "failed"
+    assert "需要文字或图片" in (outcome.reply or "")
+    assert sender.texts == []
+    assert (await machine.get(BUYER)).state is SessionState.AUTO
+
+
+async def test_copysend_denied_for_non_admin(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(
+        copy_event("copysend buyer-1 你好", sender="stranger")
+    )
+
+    assert outcome.reason == "not_admin"
+    assert sender.texts == []
+    assert "qq.command.denied" in audit.events()
+
+
+async def test_copysend_on_closed_session_fails(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    await machine.close(BUYER, actor="desktop", reason="manual")
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    outcome = await dispatcher.handle(copy_event("copysend buyer-1 你好"))
+
+    assert outcome.reason == "failed"
+    assert "会话已关闭" in (outcome.reply or "")
+    assert sender.texts == []

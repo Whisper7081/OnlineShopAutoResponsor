@@ -35,18 +35,35 @@ def event_payload(
     group: str = GROUP,
     event_id: str = "evt-1",
     event_type: str = "GROUP_AT_MESSAGE_CREATE",
+    attachments: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     return {
         "op": 0,
         "id": "outer-id",
         "t": event_type,
-        "d": {
-            "id": event_id,
-            "content": text,
-            "group_openid": group,
-            "author": {"member_openid": member, "id": member},
-        },
+        "d": _event_data(
+            text, member=member, group=group, event_id=event_id, attachments=attachments
+        ),
     }
+
+
+def _event_data(
+    text: str,
+    *,
+    member: str,
+    group: str,
+    event_id: str,
+    attachments: list[dict[str, object]] | None,
+) -> dict[str, object]:
+    data: dict[str, object] = {
+        "id": event_id,
+        "content": text,
+        "group_openid": group,
+        "author": {"member_openid": member, "id": member},
+    }
+    if attachments is not None:
+        data["attachments"] = attachments
+    return data
 
 
 def test_status_reports_unconfigured(
@@ -492,3 +509,50 @@ def test_chat_with_buyer_context_injects_session_and_item(
     assert buyer_id in context_block
     assert "商品标题：手工皮具钱包 定制刻字" in context_block
     assert "能刻字吗" in context_block
+
+
+def test_copysend_forwards_text_and_images_to_xianyu(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """群指令 copysend：文字+图片原样转发给买家，记为真人回复并暂停自动回复。"""
+    channel = MockXianyuChannel()
+    qq_client = RecordingQQBotClient()
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=channel,
+        llm=FakeLLM([]),
+        qq_client=qq_client,
+    )
+    payload = event_payload(
+        "copysend buyer-1 亲，效果图如图",
+        event_id="copy-1",
+        attachments=[
+            {
+                "url": "https://cdn.example.com/a.png",
+                "width": 800,
+                "height": 600,
+                "content_type": "image/png",
+            },
+            {"url": "https://cdn.example.com/b.jpg", "content_type": "image/jpeg"},
+            {"url": "https://cdn.example.com/file.pdf", "content_type": "application/pdf"},
+        ],
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/qq/events", json=payload)
+        session = client.get("/api/sessions/buyer-1").json()
+        events = [entry.event for entry in client.app.state.audit.read_all()]
+
+    body = response.json()
+    assert body["handled"] is True
+    assert body["replied"] is True
+    assert channel.sent == [("buyer-1", "亲，效果图如图")]
+    # 非图片附件（pdf）被忽略，只转发两张图
+    assert channel.sent_images == [
+        ("buyer-1", "https://cdn.example.com/a.png"),
+        ("buyer-1", "https://cdn.example.com/b.jpg"),
+    ]
+    assert session["state"] == "paused"
+    assert session["pause_reason"] == "qq_human_copy"
+    assert "qq.copysend" in events
+    assert qq_client.reply_to_ids == ["copy-1"]

@@ -17,6 +17,7 @@ __all__ = [
     "ReplyRules",
     "ReplyRulesError",
     "build_system_prompt",
+    "extract_section",
     "load_reply_rules",
 ]
 
@@ -88,6 +89,32 @@ def load_reply_rules(path: Path) -> ReplyRules:
         path=path,
         loaded_at=datetime.now(UTC).isoformat(),
     )
+
+
+def _split_sections(text: str) -> list[tuple[str, str]]:
+    """把 markdown 规则按二级标题切段：[(标题, 正文), ...]；首个标题前的正文忽略。"""
+    sections: list[tuple[str, list[str]]] = []
+    current: tuple[str, list[str]] | None = None
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            title = line[3:].strip()
+            current = (title, [])
+            sections.append(current)
+        elif current is not None:
+            current[1].append(line)
+    return [(title, "\n".join(body).strip()) for title, body in sections]
+
+
+def extract_section(rules: ReplyRules, title: str) -> str | None:
+    """读取规则文件里某个二级标题下的**固定话术**（不是 LLM 提示词）。
+
+    例如 `## 定制订单话术` 下面写死一段发给买家的话，管线直接原样发送。
+    找不到该标题、或标题下正文为空时返回 None（调用方决定是否用兜底常量）。
+    """
+    for section_title, body in _split_sections(rules.text):
+        if section_title == title.strip() and body:
+            return body
+    return None
 
 
 def build_system_prompt(rules: ReplyRules) -> str:

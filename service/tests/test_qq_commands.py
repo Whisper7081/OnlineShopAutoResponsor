@@ -109,3 +109,38 @@ def test_reply_and_note_require_valid_content(text: str) -> None:
 
 def test_reply_content_limit_boundary() -> None:
     assert parse_command("note buyer-1 " + "长" * 500).kind is CommandKind.NOTE
+
+
+def test_copysend_parses_verbatim_text() -> None:
+    command = parse_command("copysend buyer-1 这是 效果图 文字")
+    assert command.kind is CommandKind.COPY_SEND
+    assert command.buyer_id == "buyer-1"
+    assert command.content == "这是 效果图 文字"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["copysend buyer-1", "/copysend buyer-1", "copysend buyer-1   "],
+)
+def test_copysend_allows_empty_content_for_image_only(text: str) -> None:
+    command = parse_command(text)
+    assert command.kind is CommandKind.COPY_SEND
+    assert command.buyer_id == "buyer-1"
+    assert command.content == ""
+
+
+def test_copysend_requires_buyer_id() -> None:
+    command = parse_command("copysend")
+    assert command.kind is CommandKind.INVALID
+    assert command.error
+
+
+def test_copysend_accepts_mention_prefix() -> None:
+    command = parse_command("<@!bot123> copysend buyer-1 你好")
+    assert command.kind is CommandKind.COPY_SEND
+    assert command.content == "你好"
+
+
+def test_copysend_content_limit() -> None:
+    command = parse_command("copysend buyer-1 " + "长" * 501)
+    assert command.kind is CommandKind.INVALID

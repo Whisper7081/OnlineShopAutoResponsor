@@ -283,6 +283,46 @@ async def test_send_to_uses_known_conversation() -> None:
     await channel.close()
 
 
+async def test_send_image_to_uses_known_conversation() -> None:
+    """copysend 转发群图片：按 buyer_id + 图片 URL 发图片消息（宽高可选）。"""
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+    await live.push(push(mid="m-img"))
+    await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    remote_id = await channel.send_image_to(
+        "buyer-1", "https://cdn.example.com/a.png", width=800, height=600
+    )
+
+    assert remote_id.startswith("pyxianyu-")
+    assert live.sent == [
+        (
+            "conv-1",
+            "buyer-1",
+            {
+                "type": "image",
+                "image_url": "https://cdn.example.com/a.png",
+                "width": 800,
+                "height": 600,
+            },
+        )
+    ]
+    await channel.close()
+
+
+async def test_send_image_to_rejects_empty_url() -> None:
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+
+    with pytest.raises(PyxianyuChannelError, match="图片 URL 为空"):
+        await channel.send_image_to("buyer-1", "   ")
+
+    await channel.close()
+
+
 async def test_send_to_unknown_buyer_raises() -> None:
     channel, live, _ = build_channel()
     await channel.connect()

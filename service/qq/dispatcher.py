@@ -74,13 +74,18 @@ _ACTION_LABELS: dict[CommandKind, str] = {
     CommandKind.STATUS: "查询该会话状态",
     CommandKind.REPLY: "把内容代发到闲鱼该买家",
     CommandKind.NOTE: "登记该买家的真人口径",
+    CommandKind.COPY_SEND: "把群里的内容原样转发给该买家",
 }
 
 
 class HumanReplySender(Protocol):
-    """把真人回复发到闲鱼买家（`XianyuChannel.send_to` 满足该协议）。"""
+    """把真人回复发到闲鱼买家（`XianyuChannel.send_to` / `send_image_to` 满足该协议）。"""
 
     async def send_to(self, buyer_id: str, text: str) -> str: ...
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str: ...
 
 
 class HumanReplyError(RuntimeError):
@@ -426,6 +431,8 @@ class CommandDispatcher:
                 reply = await self._reply(event, buyer_id, command.content or "")
             elif kind is CommandKind.NOTE:
                 reply = await self._note(event, buyer_id, command.content or "")
+            elif kind is CommandKind.COPY_SEND:
+                reply = await self._copy_send(event, buyer_id, command.content or "")
             else:
                 reply = await self._status(buyer_id)
         except (SessionTransitionError, HumanReplyError) as exc:
@@ -505,6 +512,69 @@ class CommandDispatcher:
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
             f"Agent 恢复后将按这段内容保持口径：resume {buyer_id}"
         )
+
+    async def _copy_send(self, event: QQCommandEvent, buyer_id: str, content: str) -> str:
+        """copysend：群里这条消息的文字+图片原样转发给闲鱼买家，并暂停自动回复。
+
+        文字与图片分别发送；图片失败不回滚已发文字，但会把失败原因回显到群里，
+        避免“以为发了实际没发”。图片按 URL 发送（pyxianyu 直接透传 URL）。
+        """
+        actor = f"qq:{event.sender_id}"
+        images = event.image_attachments
+        text = content.strip()
+        if not text and not images:
+            raise HumanReplyError("copysend 需要文字或图片，例如：copysend 123456 你好")
+        session = await self._machine.get(buyer_id)
+        if session.state is SessionState.CLOSED:
+            raise HumanReplyError("会话已关闭，不再发送")
+        if self._sender is None:
+            raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
+
+        if text:
+            try:
+                await self._sender.send_to(buyer_id, text)
+            except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
+                raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
+
+        sent_images = 0
+        image_errors: list[str] = []
+        for image in images:
+            try:
+                await self._sender.send_image_to(
+                    buyer_id, image.url, width=image.width, height=image.height
+                )
+            except Exception as exc:  # 单张失败继续发下一张
+                image_errors.append(str(exc))
+                continue
+            sent_images += 1
+
+        summary = text if text else f"[图片 x{len(images)}]"
+        await self._machine.record_human_reply(buyer_id, summary, actor=actor)
+        await self._machine.pause(buyer_id, reason="qq_human_copy", actor=actor)
+        self._write(
+            event="qq.copysend",
+            actor=actor,
+            target=buyer_id,
+            summary=_clip(summary, SUMMARY_LIMIT),
+            result="ok",
+            extra={
+                "images_sent": str(sent_images),
+                "images_failed": str(len(image_errors)),
+                "has_text": "1" if text else "0",
+            },
+        )
+        lines = [f"✅ 已原样转发给 {buyer_id}，并暂停自动回复"]
+        if text:
+            lines.append(f"文字：{_clip(text, SNIPPET_LIMIT)}")
+        if images:
+            lines.append(f"图片：成功 {sent_images}/{len(images)} 张")
+        if image_errors:
+            lines.append(
+                "⚠️ 部分图片发送失败（QQ 图片链接可能已过期）："
+                + _clip("；".join(image_errors), SNIPPET_LIMIT)
+            )
+        lines.append(f"处理完继续自动回复：resume {buyer_id}")
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------ 待确认提议
     def _remember_pending(self, key: tuple[str, str], action: ProposedAction) -> None:

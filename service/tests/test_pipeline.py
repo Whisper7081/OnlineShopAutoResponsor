@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -197,3 +198,113 @@ async def test_missing_item_info_does_not_fabricate(
     joined = "\n".join(turn.content for turn in turns)
     assert "[商品详情]" not in joined
     assert "商品ID" not in joined
+
+
+async def test_customization_reply_comes_from_rules_section(
+    settings_factory: Callable[..., Settings],
+    channel: MockXianyuChannel,
+    store: InMemorySessionStore,
+    machine: SessionMachine,
+    audit: InMemoryAuditLog,
+    tmp_path: Path,
+) -> None:
+    """`reply-rules.md` 里有 `## 定制订单话术` 时，管线原样发送该段（§5.5 话术以文件为准）。"""
+    rules_path = Path(tmp_path) / "rules-with-script.md"
+    rules_path.write_text(
+        SAMPLE_RULES + "\n## 定制订单话术\n图收到啦，今晚先做效果图给你看～\n",
+        encoding="utf-8",
+    )
+    settings = settings_factory(reply_rules_path=rules_path)
+    agent = SupportAgent(
+        settings=settings,
+        channel=channel,
+        store=store,
+        machine=machine,
+        rules=load_reply_rules(rules_path),
+        llm=FakeLLM([]),
+        audit=audit,
+    )
+
+    outcome = await agent.handle(inbound("m-custom2", "想定制一个钱包"))
+
+    assert outcome.status is OutcomeStatus.CUSTOMIZATION_FORWARDED
+    assert channel.sent_texts == ["图收到啦，今晚先做效果图给你看～"]
+
+
+async def test_customization_falls_back_when_section_missing(
+    make_agent: MakeAgent, channel: MockXianyuChannel
+) -> None:
+    agent = make_agent([])
+
+    await agent.handle(inbound("m-custom3", "想定制，改个尺寸"))
+
+    assert channel.sent_texts == [CUSTOMIZATION_REPLY]
+
+
+async def test_humanlike_typing_delay_uses_char_count(
+    settings_factory: Callable[..., Settings],
+    channel: MockXianyuChannel,
+    store: InMemorySessionStore,
+    machine: SessionMachine,
+    audit: InMemoryAuditLog,
+) -> None:
+    """按字数算打字时间：5 字 × 10ms = 50ms，且先在 sleep 再发送。"""
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    settings = settings_factory(
+        humanlike_typing_enabled=True,
+        humanlike_ms_per_char=10,
+        humanlike_min_delay_ms=0,
+        humanlike_max_delay_ms=1000,
+    )
+    agent = SupportAgent(
+        settings=settings,
+        channel=channel,
+        store=store,
+        machine=machine,
+        rules=load_reply_rules(settings.reply_rules_path),
+        llm=FakeLLM(["你好呀朋友"]),
+        audit=audit,
+        sleep=fake_sleep,
+    )
+
+    await agent.handle(inbound("m-typing", "在吗"))
+
+    assert sleeps == [pytest.approx(0.05)]
+
+
+async def test_humanlike_typing_delay_clamped_to_limits(
+    settings_factory: Callable[..., Settings],
+    channel: MockXianyuChannel,
+    store: InMemorySessionStore,
+    machine: SessionMachine,
+    audit: InMemoryAuditLog,
+) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    settings = settings_factory(
+        humanlike_typing_enabled=True,
+        humanlike_ms_per_char=1000,
+        humanlike_min_delay_ms=100,
+        humanlike_max_delay_ms=200,
+    )
+    agent = SupportAgent(
+        settings=settings,
+        channel=channel,
+        store=store,
+        machine=machine,
+        rules=load_reply_rules(settings.reply_rules_path),
+        llm=FakeLLM(["很长的一句话" * 5]),
+        audit=audit,
+        sleep=fake_sleep,
+    )
+
+    await agent.handle(inbound("m-typing2", "在吗"))
+
+    assert sleeps == [pytest.approx(0.2)]
