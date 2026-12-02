@@ -14,6 +14,8 @@ from qq.client import QQBotClient
 SUMMARY_LIMIT = 120
 #: 单条通知最多列出的图片数量，避免消息过长。
 MAX_LISTED_IMAGES = 3
+#: 定制通知里真正以图片消息发出的最大张数（其余只列 URL）。
+MAX_SENT_IMAGES = 3
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -93,6 +95,12 @@ class QQGroupNotifier:
 
     # ------------------------------------------------------------------ 三条链路
     async def send_customization(self, notice: CustomizationNotice) -> bool:
+        """定制通知：先把买家图真发到群里，再发文字摘要。
+
+        图片失败不影响文字（文字里本来也带 URL 兜底）；是否成功以文字消息为准。
+        """
+        if notice.image_urls:
+            await self._send_images(notice)
         return await self._send(
             kind="customization",
             text=format_customization(notice, text_limit=self._text_limit),
@@ -114,6 +122,31 @@ class QQGroupNotifier:
         )
 
     # ------------------------------------------------------------------ 内部
+    async def _send_images(self, notice: CustomizationNotice) -> None:
+        """把买家图以图片消息发到群里；单张失败只记审计，不抛异常。"""
+        for url in notice.image_urls[:MAX_SENT_IMAGES]:
+            attempts = 0
+            error: str | None = None
+            try:
+                outcome = await self._client.send_group_image(
+                    url, group_openid=self._group_openid
+                )
+                ok = outcome.ok
+                attempts = outcome.attempts
+                error = outcome.error
+            except Exception as exc:  # 通知通道异常绝不上抛
+                ok = False
+                error = f"{type(exc).__name__}: {exc}"
+            self._write(
+                event="qq.notify.image",
+                kind="customization",
+                target=notice.buyer_id,
+                result="ok" if ok else "failed",
+                summary="定制图片转发" if ok else "定制图片转发失败",
+                attempts=attempts,
+                error=error,
+            )
+
     async def _send(self, *, kind: str, text: str, target: str) -> bool:
         try:
             outcome = await self._client.send_group_message(
@@ -150,10 +183,11 @@ class QQGroupNotifier:
         summary: str,
         attempts: int,
         error: str | None,
+        event: str = "qq.notify",
     ) -> None:
         self._audit.write(
             AuditEntry(
-                event="qq.notify",
+                event=event,
                 actor="notifier",
                 target=target,
                 summary=summary[:SUMMARY_LIMIT],

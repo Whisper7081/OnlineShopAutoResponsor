@@ -1,4 +1,4 @@
-"""通知链路测试：三个模板的必填要素、截断、发送失败落审计、不抛异常。"""
+﻿"""通知链路测试：三个模板的必填要素、截断、发送失败落审计、不抛异常。"""
 
 from __future__ import annotations
 
@@ -155,3 +155,63 @@ def test_notifier_requires_group_openid() -> None:
     client = RecordingQQBotClient()
     with pytest.raises(ValueError, match="group_openid"):
         QQGroupNotifier(client=client, group_openid="", audit=InMemoryAuditLog())
+
+
+async def test_customization_sends_images_as_media_then_text() -> None:
+    """定制通知先把买家图真发到群里，再发文字摘要；图片成功/失败都落审计。"""
+    audit = InMemoryAuditLog()
+    client = RecordingQQBotClient()
+    notifier = QQGroupNotifier(client=client, group_openid=GROUP, audit=audit)
+
+    assert await notifier.send_customization(customization()) is True
+
+    assert client.sent_images == ["https://img.example/1.jpg", "https://img.example/2.jpg"]
+    assert len(client.sent_texts) == 1
+    image_entries = [entry for entry in audit.entries if entry.event == "qq.notify.image"]
+    assert len(image_entries) == 2
+    assert all(entry.result == "ok" for entry in image_entries)
+    dumped = json.dumps([entry.to_dict() for entry in audit.entries], ensure_ascii=False)
+    assert "https://img.example" not in dumped  # 审计只记结果，不落图片 URL
+
+
+async def test_customization_image_failure_still_sends_text() -> None:
+    class ImageFailingClient(RecordingQQBotClient):
+        async def send_group_image(
+            self,
+            image_url: str,
+            *,
+            group_openid: str | None = None,
+            reply_to_msg_id: str | None = None,
+            msg_seq: int = 1,
+        ) -> object:
+            raise RuntimeError("图片下载失败")
+
+    audit = InMemoryAuditLog()
+    client = ImageFailingClient()
+    notifier = QQGroupNotifier(client=client, group_openid=GROUP, audit=audit)
+
+    assert await notifier.send_customization(customization()) is True
+
+    assert len(client.sent_texts) == 1  # 文字仍然发出
+    image_entries = [entry for entry in audit.entries if entry.event == "qq.notify.image"]
+    assert len(image_entries) == 2
+    assert all(entry.result == "failed" for entry in image_entries)
+    assert "RuntimeError" in (image_entries[0].extra["error"] or "")
+
+
+async def test_customization_caps_media_images() -> None:
+    from qq.notify import MAX_SENT_IMAGES
+
+    audit = InMemoryAuditLog()
+    client = RecordingQQBotClient()
+    notifier = QQGroupNotifier(client=client, group_openid=GROUP, audit=audit)
+    notice = CustomizationNotice(
+        buyer_id="buyer-1",
+        buyer_nick="小明",
+        text="定制",
+        image_urls=tuple(f"https://img.example/{index}.jpg" for index in range(5)),
+    )
+
+    await notifier.send_customization(notice)
+
+    assert len(client.sent_images) == MAX_SENT_IMAGES

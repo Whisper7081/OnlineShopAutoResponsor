@@ -7,7 +7,7 @@ import json
 import httpx
 
 from core.audit import InMemoryAuditLog
-from qq.client import HARD_MAX_ATTEMPTS, HttpQQBotClient
+from qq.client import HARD_MAX_ATTEMPTS, MAX_IMAGE_BYTES, HttpQQBotClient
 
 TOKEN_URL = "https://bots.example/app/getAppAccessToken"
 API_BASE = "https://api.example"
@@ -26,6 +26,14 @@ class Harness:
         self.send_calls: list[httpx.Request] = []
         self.send_statuses: list[int] = [200]
         self.raise_on_send: Exception | None = None
+        # 图片：GET 下载 + POST files 上传
+        self.image_calls: list[httpx.Request] = []
+        self.file_calls: list[httpx.Request] = []
+        self.image_status = 200
+        self.image_content_type = "image/png"
+        self.image_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+        self.file_statuses: list[int] = [200]
+        self.file_info = "fi-1"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/app/getAppAccessToken":
@@ -36,6 +44,25 @@ class Harness:
                 200,
                 json={"access_token": f"tok-{self.token_calls}", "expires_in": "7200"},
             )
+        if request.method == "GET":
+            self.image_calls.append(request)
+            if self.image_status != 200:
+                return httpx.Response(self.image_status, text="nope")
+            return httpx.Response(
+                200, content=self.image_bytes, headers={"content-type": self.image_content_type}
+            )
+        if request.url.path.endswith("/files"):
+            self.file_calls.append(request)
+            status = (
+                self.file_statuses.pop(0)
+                if len(self.file_statuses) > 1
+                else self.file_statuses[0]
+            )
+            if 200 <= status < 300:
+                return httpx.Response(
+                    200, json={"file_info": self.file_info, "file_uuid": "u-1", "ttl": 0}
+                )
+            return httpx.Response(status, json={"code": 40001, "message": "nope"})
         self.send_calls.append(request)
         if self.raise_on_send is not None:
             raise self.raise_on_send
@@ -266,4 +293,148 @@ async def test_audit_never_contains_secret_or_token() -> None:
     dumped = json.dumps([entry.to_dict() for entry in audit.entries], ensure_ascii=False)
     assert SECRET not in dumped
     assert "tok-1" not in dumped
+    await client.aclose()
+
+
+# ------------------------------------------------------------------ 图片消息
+async def test_send_group_image_uploads_then_sends_media() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/a.png")
+
+    assert outcome.ok is True
+    assert outcome.attempts == 1
+    assert len(harness.image_calls) == 1
+    assert str(harness.image_calls[0].url) == "https://img.example/a.png"
+    # 上传：multipart 带 file_image + file_type=1 + srv_send_msg=false
+    upload = harness.file_calls[0]
+    assert str(upload.url) == f"{API_BASE}/v2/groups/{GROUP}/files"
+    assert upload.headers["Authorization"] == "QQBot tok-1"
+    upload_body = upload.content.decode("utf-8", errors="ignore")
+    assert 'name="file_type"' in upload_body and "1" in upload_body
+    assert 'name="srv_send_msg"' in upload_body and "false" in upload_body
+    assert 'name="file_image"' in upload_body
+    # 发送：msg_type=7 + media.file_info
+    assert harness.body() == {
+        "content": "",
+        "msg_type": 7,
+        "media": {"file_info": "fi-1"},
+    }
+    entry = next(item for item in audit.entries if item.event == "qq.send.image")
+    assert entry.extra["passive"] == "0"
+    assert entry.extra["content_type"] == "image/png"
+    assert entry.extra["bytes"] == str(len(harness.image_bytes))
+    await client.aclose()
+
+
+async def test_send_group_image_supports_passive_reply() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image(
+        "https://img.example/a.png", reply_to_msg_id="msg-9", msg_seq=2
+    )
+
+    assert outcome.ok is True
+    assert harness.body() == {
+        "content": "",
+        "msg_type": 7,
+        "media": {"file_info": "fi-1"},
+        "msg_id": "msg-9",
+        "msg_seq": 2,
+    }
+    entry = next(item for item in audit.entries if item.event == "qq.send.image")
+    assert entry.extra["passive"] == "1"
+    await client.aclose()
+
+
+async def test_send_group_image_rejects_non_image_content_type() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.image_content_type = "application/pdf"
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/doc.pdf")
+
+    assert outcome.ok is False
+    assert outcome.attempts == 0
+    assert harness.file_calls == []
+    assert "不支持的图片类型" in (outcome.error or "")
+    failed = next(item for item in audit.entries if item.event == "qq.send.failed")
+    assert failed.extra["kind"] == "image"
+    await client.aclose()
+
+
+async def test_send_group_image_rejects_oversize() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.image_bytes = b"x" * (MAX_IMAGE_BYTES + 1)
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/big.png")
+
+    assert outcome.ok is False
+    assert outcome.attempts == 0
+    assert "上限" in (outcome.error or "")
+    assert harness.file_calls == []
+    await client.aclose()
+
+
+async def test_send_group_image_fails_when_download_fails() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.image_status = 404
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/missing.png")
+
+    assert outcome.ok is False
+    assert harness.file_calls == []
+    assert "下载失败" in (outcome.error or "")
+    await client.aclose()
+
+
+async def test_send_group_image_retries_upload_on_5xx() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.file_statuses = [500, 200]
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/a.png")
+
+    assert outcome.ok is True
+    assert outcome.attempts == 2
+    assert len(harness.file_calls) == 2
+    assert audit.events().count("qq.send.retry") == 1
+    await client.aclose()
+
+
+async def test_send_group_image_401_refreshes_token() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.file_statuses = [401, 200]
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/a.png")
+
+    assert outcome.ok is True
+    assert outcome.attempts == 2
+    assert harness.token_calls == 2
+    await client.aclose()
+
+
+async def test_send_group_image_missing_file_info_fails() -> None:
+    audit = InMemoryAuditLog()
+    harness = Harness()
+    harness.file_info = ""
+    client = make_client(harness, audit)
+
+    outcome = await client.send_group_image("https://img.example/a.png")
+
+    assert outcome.ok is False
+    assert "file_info" in (outcome.error or "")
+    assert harness.send_calls == []
     await client.aclose()

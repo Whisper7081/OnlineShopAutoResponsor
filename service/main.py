@@ -83,6 +83,8 @@ class InboundRequest(BaseModel):
     buyer_nick: str = ""
     text: str = ""
     item_id: str | None = None
+    # 仅 mock 联调用：模拟买家发来的图片 URL（真实通道由适配层解析）
+    image_urls: tuple[str, ...] = ()
 
 
 class SimulateResponse(BaseModel):
@@ -418,6 +420,7 @@ def create_app(
             buyer_nick=payload.buyer_nick,
             text=payload.text,
             item_id=payload.item_id,
+            image_urls=payload.image_urls,
         )
         outcome = await _agent(request).handle(inbound)
         return SimulateResponse(status=outcome.status, reply=outcome.reply, reason=outcome.reason)
@@ -435,6 +438,7 @@ def create_app(
                 buyer_nick=payload.buyer_nick,
                 text=payload.text,
                 item_id=payload.item_id,
+                image_urls=payload.image_urls,
             )
         )
         return {"status": "accepted"}

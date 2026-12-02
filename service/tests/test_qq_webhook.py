@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from config import ConfigError, Settings
 from main import create_app
+from pipeline import CUSTOMIZATION_REPLY
 from tests.fakes import FakeLLM, RecordingQQBotClient
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import ItemInfo
@@ -556,3 +557,42 @@ def test_copysend_forwards_text_and_images_to_xianyu(
     assert session["pause_reason"] == "qq_human_copy"
     assert "qq.copysend" in events
     assert qq_client.reply_to_ids == ["copy-1"]
+
+
+def test_customization_forward_sends_images_to_group(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """买家发定制图：先回复固定话术，再把图片以图片消息真发到 QQ 群 + 文字摘要。"""
+    channel = MockXianyuChannel()
+    qq_client = RecordingQQBotClient()
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=channel,
+        llm=FakeLLM([]),
+        qq_client=qq_client,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/simulate/inbound",
+            json={
+                "msg_id": "img-1",
+                "buyer_id": "buyer-1",
+                "buyer_nick": "小明",
+                "text": "",
+                "image_urls": [
+                    "https://img.example/a.jpg",
+                    "https://img.example/b.jpg",
+                ],
+            },
+        )
+        events = [entry.event for entry in client.app.state.audit.read_all()]
+
+    assert response.json()["status"] == "customization_forwarded"
+    assert channel.sent_texts == [CUSTOMIZATION_REPLY]
+    assert qq_client.sent_images == [
+        "https://img.example/a.jpg",
+        "https://img.example/b.jpg",
+    ]
+    assert any("定制订单" in text for text in qq_client.sent_texts)
+    assert events.count("qq.notify.image") == 2
