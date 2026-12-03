@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -53,6 +54,7 @@ class ParsedPush:
     text: str
     content_type: int | None = None
     message_id: str | None = None
+    image_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,14 +130,94 @@ def decode_push(message: Mapping[str, Any]) -> ParsedPush | None:
     text = detail.get("reminderContent")
     content_type = _as_int(detail.get("contentType") or detail.get("reminderContentType"))
     raw_mid = detail.get("messageId") or detail.get("msgId") or detail.get("mid")
+    image_urls = _extract_image_urls(payload)
     return ParsedPush(
         cid=cid_raw.split("@")[0],
         sender_id=sender_id,
         nick=nick if isinstance(nick, str) else "",
         text=text if isinstance(text, str) else "",
-        content_type=content_type,
+        content_type=content_type if content_type is not None or not image_urls else 2,
         message_id=raw_mid if isinstance(raw_mid, str) and raw_mid else None,
+        image_urls=image_urls,
     )
+
+
+#: 单条推送最多提取的图片数；与 QQ 侧通知上限分开（这里保留原始张数供记录）。
+MAX_PUSH_IMAGE_URLS = 9
+#: 图片容器里可能出现的键名。
+_IMAGE_LIST_KEYS = ("pics", "picUrls", "images", "imageUrls")
+#: 扫描深度上限，避免异常深的报文拖慢解析。
+_MAX_SCAN_DEPTH = 8
+
+
+def _looks_like_image_url(url: str) -> bool:
+    if not url.startswith(("http://", "https://")) or len(url) > 2048:
+        return False
+    lowered = url.lower()
+    if any(ext in lowered for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif")):
+        return True
+    # 闲鱼图片常用 CDN 域名（不带扩展名时兜底判断）
+    return "alicdn" in lowered or "goofish" in lowered
+
+
+def _try_base64_json(text: str) -> object | None:
+    """把 base64 文本解出 JSON（闲鱼图片消息常把 payload 放 custom.data 里）。"""
+    if len(text) > 2 * 1024 * 1024:
+        return None
+    try:
+        raw = base64.b64decode(text, validate=False)
+    except (ValueError, TypeError):
+        return None
+    if not raw:
+        return None
+    try:
+        return cast("object", json.loads(raw.decode("utf-8")))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _extract_image_urls(
+    value: object, found: list[str] | None = None, depth: int = 0
+) -> tuple[str, ...]:
+    """从推送报文里尽力提取买家图片 URL；只认图片容器，避免误提普通链接。"""
+    if found is None:
+        found = []
+    if depth > _MAX_SCAN_DEPTH or len(found) >= MAX_PUSH_IMAGE_URLS:
+        return tuple(found)
+    if isinstance(value, Mapping):
+        for key in _IMAGE_LIST_KEYS:
+            raw = value.get(key)
+            if isinstance(raw, list):
+                for entry in raw:
+                    if isinstance(entry, str) and _looks_like_image_url(entry):
+                        found.append(entry)
+                    elif isinstance(entry, Mapping):
+                        url = entry.get("url") or entry.get("picUrl")
+                        if isinstance(url, str) and _looks_like_image_url(url):
+                            found.append(url)
+        image = value.get("image")
+        if isinstance(image, Mapping):
+            _extract_image_urls(image, found, depth + 1)
+        for inner in value.values():
+            _extract_image_urls(inner, found, depth + 1)
+    elif isinstance(value, list):
+        for inner in value:
+            _extract_image_urls(inner, found, depth + 1)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return tuple(found)
+        if text[:1] in "{[":
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                return tuple(found)
+            _extract_image_urls(parsed, found, depth + 1)
+        elif len(text) > 32:
+            decoded = _try_base64_json(text)
+            if decoded is not None:
+                _extract_image_urls(decoded, found, depth + 1)
+    return tuple(dict.fromkeys(found))[:MAX_PUSH_IMAGE_URLS]
 
 
 def _as_text(value: object) -> str:
@@ -306,12 +388,13 @@ class PyxianyuChannel:
     def _build_inbound(self, parsed: ParsedPush) -> InboundMessage:
         self._seq += 1
         msg_id = parsed.message_id or f"pyx-{parsed.cid}-{self._seq}-{int(time.time() * 1000)}"
-        is_image = parsed.content_type == _CONTENT_TYPE_IMAGE
+        is_image = parsed.content_type == _CONTENT_TYPE_IMAGE or bool(parsed.image_urls)
         return InboundMessage(
             msg_id=msg_id,
             buyer_id=parsed.sender_id,
             buyer_nick=parsed.nick,
             text=parsed.text,
+            image_urls=parsed.image_urls,
             has_attachment=is_image,
         )
 

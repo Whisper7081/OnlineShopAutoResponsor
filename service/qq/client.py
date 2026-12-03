@@ -36,9 +36,8 @@ DETAIL_LIMIT = 200
 #: 图片消息相关常量：官方群聊媒体消息 msg_type=7，file_type=1 表示图片。
 MSG_TYPE_MEDIA = 7
 FILE_TYPE_IMAGE = 1
-#: 单张图片大小上限（官方限制 5MB，这里提前拦截，避免白传）。
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
 #: 允许的图片 MIME；其它类型（含 svg）不上传。
+#: 注意：**不在本地限制文件大小**——要求原图直发，超过平台上限时以平台报错为准（审计失败）。
 ALLOWED_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 
 
@@ -369,8 +368,6 @@ class HttpQQBotClient:
         data = response.content
         if not data:
             raise QQImageError("图片内容为空")
-        if len(data) > MAX_IMAGE_BYTES:
-            raise QQImageError(f"图片超过 {MAX_IMAGE_BYTES // (1024 * 1024)}MB 上限")
         content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
         if content_type not in ALLOWED_IMAGE_TYPES:
             raise QQImageError(f"不支持的图片类型：{content_type or '未知'}")

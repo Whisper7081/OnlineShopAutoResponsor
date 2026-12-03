@@ -21,7 +21,7 @@
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
 | webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
 | 主动消息额度 / 被动回复（`msg_id`） | ✅ 指令与问答回复已走**被动回复**（带触发消息 `msg_id` + `msg_seq`，不消耗主动额度）；捞人/定制等**主动推送**仍受额度限制 |
-| 发送图片消息 | ⚠️ **QQ 群发图已实现**：先下载 → `POST /v2/groups/{openid}/files` 上传素材 → `msg_type=7` 发送；定制通知会自动把买家图真发到群里（最多 3 张，>5MB 或非 jpg/png/gif/webp 跳过）。**仍缺**：闲鱼推送里提取不到买家图片 URL（`contentType=2` 只有标记），需真实定制图样本校准 |
+| 发送图片消息 | ✅ **已实现**：下载 → `POST /v2/groups/{openid}/files` 上传素材 → `msg_type=7` 发送；**不在本地限制大小**（原图直发，超过平台上限时以平台报错为准并审计），只校验 MIME（jpg/png/gif/webp）。定制通知自动发图（最多 3 张）。闲鱼入站图片 URL 做了**尽力提取**（识别 `image.pics` / 图片容器 / `custom.data` 里的 base64 JSON，见 §9 说明），字段是否完全准确待真实推送样本校验 |
 
 设计约束：QQ 只是**通知通道**，发送失败绝不打断自动回复主链路；凭据只走环境变量，审计与日志里不出现 AppSecret / access_token。
 
@@ -184,7 +184,7 @@ buyer_id：123456789
 
 | 链路 | 触发条件 | 模板要点 |
 |---|---|---|
-| 定制订单转发 | 买家发图片/附件，或文本含「定制 / 定做 / 订做」 | 先尝试把买家图**以图片消息真发到群里**（最多 3 张），再发文字：买家昵称+buyer_id、商品ID、买家原话、图片 URL（最多列 3 张）、提示人工确认且不承诺价格/交期 |
+| 定制订单转发 | 买家发图片/附件，或文本含「定制 / 定做 / 订做」 | 先尝试把买家图**以图片消息真发到群里**（最多 3 张，**不限文件大小**，超过平台上限由平台报错），再发文字：买家昵称+buyer_id、商品ID、买家原话、图片 URL（最多列 3 张）、提示人工确认且不承诺价格/交期 |
 | 捞人报告 | Agent 护栏拦截（价格/交期/绝对化…）、LLM 失败 | 买家、商品ID、原因、最后一条消息、恢复指令 `resume {buyer_id}` |
 | 异常告警 | 非白名单指令被拒等需要人工确认的事件 | 标题、详情、对象，并明确「仅告警，不自动处置」 |
 
@@ -318,9 +318,11 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 
 1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：只有走 webhook 模式时需要，需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先确认后再加；在那之前请用 WebSocket 模式。
 2. **主动推送额度**：捞人/定制/告警没有群侧触发消息，只能主动推送，受官方条数额度限制；指令与问答已改被动回复，不再占用额度。额度不足时看审计 `qq.send.failed`，必要时改用「按需查询」（群里 `/status`）替代高频推送。
-3. **闲鱼 → QQ 群真图**：QQ 侧**已完成**（下载→上传素材→`msg_type=7`，定制通知自动发图）；
-   仍缺上游：闲鱼推送里提取不到买家图片 URL（目前只有 `contentType=2` 标记），需要一次真实定制图推送样本
-   （`scripts/xianyu_probe.py` 或真实入站）校准字段；补齐后只需在 `pyxianyu_channel._build_inbound` 里把 URL 填进 `image_urls`。
+3. **闲鱼 → QQ 群真图**：QQ 侧**已完成**（下载→上传素材→`msg_type=7`，定制通知自动发图，**不限制文件大小**）；
+   闲鱼入站图片 URL 已做**尽力提取**（`pyxianyu_channel._extract_image_urls`：递归识别 `image.pics`、
+   `pics/picUrls/images` 等容器、以及 `custom.data` 里的 base64 JSON），并写入 `InboundMessage.image_urls`；
+   **仍未用真实推送验证**：如果真实报文字段不在此列，抓一条样本（`scripts/xianyu_probe.py`）后补字段即可，
+   QQ 侧无需改动。
 4. **copysend 图片的时效风险**：QQ 附件 URL 带签名/过期时间，闲鱼侧拉取失败时只发文字并回显失败；
    后续可加"先下载再转存到 Nginx/对象存储"的兜底（需要存储配置）。
 5. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。

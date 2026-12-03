@@ -364,3 +364,93 @@ async def test_get_item_info_returns_none_on_channel_error() -> None:
 
     assert await channel.get_item_info("item-8") is None
     await channel.close()
+
+
+# ------------------------------------------------------------------ 图片推送解析
+def _image_push(*, image: object, text: str = "", content_type: int = 2) -> Mapping[str, Any]:
+    inner: dict[str, Any] = {
+        "1": {
+            "2": "conv-1@goofish",
+            "10": {
+                "senderUserId": "buyer-1",
+                "reminderTitle": "小明",
+                "reminderContent": text,
+                "messageId": "m-img-1",
+                "contentType": content_type,
+                "image": image,
+            },
+        }
+    }
+    return inner
+
+
+def test_decode_push_extracts_image_urls_from_image_container() -> None:
+    payload = _image_push(
+        image={
+            "pics": [
+                {"url": "https://img.alicdn.com/a.jpg", "width": 800, "height": 600},
+                {"url": "https://img.alicdn.com/b.png"},
+            ]
+        }
+    )
+
+    parsed = decode_push(payload)
+
+    assert parsed is not None
+    assert parsed.content_type == 2
+    assert parsed.image_urls == (
+        "https://img.alicdn.com/a.jpg",
+        "https://img.alicdn.com/b.png",
+    )
+
+
+def test_decode_push_extracts_image_urls_from_base64_custom_data() -> None:
+    import base64 as _b64
+
+    raw = json.dumps(
+        {
+            "contentType": 2,
+            "image": {"pics": [{"url": "https://img.alicdn.com/c.jpg", "width": 10, "height": 10}]},
+        }
+    ).encode("utf-8")
+    encoded = _b64.b64encode(raw).decode("ascii")
+    payload = _image_push(image={"custom": {"data": encoded}})
+
+    parsed = decode_push(payload)
+
+    assert parsed is not None
+    assert parsed.image_urls == ("https://img.alicdn.com/c.jpg",)
+
+
+def test_decode_push_text_message_has_no_image_urls() -> None:
+    parsed = decode_push(push(text="在吗"))
+
+    assert parsed is not None
+    assert parsed.image_urls == ()
+
+
+def test_decode_push_ignores_plain_links_outside_image_containers() -> None:
+    payload = push(text="看这个 https://example.com/not-an-image")
+    parsed = decode_push(payload)
+
+    assert parsed is not None
+    assert parsed.image_urls == ()
+
+
+async def test_inbound_carries_image_urls_and_marks_attachment() -> None:
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+    await live.push(
+        _image_push(
+            image={"pics": [{"url": "https://img.alicdn.com/d.jpg", "width": 1, "height": 1}]}
+        )
+    )
+
+    inbound = await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    assert inbound.image_urls == ("https://img.alicdn.com/d.jpg",)
+    assert inbound.has_attachment is True
+    assert inbound.wants_customization is True
+    await channel.close()

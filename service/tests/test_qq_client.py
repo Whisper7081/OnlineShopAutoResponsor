@@ -1,4 +1,4 @@
-"""QQ 群消息发送测试：请求形状、≤3 次重试、401 换 token、非重试错误、文本截断、审计。"""
+﻿"""QQ 群消息发送测试：请求形状、≤3 次重试、401 换 token、非重试错误、文本截断、审计。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import httpx
 
 from core.audit import InMemoryAuditLog
-from qq.client import HARD_MAX_ATTEMPTS, MAX_IMAGE_BYTES, HttpQQBotClient
+from qq.client import HARD_MAX_ATTEMPTS, HttpQQBotClient
 
 TOKEN_URL = "https://bots.example/app/getAppAccessToken"
 API_BASE = "https://api.example"
@@ -368,18 +368,21 @@ async def test_send_group_image_rejects_non_image_content_type() -> None:
     await client.aclose()
 
 
-async def test_send_group_image_rejects_oversize() -> None:
+async def test_send_group_image_sends_original_bytes_without_size_limit() -> None:
+    """图片不限制大小：大图也原样上传（超过平台上限时由平台报错）。"""
     audit = InMemoryAuditLog()
     harness = Harness()
-    harness.image_bytes = b"x" * (MAX_IMAGE_BYTES + 1)
+    harness.image_bytes = b"x" * (8 * 1024 * 1024)  # 8MB，超过旧的 5MB 本地限制
     client = make_client(harness, audit)
 
     outcome = await client.send_group_image("https://img.example/big.png")
 
-    assert outcome.ok is False
-    assert outcome.attempts == 0
-    assert "上限" in (outcome.error or "")
-    assert harness.file_calls == []
+    assert outcome.ok is True
+    assert len(harness.file_calls) == 1
+    # 上传的 multipart 体积应包含原始图片字节（不做压缩/重编码）
+    assert len(harness.file_calls[0].content) >= len(harness.image_bytes)
+    entry = next(item for item in audit.entries if item.event == "qq.send.image")
+    assert entry.extra["bytes"] == str(len(harness.image_bytes))
     await client.aclose()
 
 
@@ -438,3 +441,5 @@ async def test_send_group_image_missing_file_info_fails() -> None:
     assert "file_info" in (outcome.error or "")
     assert harness.send_calls == []
     await client.aclose()
+
+
