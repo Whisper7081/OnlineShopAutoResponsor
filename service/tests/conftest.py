@@ -96,6 +96,9 @@ def settings_factory(tmp_path: Path) -> Callable[..., Settings]:
             "max_reply_chars": 200,
             # 测试默认不等待“打字时间”，避免整套用例变慢；需要验证延迟的用例显式打开
             "humanlike_typing_enabled": False,
+            # 学习数据落 tmp，不写仓库 service/data；默认不启动每日总结定时任务
+            "learning_data_dir": tmp_path / "learning",
+            "learning_enabled": False,
         }
         base.update(overrides)
         return Settings(**base)  # type: ignore[arg-type]

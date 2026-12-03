@@ -16,8 +16,9 @@
     - `service/session/` — 会话状态机 + 存储（memory / Redis 双实现）
     - `service/core/` — 跨层协议与基础件：`audit.py`（审计）、`notify.py`（通知协议）、`chat.py`（群答疑协议）、`context.py`（上下文协议）、`intent.py`（意图协议）
     - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
-    - `service/monitor/` — 异常识别、每日总结、看板抓取（**当前为空，P2**）
-    - `service/tests/` — pytest（当前 399 passed / 1 skipped，含 QQ 用例；覆盖表见 `docs/qq-bot.md` §8）
+    - `service/learning/` — 每日总结、话术库、客户档案（本地文件；说明见 `docs/learning.md`）
+    - `service/monitor/` — 异常识别、看板抓取（**当前为空，P2**）
+    - `service/tests/` — pytest（当前 455 passed / 1 skipped，含 QQ 与 learning 用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
     - `service/scripts/` — 登录 / 自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
   - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
@@ -139,6 +140,7 @@
 - 订单/售后状态优先走 pyxianyu 消息通道。
 - 流量/销量看板数据为**二期功能**，标记 `@experimental`，不得在核心链路中依赖。
 - 每日总结中“销售额/待发货/待处理工单”从订单消息和本地数据库聚合，不得声称从闲鱼官方 API 获取。
+- 每日总结由 `service/learning/` 从本地互动流水（买家消息/自动回复/真人回复/捞人/定制）聚合；流水里没有的销售额、订单数、物流等数据一律**不得编造**。
 
 ### 5.7 QQ 群指令
 - 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
@@ -156,6 +158,7 @@
 - **适配层隔离**：`service/xianyu/` 和 `service/qq/` 不得导入 `service/agent/`。
 - **跨层能力走 core 协议**：通知、群答疑、意图解析、买家上下文等跨层能力在 `service/core/` 定义协议，由 `service/agent/` 提供实现并经依赖注入使用；适配层（`xianyu/`、`qq/`）只依赖 `core/`、`session/`、`config`，不得直接依赖 `agent/`。
 - **QQ 事件接入**：优先用 WebSocket 网关（`QQ_WS_ENABLED=true`，无需公网）；webhook（`POST /api/qq/events`）的 Ed25519 签名校验未实现，`op=13` 显式返回 501，不假装成功。
+- **学习/记忆数据本地化**：每日总结、话术库、客户档案只落 `service/data/learning/`（`.gitignore` 忽略，不进仓库）；客户档案删除只由人工在前端选择触发，不自动清理。每日总结定时任务按**单进程**假设实现（多实例部署需外部调度或分布式锁）。
 - **会话状态机**：Agent 每次生成回复前必须检查会话状态，`paused` 直接跳过。
 - **审计日志**：所有写操作（自动回复、QQ 群发送、状态切换、告警）必须落审计日志，包含时间、msg_id、内容摘要、结果。
 - **人工接管**：桌面端必须提供“暂停自动回复”开关，开启后 Agent 只记录不回复。
@@ -283,6 +286,7 @@ desktop/
 | 3 | 告警与捞人记录（列表、跳转会话） | **QQ 通知已实现**（`qq.notify`：定制 / 捞人 / 告警）；记录查询 `GET /api/alerts` 或 `GET /api/audit?event=...`（**待补**）；`service/monitor/` 尚未实现 | 通知可用；记录查询待补 |
 | 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**待补**） | 配置可做；审计待补 |
 | 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**待补**）、`POST /api/rules/reload`（**待补**）、`GET /healthz`（已有，返回 `rules_sha256`） | 健康检查可用；其余待补 |
+| 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 后端可用，桌面端待做 |
 
 ### 11.6 设置页与密码门
 **分组（Tab）**：LLM 配置 / QQ Bot 配置 / 通用配置 / 安全（管理密码）。
@@ -297,7 +301,8 @@ desktop/
 - 密钥字段（LLM API Key、QQ Bot Secret）一律 `type="password"`，**不回显明文**，留空表示不修改。
 - 「测试连接」按钮：主进程用 AppID + Secret 调 `QQ_TOKEN_URL`（默认 `https://bots.qq.com/app/getAppAccessToken`）验证，成功提示「连接正常」，失败把错误码翻译为可读文案；该请求不经后端、Secret 不出主进程。
 - **QQ 群 Bot 没有独立 Token**：AppSecret 同时用于取 access_token 与回调签名；不要设计「QQ Bot Token」设置项（QQ 频道 Bot 的 Token 模型不在本期范围）。
-- 后端尚未实现的字段（自动回复频率上限、每日总结时间）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
+- 后端尚未实现的字段（自动回复频率上限）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
+- 每日总结时间、开学习开关、话术库与客户档案已由后端 `learning` 模块支持（`DAILY_SUMMARY_AT`、`LEARNING_ENABLED` 等，见 §12）；客户档案删除必须由用户在界面里选择后调用 `DELETE /api/learning/profiles/{buyer_id}`，**不做自动清理**。
 
 ### 11.7 错误提示与文案
 - 统一 Toast；文案映射集中在 `desktop/src/api/errors.ts`（或同等位置）。
@@ -346,7 +351,8 @@ desktop/
 | Redis URL | `config.json` | `REDIS_URL` | 已支持（`SESSION_BACKEND=redis` 时生效） |
 | 闲鱼通道（mock / pyxianyu） | `config.json` | `XIANYU_BACKEND` | 已支持 |
 | 自动回复频率上限（分钟/条） | `config.json` | `AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（**后端未实现**） | 待实现，UI 标注「待实现」 |
-| 每日总结发送时间 | `config.json` | `DAILY_SUMMARY_AT`（**后端未实现**） | 待实现（P2） |
+| 每日总结触发时间 | `config.json` | `DAILY_SUMMARY_AT` | 已支持（默认 `23:30`，本地时间 `HH:MM`） |
+| 学习 / 话术库 / 客户档案 | `config.json` | `LEARNING_ENABLED`、`LEARNING_DATA_DIR`、`PLAYBOOK_MAX_ENTRIES`、`PLAYBOOK_INJECT_CHARS` | 已支持；数据只落本地 `service/data/learning/`（不进仓库） |
 | 回复长度上限（高级） | `config.json` | `MAX_REPLY_CHARS` | 已支持（默认 200） |
 | 审计日志路径（开发者） | `config.json` | `AUDIT_LOG_PATH` | 已支持 |
 | 回复规则路径（开发者） | `config.json` | `REPLY_RULES_PATH` | 已支持（默认 `agent/reply-rules.md`） |
@@ -356,7 +362,7 @@ desktop/
 ### 13.1 已实现接口（`service/main.py`，以 `/docs` 为准）
 | 方法 | 路径 | 用途 | 桌面端用途 |
 |---|---|---|---|
-| GET | `/healthz` | 健康检查（规则 sha、会话后端、通道、激活供应商、`qq_configured`） | 启动探活、规则版本展示 |
+| GET | `/healthz` | 健康检查（规则 sha、会话后端、通道、激活供应商、`qq_configured`、`learning_enabled`） | 启动探活、规则版本展示 |
 | GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） | 设置页 LLM 状态 |
 | POST | `/api/llm/switch` | 运行时切换供应商（404 = 未知名称） | 设置页切换 |
 | GET | `/api/qq/status` | QQ 配置 / 白名单 / WS 开关与连接状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） | 设置页 QQ 状态、排障 |
@@ -367,6 +373,12 @@ desktop/
 | GET | `/api/sessions/{buyer_id}` | 单会话详情（状态、暂停原因、最近消息） | 会话详情 |
 | POST | `/api/sessions/{buyer_id}/pause` | 暂停自动回复（409 = 状态冲突） | 一键暂停 |
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复并返回最近历史（409 = 非 paused） | 一键恢复 |
+| GET | `/api/learning/profiles` | 客户档案列表（`received_at`、`days_since_received`、`deletable`） | 客户档案 / 清理提示 |
+| POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记「已确认收货」 | 客户档案 |
+| DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案（404 = 不存在；**删除由人工触发**） | 客户档案清理 |
+| GET | `/api/learning/summaries` | 历史每日总结（`limit`） | 总结查看 |
+| POST | `/api/learning/summarize` | 立即跑一次每日总结（运维 / 联调） | 仅运维 |
+| GET | `/api/learning/playbook` | 当前话术库 | 规则 / 话术管理 |
 
 ### 13.2 待补接口（实现前前端不得调用或伪造）
 | 建议接口 | 用途 | 依赖页面 | 备注 |

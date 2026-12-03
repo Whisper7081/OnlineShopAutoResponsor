@@ -11,17 +11,20 @@
 | 拟人化打字节奏、定制固定话术、`copysend` 文字+图片原样转发 | ✅ 已实现 |
 | 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
 | 桌面端（Electron UI） | ⬜ 尚未初始化（P1） |
-| 异常识别 / 每日总结（`service/monitor/`） | ⬜ 未实现（P2） |
-| 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（下载→上传素材→`msg_type=7`，定制通知自动发图）；待闲鱼推送里提取图片 URL（需真实样本校准） |
+| 每日总结 / 话术学习 / 客户档案（`service/learning/`） | ✅ 已实现（数据只落本地 `service/data/learning/`；每天 `DAILY_SUMMARY_AT` 自动总结，话术过护栏后**直接生效**） |
+| 异常识别 / 看板抓取（`service/monitor/`） | ⬜ 未实现（P2） |
+| 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（原图直发、**不限文件大小**）；闲鱼推送里的图片 URL 已做尽力提取，真实报文字段待样本校验 |
 
 ## 它能做什么
 
 - **商品信息应答**：买家询问商品信息时，基于商品详情自动回答，不编造属性
 - **卖点表达**：从商品描述中提取卖点，突出价值，不使用绝对化用语
 - **价格守线**：报价引用商品详情，议价时固定话术回应，不降价
-- **定制订单转发**：识别定制图片，自动回复买家固定话术，并把买家图**以图片消息真发**到指定 QQ 群（最多 3 张）
+- **定制订单转发**：识别定制图片，自动回复买家固定话术，并把买家图**以图片消息真发**到指定 QQ 群（最多 3 张，原图直发不限大小）
 - **异常监控与告警**：识别恶意白嫖、骚扰、异常售后，向 QQ 群告警（仅告警，不自动处置）
-- **每日总结**：汇总订单、待打印、待发货、工单、销售额、捞人记录、高频问题
+- **每日总结**：每天 `DAILY_SUMMARY_AT`（默认 23:30）把当天「自动回复 + 真人回复 + 人工纠错」交给 LLM 总结，写本地 Markdown
+- **话术沉淀**：从每日互动里提炼套路化回复，护栏过滤后入库，生成回复时按关键词注入提示词（越用越顺）
+- **客户档案**：按买家记录业务要点（定制/诉求/真人口径，脱敏）；人工标记「已确认收货」后满 7 天前端提示可删，**删除由人工选择**
 - **捞人机制**：遇到不确定的问题，回复固定话术并触发 QQ 群人工介入
 - **真人接管与恢复**：真人介入后暂停自动回复，QQ 群指令恢复后加载上下文继续，保持口径一致
 - **QQ 群接管闭环**：群里 `pause` / `resume` / `status` / `reply`（代发买家）/ `note`（只登记口径）/ `copysend`（把群里的文字+图片原样转发给买家）
@@ -105,6 +108,8 @@ pnpm dev
 | `QQ_NL_ENABLED` | `true` = 白名单成员 @机器人 说人话，LLM 解析成提议、群里回 `yes` 才执行；默认 `false` |
 | `QQ_CHAT_ENABLED` | `true` = 白名单成员 @机器人 提问 → LLM 回答到群里；默认 `false` |
 | `QQ_CHAT_CONTEXT_ENABLED` | `true` = 群答疑附带买家会话上下文（只读、脱敏）；默认 `false` |
+| `LEARNING_ENABLED` | `true` = 每日总结 + 话术学习 + 客户档案（数据只落 `service/data/learning/`）；默认 `true` |
+| `DAILY_SUMMARY_AT` | 每日总结时间（本地 `HH:MM`），默认 `23:30` |
 | `HUMANLIKE_TYPING_ENABLED` | `true` = 自动回复前按字数模拟打字时间（默认 `true`） |
 | `HUMANLIKE_MS_PER_CHAR` | 每字毫秒数，默认 `40`；配合 `HUMANLIKE_MIN/MAX_DELAY_MS`（默认 400 / 4000）钳制 |
 | `REDIS_URL` | Redis 连接地址 |
@@ -174,18 +179,19 @@ xianyu-custom-agent/
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
 │   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
-├── service/               # Python 后端（当前 436 passed / 1 skipped）
+├── service/               # Python 后端（当前 455 passed / 1 skipped）
 │   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
 │   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
 │   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文
 │   ├── session/           # 会话状态机（memory / Redis）
 │   ├── qq/                # QQ Bot：token、发送、指令、WS 网关、通知、事件接入
+│   ├── learning/          # 每日总结、话术库、客户档案（本地文件，不进仓库）
 │   ├── monitor/           # 异常识别、每日总结、看板抓取（P2，当前为空）
 │   ├── scripts/           # 自检/登录脚本（qq_check / xianyu_login / xianyu_probe / llm_check）
 │   └── main.py
 ├── desktop/               # Electron + React（尚未初始化，规范见 AGENTS.md §11）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
-└── docs/                  # qq-bot.md / development-plan.md / xianyu-setup.md / llm-providers.md
+└── docs/                  # qq-bot.md / learning.md / development-plan.md / xianyu-setup.md / llm-providers.md
 ```
 
 ## 仓库与协作
@@ -203,9 +209,11 @@ xianyu-custom-agent/
 - **流量/销量看板为二期功能**：闲鱼无公开卖家侧数据 API，二期计划用 Playwright 抓取鱼小铺看板页面，标记为 `@experimental`，核心链路不依赖。订单/售后告警优先走消息通道。
 - **QQ 主动消息有条数限制**：指令与问答回复已走被动回复（不占额度），但**捞人/定制/告警通知**没有群侧触发消息，只能主动推送，高频场景需提前确认额度；额度不足时看审计 `qq.send.failed`。
 - **copysend 的图片有时效风险**：QQ 图片链接带签名/过期时间，闲鱼侧拉取可能失败；失败时文字照发并在群里提示，审计 `qq.copysend` 记录成功/失败张数。
-- **闲鱼图 → QQ 群真图只差上游**：QQ 侧上传+发送已实现（`qq.send.image`），但闲鱼推送里目前提取不到买家图片 URL（只有 `contentType=2` 标记），需要真实定制图样本校准字段后才能端到端。
+- **闲鱼图 → QQ 群真图**：QQ 侧上传+发送已实现且**不限图片大小**（原图直发，超大图由平台判定）；闲鱼推送里的图片 URL 已做尽力提取（`image.pics` / 图片容器 / base64 `custom.data`），但尚未用真实定制图推送验证，字段不对时补样本即可，QQ 侧不用改。
 - **拟人化延迟会拉长响应**：默认每条自动回复等待 0.4–4 秒；排队消息多时更明显，可调小 `HUMANLIKE_MS_PER_CHAR` 或关闭。
 - **自动回复涉及对外沟通**：上线前应在 `agent/reply-rules.md` 中把禁止承诺项写清楚，并在桌面端保留一键暂停。
+- **话术学习是自动生效的**：每日总结提炼出的套路话术过 `check_reply` 护栏（价格/交期/绝对化/隐私/站外交易）后直接入库并注入提示词；如发现不合适的表达，编辑/删除 `service/data/learning/playbook.json` 即可，下一条生效。
+- **客户档案是本地个人信息**：只存业务要点（写入前手机号/邮箱/长数字脱敏），数据目录不进仓库；删除由前端人工触发（`DELETE /api/learning/profiles/{buyer_id}`），不做自动清理。
 
 ## 开发
 
@@ -228,3 +236,5 @@ cd desktop && pnpm lint && pnpm tsc --noEmit && pnpm test
 ```powershell
 scripts\push_with_gcm.cmd
 ```
+
+

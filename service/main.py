@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import cast
 
 from fastapi import FastAPI, HTTPException, Request
@@ -26,6 +27,14 @@ from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.rules import ReplyRules, load_reply_rules
 from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, JsonlAuditLog
+from learning import (
+    DailySummarizer,
+    DailySummaryJob,
+    LearningRecorder,
+    LearningStore,
+    Playbook,
+)
+from learning.models import BuyerProfile
 from pipeline import OutcomeStatus, SupportAgent
 from qq.client import QQBotClient
 from qq.events import VALIDATION_OP
@@ -53,6 +62,7 @@ class HealthResponse(BaseModel):
     xianyu_backend: str
     llm_active: str
     qq_configured: bool
+    learning_enabled: bool = False
 
 
 class ChannelStatus(BaseModel):
@@ -111,6 +121,61 @@ class SessionView(BaseModel):
 
 class ResumeResponse(SessionView):
     history: list[str] = Field(default_factory=list)
+
+
+class ProfileView(BaseModel):
+    buyer_id: str
+    nick: str = ""
+    message_count: int = 0
+    customizations: int = 0
+    human_replies: int = 0
+    key_points: list[str] = Field(default_factory=list)
+    last_seen: str = ""
+    received_at: str | None = None
+    days_since_received: int | None = None
+    # 已确认收货满 7 天：前端可提示「可以删除档案」，删除动作由人工触发
+    deletable: bool = False
+
+
+class ProfilesResponse(BaseModel):
+    count: int
+    profiles: list[ProfileView]
+
+
+class SummaryView(BaseModel):
+    date: str
+    summary: str
+    counts: dict[str, int] = Field(default_factory=dict)
+    profile_count: int = 0
+    playbook_added: int = 0
+
+
+class SummaryFileView(BaseModel):
+    date: str
+    content: str
+
+
+class SummariesResponse(BaseModel):
+    summaries: list[SummaryFileView]
+
+
+class PlaybookEntryView(BaseModel):
+    entry_id: str
+    trigger: str
+    reply: str
+    source: str = ""
+    created_at: str = ""
+    hits: int = 0
+
+
+class PlaybookResponse(BaseModel):
+    count: int
+    entries: list[PlaybookEntryView]
+
+
+class DeleteProfileResponse(BaseModel):
+    buyer_id: str
+    deleted: bool
 
 
 def _view(session: BuyerSession) -> SessionView:
@@ -237,6 +302,30 @@ def create_app(
             else None
         )
 
+        # 学习/记忆：客户档案、话术库、每日总结（数据只落本地，不进仓库）
+        learning_store = LearningStore(resolved.learning_data_dir)
+        playbook = Playbook(
+            learning_store,
+            max_entries=resolved.playbook_max_entries,
+            inject_chars=resolved.playbook_inject_chars,
+            max_reply_chars=resolved.max_reply_chars,
+        )
+        recorder = LearningRecorder(learning_store)
+        summarizer = DailySummarizer(
+            llm=llm_client,
+            store=learning_store,
+            playbook=playbook,
+            audit=audit,
+            max_reply_chars=resolved.max_reply_chars,
+        )
+        summary_job = (
+            DailySummaryJob(
+                summarizer=summarizer, audit=audit, at=resolved.daily_summary_at
+            )
+            if resolved.learning_enabled
+            else None
+        )
+
         # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
         # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
         qq_runtime = build_qq_runtime(
@@ -247,6 +336,7 @@ def create_app(
             human_sender=chat_channel,
             intent_parser=intent_parser,
             chat_responder=chat_responder,
+            journal=recorder,
         )
         await chat_channel.connect()
 
@@ -257,6 +347,10 @@ def create_app(
         app.state.llm_registry = registry
         app.state.audit = audit
         app.state.qq = qq_runtime
+        app.state.learning_store = learning_store
+        app.state.playbook = playbook
+        app.state.summarizer = summarizer
+        app.state.summary_job = summary_job
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -267,11 +361,16 @@ def create_app(
             audit=audit,
             notifier=qq_runtime.notifier if qq_runtime is not None else None,
             item_tracker=item_tracker,
+            playbook=playbook,
+            journal=recorder,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(
             channel=chat_channel, agent=app.state.agent, audit=audit
         ).start()
+        # 每日总结任务：睡到下一个 DAILY_SUMMARY_AT 再跑；关闭学习开关则不启动
+        if summary_job is not None:
+            summary_job.start()
         # WebSocket 事件接入（无公网回调地址时使用）；不开启则只用 webhook 路由
         qq_ws_task: asyncio.Task[None] | None = None
         qq_ws_worker: QQWebSocketWorker | None = None
@@ -300,6 +399,9 @@ def create_app(
             worker_task = getattr(app.state, "worker_task", None)
             if isinstance(worker_task, asyncio.Task):
                 await InboundWorker.stop(worker_task)
+            job = getattr(app.state, "summary_job", None)
+            if isinstance(job, DailySummaryJob):
+                await job.stop()
             await chat_channel.close()
             if qq_ws_worker is not None and qq_ws_task is not None:
                 qq_ws_worker.stop()
@@ -321,6 +423,27 @@ def create_app(
     def _qq(request: Request) -> QQRuntime | None:
         return cast(QQRuntime | None, getattr(request.app.state, "qq", None))
 
+    def _learning_store(request: Request) -> LearningStore:
+        store = getattr(request.app.state, "learning_store", None)
+        if not isinstance(store, LearningStore):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        return store
+
+    def _profile_view(profile: BuyerProfile, now: datetime) -> ProfileView:
+        days = profile.days_since_received(now)
+        return ProfileView(
+            buyer_id=profile.buyer_id,
+            nick=profile.nick,
+            message_count=profile.message_count,
+            customizations=profile.customizations,
+            human_replies=profile.human_replies,
+            key_points=list(profile.key_points),
+            last_seen=profile.last_seen,
+            received_at=profile.received_at,
+            days_since_received=days,
+            deletable=days is not None and days >= 7,
+        )
+
     # ------------------------------------------------------------- 路由
     @app.get("/healthz")
     async def healthz(request: Request) -> HealthResponse:
@@ -333,6 +456,7 @@ def create_app(
             xianyu_backend=resolved.xianyu_backend,
             llm_active=registry.active_name if registry is not None else "injected",
             qq_configured=_qq(request) is not None,
+            learning_enabled=resolved.learning_enabled,
         )
 
     @app.get("/api/llm/providers")
@@ -474,6 +598,82 @@ def create_app(
             pause_reason=view.pause_reason,
             messages=view.messages,
             history=[f"{m.role.value}:{m.text}" for m in history],
+        )
+
+    # ------------------------------------------------------- 学习 / 每日总结
+    @app.get("/api/learning/profiles")
+    async def list_profiles(request: Request) -> ProfilesResponse:
+        """客户档案列表；`deletable` 表示已确认收货满 7 天（删除由前端人工触发）。"""
+        store = _learning_store(request)
+        now = datetime.now()
+        profiles = sorted(
+            store.load_profiles().values(), key=lambda item: item.last_seen, reverse=True
+        )
+        return ProfilesResponse(
+            count=len(profiles), profiles=[_profile_view(item, now) for item in profiles]
+        )
+
+    @app.post("/api/learning/profiles/{buyer_id}/received")
+    async def mark_profile_received(request: Request, buyer_id: str) -> ProfileView:
+        """人工标记「已确认收货」，用于前端展示 N 天倒计时与可删除提示。"""
+        store = _learning_store(request)
+        updated = store.mark_received(buyer_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="没有该客户的档案")
+        return _profile_view(updated, datetime.now())
+
+    @app.delete("/api/learning/profiles/{buyer_id}")
+    async def delete_profile(request: Request, buyer_id: str) -> DeleteProfileResponse:
+        """删除客户档案（前端人工选择）；总结与话术不受影响。"""
+        store = _learning_store(request)
+        deleted = store.delete_profile(buyer_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="没有该客户的档案")
+        return DeleteProfileResponse(buyer_id=buyer_id, deleted=True)
+
+    @app.get("/api/learning/summaries")
+    async def list_summaries(request: Request, limit: int = 20) -> SummariesResponse:
+        store = _learning_store(request)
+        items = store.list_summaries(limit=min(max(limit, 1), 100))
+        return SummariesResponse(
+            summaries=[SummaryFileView(date=day, content=text) for day, text in items]
+        )
+
+    @app.post("/api/learning/summarize")
+    async def summarize_now(request: Request, day: str | None = None) -> SummaryView:
+        """立刻跑一次每日总结（运维/联调用），会写文件并更新话术库。"""
+        _learning_store(request)  # 未启用时直接 503
+        summarizer = getattr(request.app.state, "summarizer", None)
+        if not isinstance(summarizer, DailySummarizer):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        summary = await summarizer.run(day)
+        return SummaryView(
+            date=summary.date,
+            summary=summary.summary,
+            counts=summary.counts,
+            profile_count=summary.profile_count,
+            playbook_added=summary.playbook_added,
+        )
+
+    @app.get("/api/learning/playbook")
+    async def list_playbook(request: Request) -> PlaybookResponse:
+        playbook = getattr(request.app.state, "playbook", None)
+        if not isinstance(playbook, Playbook):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        entries = playbook.entries()
+        return PlaybookResponse(
+            count=len(entries),
+            entries=[
+                PlaybookEntryView(
+                    entry_id=item.entry_id,
+                    trigger=item.trigger,
+                    reply=item.reply,
+                    source=item.source,
+                    created_at=item.created_at,
+                    hits=item.hits,
+                )
+                for item in entries
+            ],
         )
 
     return app

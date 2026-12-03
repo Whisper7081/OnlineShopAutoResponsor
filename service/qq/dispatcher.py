@@ -32,6 +32,7 @@ from typing import Protocol
 from core.audit import AuditEntry, AuditSink
 from core.chat import ChatResponder
 from core.intent import IntentKind, IntentParser, ProposedAction
+from core.learning import JournalSink
 from core.notify import AlertNotice, Notifier
 from qq.commands import USAGE_TEXT, Command, CommandKind, parse_command
 from qq.events import QQCommandEvent
@@ -182,6 +183,7 @@ class CommandDispatcher:
         chat_max_chars: int = DEFAULT_CHAT_MAX_CHARS,
         chat_min_interval_seconds: float = DEFAULT_CHAT_MIN_INTERVAL_SECONDS,
         chat_group_per_minute: int = DEFAULT_CHAT_GROUP_PER_MINUTE,
+        journal: JournalSink | None = None,
         dedupe_limit: int = DEDUPE_LIMIT,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -198,6 +200,7 @@ class CommandDispatcher:
         self._chat_max_chars = max(chat_max_chars, 20)
         self._chat_min_interval = max(chat_min_interval_seconds, 0.0)
         self._chat_group_per_minute = max(chat_group_per_minute, 1)
+        self._journal = journal
         self._clock = clock
         self._dedupe_limit = max(dedupe_limit, 1)
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -493,6 +496,7 @@ class CommandDispatcher:
 
         await self._machine.record_human_reply(buyer_id, content, actor=actor)
         await self._machine.pause(buyer_id, reason="qq_human_reply", actor=actor)
+        self._journal_human(buyer_id, content, "human_reply")
         return (
             f"✅ 已代发给 {buyer_id}（消息ID：{remote_id}）并暂停自动回复\n"
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
@@ -507,6 +511,7 @@ class CommandDispatcher:
             raise HumanReplyError("会话已关闭，不再登记口径")
         await self._machine.record_human_reply(buyer_id, content, actor=actor)
         await self._machine.pause(buyer_id, reason="qq_human_note", actor=actor)
+        self._journal_human(buyer_id, content, "human_note")
         return (
             f"✅ 已登记真人口径（{buyer_id}）并暂停自动回复\n"
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
@@ -551,6 +556,7 @@ class CommandDispatcher:
         summary = text if text else f"[图片 x{len(images)}]"
         await self._machine.record_human_reply(buyer_id, summary, actor=actor)
         await self._machine.pause(buyer_id, reason="qq_human_copy", actor=actor)
+        self._journal_human(buyer_id, summary, "copysend")
         self._write(
             event="qq.copysend",
             actor=actor,
@@ -621,6 +627,21 @@ class CommandDispatcher:
         )
 
     # ------------------------------------------------------------------ 工具
+    def _journal_human(self, buyer_id: str, text: str, kind: str) -> None:
+        """把真人回复写进学习流水；失败只记审计，不影响指令结果。"""
+        if self._journal is None:
+            return
+        try:
+            self._journal.record(buyer_id=buyer_id, role="human", text=text, kind=kind)
+        except Exception as exc:  # 学习落盘失败不得影响已完成的指令
+            self._write(
+                event="qq.command.failed",
+                actor="qq",
+                target=buyer_id,
+                summary=f"journal: {type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
+                result="error",
+            )
+
     def _is_duplicate(self, event_id: str) -> bool:
         if not event_id:
             return False

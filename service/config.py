@@ -99,6 +99,16 @@ class Settings(BaseSettings):
     reply_rules_path: Path = PROJECT_ROOT / "agent" / "reply-rules.md"
     audit_log_path: Path = SERVICE_DIR / "data" / "audit.jsonl"
 
+    # ---- 学习 / 每日总结 ----
+    # 每日总结 + 话术学习 + 客户档案；数据只落本地（service/data/learning/，不进仓库）
+    learning_enabled: bool = True
+    learning_data_dir: Path = SERVICE_DIR / "data" / "learning"
+    # 每日总结触发时间（本地时间 HH:MM）
+    daily_summary_at: str = "23:30"
+    # 话术库上限与注入提示词的字数上限
+    playbook_max_entries: int = 60
+    playbook_inject_chars: int = 700
+
     # ---- 回复护栏 ----
     max_reply_chars: int = 200
 

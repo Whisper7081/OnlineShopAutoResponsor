@@ -24,7 +24,9 @@ from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
 from core.audit import AuditEntry, AuditSink
+from core.learning import JournalSink
 from core.notify import CustomizationNotice, EscalationNotice, Notifier
+from learning.playbook import Playbook
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, ChatRole, SessionState
 from session.store import SessionStore
@@ -105,6 +107,8 @@ class SupportAgent:
         audit: AuditSink,
         notifier: Notifier | None = None,
         item_tracker: ItemTracker | None = None,
+        playbook: Playbook | None = None,
+        journal: JournalSink | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -116,6 +120,8 @@ class SupportAgent:
         self._audit = audit
         self._notifier = notifier
         self._item_tracker = item_tracker
+        self._playbook = playbook
+        self._journal = journal
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -136,6 +142,14 @@ class SupportAgent:
         if any(message.msg_id == inbound.msg_id for message in session.messages):
             self._log("message.duplicate", inbound, result="duplicate", summary="重复消息已忽略")
             return PipelineOutcome(OutcomeStatus.DUPLICATE)
+
+        self._record_journal(
+            inbound,
+            role="buyer",
+            text=inbound.text or ("[图片]" if inbound.image_urls else "")
+            or "[附件]",
+            kind="customization" if inbound.wants_customization else "message",
+        )
 
         if session.state is SessionState.PAUSED:
             await self._machine.record_inbound(inbound)
@@ -178,7 +192,15 @@ class SupportAgent:
             ChatTurn(role="user", content=_format_message(message))
             for message in session.recent(self._settings.session_history_limit)
         )
-        return await self._llm.complete(system=build_system_prompt(self._rules), turns=turns)
+        system = build_system_prompt(self._rules)
+        playbook_section = ""
+        if self._playbook is not None:
+            playbook_section = self._playbook.prompt_section(
+                inbound.text, item_title=item.title if item is not None else ""
+            )
+            if playbook_section:
+                system = f"{system}\n\n{playbook_section}"
+        return await self._llm.complete(system=system, turns=turns)
 
     # ------------------------------------------------------------------ 发送
     async def _send(
@@ -189,6 +211,7 @@ class SupportAgent:
             await self._sleep(delay)
         remote_id = await self._channel.send_reply(inbound, text)
         await self._append(inbound.buyer_id, text, remote_id)
+        self._record_journal(inbound, role="agent", text=text, kind="reply")
         self._log(
             "reply.sent",
             inbound,
@@ -216,6 +239,7 @@ class SupportAgent:
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
         await self._append(inbound.buyer_id, ESCALATION_REPLY, remote_id)
+        self._record_journal(inbound, role="agent", text=ESCALATION_REPLY, kind="escalation")
         self._log(
             "agent.escalated",
             inbound,
@@ -272,6 +296,23 @@ class SupportAgent:
             )
 
     # ------------------------------------------------------------------ 工具
+    def _record_journal(
+        self, inbound: InboundMessage, *, role: str, text: str, kind: str
+    ) -> None:
+        if self._journal is None:
+            return
+        try:
+            self._journal.record(
+                buyer_id=inbound.buyer_id, role=role, text=text, kind=kind
+            )
+        except Exception as exc:  # 学习落盘失败不得打断主链路
+            self._log(
+                "learning.error",
+                inbound,
+                result="error",
+                summary=f"{type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
+            )
+
     async def _append(self, buyer_id: str, text: str, remote_id: str) -> None:
         session = await self._machine.get(buyer_id)
         session.append(ChatMessage(role=ChatRole.AGENT, text=text, msg_id=remote_id))

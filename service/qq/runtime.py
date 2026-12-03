@@ -19,6 +19,7 @@ from config import Settings
 from core.audit import AuditSink
 from core.chat import ChatResponder
 from core.intent import IntentParser
+from core.learning import JournalSink
 from qq.client import HttpQQBotClient, QQBotClient
 from qq.dispatcher import CommandDispatcher, HumanReplySender
 from qq.gateway import QQGateway
@@ -69,6 +70,7 @@ def build_qq_runtime(
     human_sender: HumanReplySender | None = None,
     intent_parser: IntentParser | None = None,
     chat_responder: ChatResponder | None = None,
+    journal: JournalSink | None = None,
 ) -> QQRuntime | None:
     """按配置装配 QQ 通道；未配置返回 None，部分配置抛 ConfigError。
 
@@ -121,6 +123,7 @@ def build_qq_runtime(
         chat_max_chars=settings.qq_chat_max_chars,
         chat_min_interval_seconds=settings.qq_chat_min_interval_seconds,
         chat_group_per_minute=settings.qq_chat_group_per_minute,
+        journal=journal,
     )
     return QQRuntime(
         client=bot_client,
