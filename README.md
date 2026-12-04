@@ -179,7 +179,7 @@ xianyu-custom-agent/
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
 │   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
-├── service/               # Python 后端（当前 455 passed / 1 skipped）
+├── service/               # Python 后端（当前 465 passed / 1 skipped）
 │   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
 │   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
 │   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文

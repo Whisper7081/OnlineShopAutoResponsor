@@ -18,7 +18,7 @@
     - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
     - `service/learning/` — 每日总结、话术库、客户档案（本地文件；说明见 `docs/learning.md`）
     - `service/monitor/` — 异常识别、看板抓取（**当前为空，P2**）
-    - `service/tests/` — pytest（当前 455 passed / 1 skipped，含 QQ 与 learning 用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
+    - `service/tests/` — pytest（当前 465 passed / 1 skipped，含 QQ 与 learning 用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
     - `service/scripts/` — 登录 / 自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
   - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
@@ -282,9 +282,9 @@ desktop/
 | 顺序 | 页面 | 依赖接口 | 当前状态 |
 |---|---|---|---|
 | 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（已有，需扩展过期时间/账号信息）；`POST /api/xianyu/login`（**待补**） | 部分可用：当前登录需先跑 `service/scripts/xianyu_login.py`（CLI） |
-| 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**待补列表**）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 详情与操作可用；列表待补 |
-| 3 | 告警与捞人记录（列表、跳转会话） | **QQ 通知已实现**（`qq.notify`：定制 / 捞人 / 告警）；记录查询 `GET /api/alerts` 或 `GET /api/audit?event=...`（**待补**）；`service/monitor/` 尚未实现 | 通知可用；记录查询待补 |
-| 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**待补**） | 配置可做；审计待补 |
+| 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**已有**，支持 `state`/`limit`）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 列表、详情与操作均可用 |
+| 3 | 告警与捞人记录（列表、跳转会话） | **QQ 通知已实现**（`qq.notify`：定制 / 捞人 / 告警）；记录查询 `GET /api/audit?event=...`（**已有**）；`GET /api/alerts`（**待补**）；`service/monitor/` 尚未实现 | 通知与审计查询可用；告警聚合待补 |
+| 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**已有**） | 配置可做；审计已有 |
 | 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**待补**）、`POST /api/rules/reload`（**待补**）、`GET /healthz`（已有，返回 `rules_sha256`） | 健康检查可用；其余待补 |
 | 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 后端可用，桌面端待做 |
 
@@ -370,9 +370,11 @@ desktop/
 | GET | `/api/xianyu/status` | 通道后端与连接状态 | 登录态页（需扩展过期时间） |
 | POST | `/api/simulate/inbound` | 直接处理一条假消息（仅 mock） | 仅开发联调 |
 | POST | `/api/simulate/push` | 入队假消息，走后台 worker（仅 mock） | 仅开发联调 |
+| GET | `/api/sessions?state=&limit=` | 会话列表（`state` 过滤；`count` 为总数、`sessions` 按 `updated_at` 倒序并受 `limit` 截断，含最近一条摘要） | 会话监控列表 |
 | GET | `/api/sessions/{buyer_id}` | 单会话详情（状态、暂停原因、最近消息） | 会话详情 |
 | POST | `/api/sessions/{buyer_id}/pause` | 暂停自动回复（409 = 状态冲突） | 一键暂停 |
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复并返回最近历史（409 = 非 paused） | 一键恢复 |
+| GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询（时间倒序；`event` 精确匹配，`buyer_id` 匹配 `target`/`actor`；`count` 为总数） | 告警 / 审计页 |
 | GET | `/api/learning/profiles` | 客户档案列表（`received_at`、`days_since_received`、`deletable`） | 客户档案 / 清理提示 |
 | POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记「已确认收货」 | 客户档案 |
 | DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案（404 = 不存在；**删除由人工触发**） | 客户档案清理 |
@@ -383,9 +385,7 @@ desktop/
 ### 13.2 待补接口（实现前前端不得调用或伪造）
 | 建议接口 | 用途 | 依赖页面 | 备注 |
 |---|---|---|---|
-| `GET /api/sessions?state=&limit=` | 会话列表（buyer_id、state、pause_reason、updated_at、最近一条摘要） | 页面 2 | 需给 `SessionStore` 增加列举能力（memory / Redis 均要实现） |
-| `GET /api/audit?limit=&event=&buyer_id=` | 审计查询 | 页面 3、4 | `JsonlAuditLog.read_all()` 已有，需暴露为只读接口 + 过滤 |
-| `GET /api/alerts?limit=` | 捞人/告警记录 | 页面 3 | 可从审计按事件类型派生，或单独存储 |
+| `GET /api/alerts?limit=` | 捞人/告警记录 | 页面 3 | 可先用 `GET /api/audit?event=` 按事件类型派生，或单独存储 |
 | `POST /api/xianyu/login` + `GET /api/xianyu/status` 扩展 | 触发扫码/浏览器登录、返回过期时间 | 页面 1 | 需封装 `scripts/xianyu_login.py` 的登录流程；Cookie 仍只进系统钥匙串 |
 | `GET /api/items/{item_id}` | 商品详情只读 | 页面 5 | 复用 `channel.get_item_info()` |
 | `POST /api/rules/reload` | 重新加载 `agent/reply-rules.md` 并返回 sha/版本 | 页面 5 | 与 `/healthz` 的 `rules_sha256` 对齐 |

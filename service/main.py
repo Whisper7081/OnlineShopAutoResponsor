@@ -14,7 +14,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import cast
+from typing import Any, Literal, cast
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -26,7 +26,7 @@ from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.rules import ReplyRules, load_reply_rules
 from config import ConfigError, Settings, get_settings
-from core.audit import AuditEntry, AuditSink, JsonlAuditLog
+from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
 from learning import (
     DailySummarizer,
     DailySummaryJob,
@@ -52,6 +52,12 @@ from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import InboundMessage, XianyuChannel
 
 VIEW_MESSAGE_LIMIT = 10
+
+#: 会话列表里「最近一条消息」的展示长度上限（不返回整段历史）
+LIST_MESSAGE_LIMIT = 120
+
+#: 审计查询单次最多返回条数（防止一次读入整个 JSONL）
+AUDIT_MAX_LIMIT = 500
 
 
 # --------------------------------------------------------------------- 模型
@@ -123,6 +129,40 @@ class ResumeResponse(SessionView):
     history: list[str] = Field(default_factory=list)
 
 
+class SessionListItem(BaseModel):
+    """会话列表项：列表页需要的字段，不含完整历史."""
+
+    buyer_id: str
+    state: str
+    pause_reason: str | None = None
+    updated_at: str
+    message_count: int = 0
+    last_message: str | None = None
+
+
+class SessionsResponse(BaseModel):
+    # count 为过滤后的会话总数；sessions 受 limit 截断（前端据此提示是否只显示了一部分）
+    count: int
+    sessions: list[SessionListItem] = Field(default_factory=list)
+
+
+class AuditEntryView(BaseModel):
+    ts: str
+    event: str
+    actor: str
+    target: str = ""
+    msg_id: str | None = None
+    summary: str = ""
+    result: str = "ok"
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditResponse(BaseModel):
+    # count 为过滤后的总条数；entries 受 limit 截断且按时间倒序
+    count: int
+    entries: list[AuditEntryView] = Field(default_factory=list)
+
+
 class ProfileView(BaseModel):
     buyer_id: str
     nick: str = ""
@@ -185,6 +225,36 @@ def _view(session: BuyerSession) -> SessionView:
         pause_reason=session.pause_reason,
         messages=[f"{m.role.value}:{m.text}" for m in session.recent(VIEW_MESSAGE_LIMIT)],
     )
+
+
+def _last_message_summary(session: BuyerSession) -> str | None:
+    """列表页的「最近一条消息」：一条摘要，超长截断."""
+    if not session.messages:
+        return None
+    last = session.messages[-1]
+    text = f"{last.role.value}: {last.text}"
+    if len(text) <= LIST_MESSAGE_LIMIT:
+        return text
+    return text[: LIST_MESSAGE_LIMIT - 1] + "…"
+
+
+def _list_item(session: BuyerSession) -> SessionListItem:
+    return SessionListItem(
+        buyer_id=session.buyer_id,
+        state=session.state.value,
+        pause_reason=session.pause_reason,
+        updated_at=session.updated_at,
+        message_count=len(session.messages),
+        last_message=_last_message_summary(session),
+    )
+
+
+def _audit_entries(request: Request) -> list[AuditEntry]:
+    """读取审计记录；当前只支持 JSONL 与内存实现，其它实现明确 503."""
+    audit = request.app.state.audit
+    if isinstance(audit, (JsonlAuditLog, InMemoryAuditLog)):
+        return audit.read_all()
+    raise HTTPException(status_code=503, detail="当前审计实现不支持查询")
 
 
 def _build_store(settings: Settings) -> SessionStore:
@@ -567,6 +637,26 @@ def create_app(
         )
         return {"status": "accepted"}
 
+    @app.get("/api/sessions")
+    async def list_sessions(
+        request: Request,
+        state: Literal["auto", "paused", "closed"] | None = None,
+        limit: int = 50,
+    ) -> SessionsResponse:
+        """会话列表（桌面端「会话监控」页）：按最近更新时间倒序，可按状态过滤.
+
+        `count` 为过滤后的总数；`sessions` 最多返回 `limit` 条（上限 200）。
+        列表只读，不会像 `GET /api/sessions/{buyer_id}` 那样为未知买家创建会话。
+        """
+        sessions = await _machine(request).list_sessions()
+        if state is not None:
+            sessions = [item for item in sessions if item.state.value == state]
+        sessions.sort(key=lambda item: item.updated_at, reverse=True)
+        capped = sessions[: max(1, min(limit, 200))]
+        return SessionsResponse(
+            count=len(sessions), sessions=[_list_item(item) for item in capped]
+        )
+
     @app.get("/api/sessions/{buyer_id}")
     async def get_session(request: Request, buyer_id: str) -> SessionView:
         return _view(await _machine(request).get(buyer_id))
@@ -598,6 +688,45 @@ def create_app(
             pause_reason=view.pause_reason,
             messages=view.messages,
             history=[f"{m.role.value}:{m.text}" for m in history],
+        )
+
+    @app.get("/api/audit")
+    async def read_audit(
+        request: Request,
+        limit: int = 100,
+        event: str | None = None,
+        buyer_id: str | None = None,
+    ) -> AuditResponse:
+        """审计查询（桌面端告警/审计页）：按时间倒序，支持按事件名与买家精确过滤.
+
+        - `event` 精确匹配（如 `session.pause`、`reply.sent`、`qq.send.failed`）；
+        - `buyer_id` 匹配条目的 `target` 或 `actor`（会话事件 target、消息事件两者一致）；
+        - `count` 为过滤后的总条数，`entries` 最多返回 `limit` 条（上限 500）。
+        """
+        entries = _audit_entries(request)
+        if event:
+            entries = [item for item in entries if item.event == event]
+        if buyer_id:
+            entries = [
+                item for item in entries if item.target == buyer_id or item.actor == buyer_id
+            ]
+        newest_first = list(reversed(entries))
+        capped = newest_first[: max(1, min(limit, AUDIT_MAX_LIMIT))]
+        return AuditResponse(
+            count=len(entries),
+            entries=[
+                AuditEntryView(
+                    ts=item.ts,
+                    event=item.event,
+                    actor=item.actor,
+                    target=item.target,
+                    msg_id=item.msg_id,
+                    summary=item.summary,
+                    result=item.result,
+                    extra=dict(item.extra),
+                )
+                for item in capped
+            ],
         )
 
     # ------------------------------------------------------- 学习 / 每日总结

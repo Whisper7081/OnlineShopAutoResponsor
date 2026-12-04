@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent.rules import ReplyRulesError
-from config import ConfigError, Settings
+from config import PROJECT_ROOT, SERVICE_DIR, ConfigError, Settings
 from main import create_app
 from tests.conftest import SAMPLE_RULES
 from tests.fakes import FakeLLM
@@ -19,6 +19,20 @@ from xianyu.mock import MockXianyuChannel
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_blank_path_env_falls_back_to_defaults(tmp_path: Path) -> None:
+    """`.env.example` 里留空的路径键（REPLY_RULES_PATH= / AUDIT_LOG_PATH=）必须回退默认值.
+
+    回归：空串会解析成 `Path(".")`，按 README 快速开始跑服务会直接启动失败。
+    """
+    env_file = tmp_path / ".env"
+    env_file.write_text("REPLY_RULES_PATH=\nAUDIT_LOG_PATH=\n", encoding="utf-8")
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.reply_rules_path == PROJECT_ROOT / "agent" / "reply-rules.md"
+    assert settings.audit_log_path == SERVICE_DIR / "data" / "audit.jsonl"
 
 
 def test_startup_fails_when_reply_rules_missing(

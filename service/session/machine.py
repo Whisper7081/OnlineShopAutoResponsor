@@ -77,6 +77,10 @@ class SessionMachine:
             await self._store.save(session)
         return session
 
+    async def list_sessions(self) -> list[BuyerSession]:
+        """列出全部会话（列表页只读；不像 `get` 那样自动创建会话）."""
+        return await self._store.list_sessions()
+
     async def record_inbound(self, inbound: InboundMessage) -> BuyerSession:
         """记录一条买家入站消息.
 

@@ -25,6 +25,10 @@ class SessionStore(Protocol):
 
     async def save(self, session: BuyerSession) -> None: ...
 
+    async def list_sessions(self) -> list[BuyerSession]:
+        """列出全部会话快照（桌面端列表页用；不得创建会话、不得改状态）."""
+        ...
+
 
 class InMemorySessionStore:
     """进程内存储: 读写均做深拷贝, 避免调用方原地改对象导致假持久化."""
@@ -38,6 +42,9 @@ class InMemorySessionStore:
 
     async def save(self, session: BuyerSession) -> None:
         self._sessions[session.buyer_id] = copy.deepcopy(session)
+
+    async def list_sessions(self) -> list[BuyerSession]:
+        return [copy.deepcopy(session) for session in self._sessions.values()]
 
 
 def _make_client(url: str) -> aioredis.Redis:
@@ -69,6 +76,22 @@ class RedisSessionStore:
     async def save(self, session: BuyerSession) -> None:
         payload = json.dumps(session.to_json_dict(), ensure_ascii=False)
         await self._client.set(self._key(session.buyer_id), payload, ex=self._ttl_seconds)
+
+    async def list_sessions(self) -> list[BuyerSession]:
+        """扫描 `session:*` 前缀取全部会话；单条脏数据跳过，避免整页列表失败."""
+        sessions: list[BuyerSession] = []
+        async for key in self._client.scan_iter(match=f"{SESSION_KEY_PREFIX}*", count=100):
+            raw = await self._client.get(key)
+            if raw is None:
+                continue
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            try:
+                sessions.append(BuyerSession.from_json_dict(json.loads(raw)))
+            except (KeyError, TypeError, ValueError):
+                # TTL 过期与并发写可能产生半截数据；列表只读，跳过该条即可
+                continue
+        return sessions
 
     async def aclose(self) -> None:
         """释放连接池; 服务停机时调用."""

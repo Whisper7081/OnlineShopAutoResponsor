@@ -271,3 +271,46 @@ async def test_redis_session_store_roundtrip(monkeypatch: pytest.MonkeyPatch) ->
     assert 0 < ttl <= 120
 
     await store.aclose()
+
+
+async def test_in_memory_store_lists_sessions() -> None:
+    store = InMemorySessionStore()
+    await store.save(BuyerSession(buyer_id="buyer-a"))
+    paused = BuyerSession(
+        buyer_id="buyer-b", state=SessionState.PAUSED, pause_reason="handover"
+    )
+    await store.save(paused)
+
+    listed = await store.list_sessions()
+
+    assert {item.buyer_id for item in listed} == {"buyer-a", "buyer-b"}
+    # 快照语义：改列表里的对象不影响存储
+    target = next(item for item in listed if item.buyer_id == "buyer-a")
+    target.state = SessionState.CLOSED
+    stored = await store.get("buyer-a")
+    assert stored is not None and stored.state is SessionState.AUTO
+
+
+async def test_redis_session_store_lists_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(store_module, "_make_client", lambda url: fake)
+    store = RedisSessionStore("redis://localhost:6379/0", ttl_seconds=120)
+
+    await store.save(BuyerSession(buyer_id="buyer-a"))
+    await store.save(
+        BuyerSession(buyer_id="buyer-b", state=SessionState.PAUSED, pause_reason="handover")
+    )
+    # 单条脏数据不得让整页列表失败
+    await fake.set("session:corrupt", "{not-json")
+
+    listed = await store.list_sessions()
+
+    assert {item.buyer_id for item in listed} == {"buyer-a", "buyer-b"}
+    await store.aclose()
+
+
+async def test_machine_list_sessions_does_not_create() -> None:
+    machine, store, _ = make_machine()
+
+    assert await machine.list_sessions() == []
+    assert await store.get(BUYER_ID) is None

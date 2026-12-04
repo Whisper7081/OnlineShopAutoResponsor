@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SERVICE_DIR = Path(__file__).resolve().parent
@@ -118,6 +118,19 @@ class Settings(BaseSettings):
     humanlike_ms_per_char: int = 40
     humanlike_min_delay_ms: int = 400
     humanlike_max_delay_ms: int = 4000
+
+    @field_validator("reply_rules_path", "audit_log_path", "learning_data_dir", mode="before")
+    @classmethod
+    def _blank_path_uses_default(cls, value: object, info: ValidationInfo) -> object:
+        """`.env.example` 里留空的路径键按「未配置」处理，回退到字段默认值.
+
+        回归：`REPLY_RULES_PATH=` / `AUDIT_LOG_PATH=` 的空串会变成 `Path(".")`，
+        按 README 快速开始（`cp .env.example .env`）跑服务会因读不到规则文件而启动失败。
+        只对这三个路径字段做回退，避免改变空字符串在其他配置项上的语义。
+        """
+        if isinstance(value, str) and not value.strip() and info.field_name:
+            return cls.model_fields[info.field_name].default
+        return value
 
     @property
     def qq_admin_ids(self) -> frozenset[str]:

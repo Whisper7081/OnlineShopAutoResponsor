@@ -1,4 +1,4 @@
-﻿"""学习模块测试：客户档案、话术库、每日总结、定时计算、API 与提示词注入。"""
+"""学习模块测试：客户档案、话术库、每日总结、定时计算、API 与提示词注入。"""
 
 from __future__ import annotations
 
@@ -293,6 +293,8 @@ async def test_dispatcher_records_human_reply(
 
 # ------------------------------------------------------------------ API
 def test_learning_api_flow(settings_factory) -> None:
+    # 入站消息按「今天」写流水，总结必须查同一天，否则换日跑会得到 0 条话术。
+    today = datetime.now().date().isoformat()
     channel = MockXianyuChannel()
     llm = FakeLLM(
         [
@@ -320,7 +322,7 @@ def test_learning_api_flow(settings_factory) -> None:
         )
         profiles = client.get("/api/learning/profiles").json()
         received = client.post("/api/learning/profiles/buyer-1/received").json()
-        summary = client.post("/api/learning/summarize?day=2026-12-03").json()
+        summary = client.post(f"/api/learning/summarize?day={today}").json()
         summaries = client.get("/api/learning/summaries").json()
         playbook = client.get("/api/learning/playbook").json()
         deleted = client.delete("/api/learning/profiles/buyer-1").json()
@@ -330,9 +332,9 @@ def test_learning_api_flow(settings_factory) -> None:
     assert profiles["profiles"][0]["buyer_id"] == "buyer-1"
     assert profiles["profiles"][0]["deletable"] is False
     assert received["days_since_received"] == 0
-    assert summary["date"] == "2026-12-03"
+    assert summary["date"] == today
     assert summary["playbook_added"] == 1
-    assert summaries["summaries"][0]["date"] == "2026-12-03"
+    assert summaries["summaries"][0]["date"] == today
     assert playbook["count"] == 1
     assert deleted["deleted"] is True
     assert missing.status_code == 404

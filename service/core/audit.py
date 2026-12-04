@@ -60,6 +60,10 @@ class InMemoryAuditLog:
     def write(self, entry: AuditEntry) -> None:
         self.entries.append(entry)
 
+    def read_all(self) -> list[AuditEntry]:
+        """按写入顺序返回快照副本；与 `JsonlAuditLog.read_all` 同一读取口径."""
+        return list(self.entries)
+
     def events(self) -> list[str]:
         return [entry.event for entry in self.entries]
 
