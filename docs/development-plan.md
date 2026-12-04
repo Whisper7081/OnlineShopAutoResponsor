@@ -1,4 +1,4 @@
-﻿# 开发优先级计划
+# 开发优先级计划
 
 > 结论先行：先做**「一条能跑通、能被人工随时掐断的合规回复闭环」**，再做**「人工接管与通知」**，最后做**「经营总结与看板」**。
 > 排序依据是**风险**（外部依赖不可控、对外沟通不可撤销），不是按模块清单从上往下抄。
@@ -48,7 +48,7 @@
 - **看板抓取**：Playwright 抓鱼小铺看板，独立进程运行，失败不影响主链路，数值标注「抓取值」
 - 只读，不驱动任何自动决策
 
-## 6. 当前进度（本次已落地）
+## 6. 当前进度（截至 2026-12-04）
 
 **环境**：`uv` + 受管 CPython 3.11.17（缓存与解释器都放在仓库内 `.uv-cache/`、`.uv-python/`）；fastapi 0.165、pydantic 2.14、pydantic-settings、redis 8.2、httpx 0.29、tenacity、pytest 9.2、fakeredis、ruff 0.17、mypy 2.4 已装。
 
@@ -92,12 +92,27 @@
     `/healthz.qq_configured`、`QQ_WS_ENABLED=true` 时启动/停止 WS worker
   - `pipeline.py` — 定制转发与捞人通知接入；`resume` 后把最近一条真人回复作为「口径基准」注入提示词
   - `tests/test_qq_*.py` + `tests/fakes.py` — 95 个离线用例（MockTransport + 本地 `websockets` 假网关 + 假客户端，不触网）
-- `tests/` — 规则、护栏、LLM、状态机、管线、HTTP 启动校验、通道解析/映射、worker 隔离、钥匙串、Cookie 工具、供应商注册表/切换
+- **学习 / 每日总结已落地（详见 `docs/learning.md`）**：
+  - `core/learning.py` — 学习流水协议（`JournalSink`）
+  - `learning/store.py` — 本地文件存储（`profiles.json` / `playbook.json` / `journal/*.jsonl` / `summaries/*.md`，
+    临时文件 + `os.replace` 原子写；数据只落 `service/data/learning/`）
+  - `learning/recorder.py` — 互动流水 + 客户档案（写前脱敏手机号/邮箱/长数字）
+  - `learning/playbook.py` — 话术库（入护栏过滤、去重、总量上限、按关键词注入提示词）
+  - `learning/summarizer.py` + `learning/job.py` — 每日总结（LLM 严格 JSON、坏输出降级）与 `DAILY_SUMMARY_AT` 定时任务
+  - `main.py` — 6 个 `/api/learning/*` 接口（档案列表/收货标记/删除、总结列表/立即总结、话术库）
+- **桌面端依赖的后端接口（2026-12-04 补齐，见 `AGENTS.md` §11.5 / §13）**：
+  - `session/store.py` + `session/machine.py` — `list_sessions()`（内存 / Redis 双实现；只读，不为未知 buyer 创建会话）
+  - `core/audit.py` — `InMemoryAuditLog.read_all()`（与 `JsonlAuditLog` 同读取口径）
+  - `main.py` — `GET /api/sessions?state=&limit=`（列表：状态过滤、更新时间倒序、最近一条摘要）与
+    `GET /api/audit?limit=&event=&buyer_id=`（审计查询：时间倒序、事件/买家过滤）
+  - `config.py` — 路径字段空值回退默认值（修复 `.env.example` 空 `REPLY_RULES_PATH=` / `AUDIT_LOG_PATH=` 导致的启动失败）
+- `tests/` — 规则、护栏、LLM、状态机、管线、HTTP 启动校验、通道解析/映射、worker 隔离、钥匙串、Cookie 工具、
+  供应商注册表/切换、QQ 全链路、学习模块、会话列表/审计接口
 
 **验证（已实跑，不是推断）**：
 - `uv run ruff check .` → All checks passed
-- `uv run mypy .` → Success: no issues found in 38 source files
-- `uv run pytest` → **325 passed, 1 skipped**（skip = 非 Windows 分支用例；其中 QQ 相关 95 条）
+- `uv run mypy .` → Success: no issues found in 53 source files
+- `uv run pytest` → **465 passed, 1 skipped**（skip = 非 Windows 分支用例；含 QQ、learning 与接口用例）
 - 真实入口冒烟（mock 后端）：`/healthz` 返回规则 sha 与 `xianyu_backend` → `/api/xianyu/status` 正常 →
   `POST /api/simulate/push` 入队后 **worker 真的走完整管线**；把 LLM 指向不可用端口时，
   观察到完整降级链：`message.recorded` → `session.pause(reason=llm_error…)` → `agent.escalated`
@@ -106,10 +121,17 @@
   deepseek 401 **自动转到 qwen** 再 401 → 两家 `failures=1` 且 `last_error` 有值（无密钥泄漏）→
   整体降级为暂停 + 捞人话术 → `POST /api/llm/switch {qwen}` 生效（`healthz` 立即变 qwen）、
   未知名字返回 404；审计里同时有 `llm.failover` 与 `llm.switch`
+- 桌面端接口冒烟（2026-12-04，隔离配置真进程 uvicorn）：`/api/sessions` 空列表 → `pause` 后出现
+  `{"state":"paused","pause_reason":"http-check",...}` → `?state=auto` 为 0 条、`?state=bogus` → 422 →
+  `/api/audit` 可按 `event=session.pause` 精确过滤且时间倒序；`/openapi.json` 200
+- `.env` 空路径回归：修复前 `uv run uvicorn` 因 `REPLY_RULES_PATH=` 空值直接启动失败；修复后使用原样
+  `.env`（含空路径键）可正常启动（回归用例 `tests/test_main.py::test_blank_path_env_falls_back_to_defaults`）
 
-**未做（next）**：用真实账号跑 `scripts/xianyu_login.py` + `scripts/xianyu_probe.py` 校准推送字段（当前字段路径是依据库结构推断的假设）、填真实 LLM key 跑一次 `scripts/llm_check.py`、
-用真实 QQ Bot 凭据验证取 token + WebSocket 收事件 + 群发送（平台申请清单见 `docs/qq-bot.md` §10）、
-webhook 模式的 Ed25519 签名（仅当需要公网回调时，需先确认新增加密依赖）、桌面端、生产 Redis 开关（默认 `session_backend=memory`）。
+**未做（next）**：桌面端（P1 剩余，见 §8）；真实通道校准（`xianyu_login` / `xianyu_probe`，当前字段路径仍是依据库结构推断的假设）；
+真实 LLM key 跑一次 `scripts/llm_check.py`；真实 QQ Bot 凭据验证取 token + WebSocket 收事件 + 群发送（清单见 `docs/qq-bot.md` §10）；
+webhook 的 Ed25519 签名（仅当需要公网回调时，需先确认新增加密依赖）；`GET /api/alerts` 与商品/规则补齐接口（`AGENTS.md` §13.2 剩余）；
+`service/monitor/`（异常识别、看板抓取，P2/P3）；生产 Redis（默认 `session_backend=memory`）；
+`AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（后端未实现，桌面端 UI 需标注「待实现」）。
 
 ## 7. 环境踩坑记录（可复用）
 
@@ -129,16 +151,28 @@ webhook 模式的 Ed25519 签名（仅当需要公网回调时，需先确认新
 
 ## 8. 下一步动作（建议顺序）
 
-1. **用真实账号校准通道（当前唯一没被真实数据验证过的一环）**：
+> 更新于 2026-12-04：P0 与 P1 后端（QQ Bot / 学习 / 桌面端依赖接口）已完成，剩余的是**桌面端**与**真实数据校验**。
+
+1. **桌面端初始化（P1 剩余，当前可立即开工）**：
+   - 建 `desktop/`：Electron + React 18 + TS strict + Vite + Tailwind + Zustand，主进程 / preload / 渲染进程三层隔离（`AGENTS.md` §11.1）；
+   - 主进程先做：窗口、`safeStorage`、Python 子进程启动与 `/healthz` 探活、重启入口；
+   - 页面顺序按 §11.5：先做**页面 2（会话监控，`GET /api/sessions` 已就绪）**与**页面 4（审计，`GET /api/audit` 已就绪）**，
+     再做页面 1/5/6（分别依赖待补的登录、商品/规则接口）；
+   - 提交前须过 `pnpm lint && pnpm tsc --noEmit && pnpm test`，UI 改动附手动验证路径。
+2. **用真实账号校准通道（唯一没被真实数据验证过的一环，需维护者本机操作）**：
    - `cd service && uv sync --extra xianyu`
    - `uv run python scripts/xianyu_login.py`（把 Cookie 存进钥匙串）
    - `uv run python scripts/xianyu_probe.py --limit 3`（收 3 条真实推送，输出脱敏结构到 `service/data/xianyu-probe.json`）
    - 把 probe 结果交回：确认 `payload["1"]["2"]`=会话ID、`payload["1"]["10"]={senderUserId, reminderTitle, reminderContent}` 是否成立、
      平台是否下发稳定消息 ID（决定幂等）、会话所属商品 ID 在哪个字段（决定能否注入商品详情）
-2. 按 1 的结论校准 `xianyu/pyxianyu_channel.py` 的 `decode_push()` / `map_item_payload()`，并把 `XIANYU_BACKEND=pyxianyu` 跑起来做真实收发
-3. QQ Bot 封装 + 白名单指令，接上三条通知链路（捞人 / 定制转发 / 异常告警）
-4. 桌面端最小壳（暂停开关 / 审计流 / 登录引导）
-5. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）
+3. 按 2 的结论校准 `xianyu/pyxianyu_channel.py` 的 `decode_push()` / `map_item_payload()`，并把 `XIANYU_BACKEND=pyxianyu` 跑起来做真实收发；
+   同时用真实 LLM key 跑 `scripts/llm_check.py`、用真实 QQ Bot 凭据验证取 token + WS 收事件 + 群发送。
+4. **补齐剩余后端接口（`AGENTS.md` §13.2）**：`GET /api/alerts`（告警/捞人聚合，可先由 `/api/audit?event=` 派生）、
+   `GET /api/items/{item_id}`、`POST /api/rules/reload`、`POST /api/xianyu/login` + 状态过期时间；
+   Ed25519 签名仅当需要公网 webhook 时再做（需先确认新增加密依赖）。
+5. **P2 经营侧能力**：`service/monitor/` 异常识别（退款不退货/虚假物流/辱骂骚扰/脱离平台）、议价频率告警、高频问题聚合；
+   数据边界见 `AGENTS.md` §5.6（不得编造销售额/订单数/物流）。
+6. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）；P3 看板抓取（Playwright，`@experimental`，只读不驱动决策）。
 
 > 已知风险提醒：pyxianyu 依赖社区逆向的私信协议，存在账号风控风险；**务必先用小号验证**，
 > 并保持桌面端/接口的一键暂停可用。`pyxianyu` 是可选 extra，默认不安装。
