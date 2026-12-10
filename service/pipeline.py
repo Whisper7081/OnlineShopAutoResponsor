@@ -128,6 +128,16 @@ class SupportAgent:
             extract_section(rules, CUSTOMIZATION_SECTION) or CUSTOMIZATION_REPLY
         )
 
+    def replace_rules(self, rules: ReplyRules) -> None:
+        """热重载回复规则（`POST /api/rules/reload`）：下一次生成即生效。
+
+        同时刷新从规则文件里提取的定制固定话术，保持与 system prompt 同源。
+        """
+        self._rules = rules
+        self._customization_reply = (
+            extract_section(rules, CUSTOMIZATION_SECTION) or CUSTOMIZATION_REPLY
+        )
+
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
         session = await self._machine.get(inbound.buyer_id)

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -25,6 +26,7 @@ from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.rules import ReplyRules, load_reply_rules
+from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
 from learning import (
@@ -47,9 +49,18 @@ from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
 from worker import InboundWorker
-from xianyu.credentials import default_secret_store
+from xianyu.credentials import CredentialStoreError, SecretStore, default_secret_store
+from xianyu.login_service import (
+    AuthStatus,
+    CookieValidator,
+    LoginOutcome,
+    login_with_cookie,
+    read_auth_status,
+)
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import InboundMessage, XianyuChannel
+
+logger = logging.getLogger(__name__)
 
 VIEW_MESSAGE_LIMIT = 10
 
@@ -74,6 +85,55 @@ class HealthResponse(BaseModel):
 class ChannelStatus(BaseModel):
     backend: str
     connected: bool
+    # 登录态（钥匙串）：桌面端页面 1 只展示「已配置/未配置」与脱敏账号，不回显 Cookie
+    cookie_configured: bool = False
+    unb_masked: str | None = None
+    auth_detail: str = ""
+
+
+class AlertItemView(BaseModel):
+    ts: str
+    kind: str
+    event: str
+    buyer_id: str
+    msg_id: str | None = None
+    summary: str = ""
+    result: str = "ok"
+    detail: dict[str, str] = Field(default_factory=dict)
+
+
+class AlertsResponse(BaseModel):
+    # count 为过滤后总条数；alerts 按时间倒序且受 limit 截断
+    count: int
+    alerts: list[AlertItemView] = Field(default_factory=list)
+
+
+class ItemView(BaseModel):
+    item_id: str
+    title: str = ""
+    description: str = ""
+    price: str = ""
+    condition: str = ""
+    attributes: dict[str, str] = Field(default_factory=dict)
+    image_urls: list[str] = Field(default_factory=list)
+
+
+class RulesReloadResponse(BaseModel):
+    sha256: str
+    loaded_at: str
+    path: str
+
+
+class XianyuLoginRequest(BaseModel):
+    # 浏览器 DevTools 里复制的完整 Cookie 串；仅用于校验与写入钥匙串，不落盘不入库
+    cookie: str = Field(min_length=1, max_length=8192)
+
+
+class XianyuLoginResponse(BaseModel):
+    ok: bool
+    unb_masked: str | None = None
+    message: str = ""
+    channel_reconnected: bool = False
 
 
 class ProviderStatusView(BaseModel):
@@ -263,13 +323,24 @@ def _build_store(settings: Settings) -> SessionStore:
     return InMemorySessionStore()
 
 
-def _build_channel(settings: Settings) -> XianyuChannel:
+def _build_channel(
+    settings: Settings, secret_store: SecretStore | None = None
+) -> XianyuChannel:
     """按配置选择通道：mock（默认）或 pyxianyu 真实通道。"""
     if settings.xianyu_backend == "pyxianyu":
         from xianyu.pyxianyu_channel import PyxianyuChannel
 
-        return PyxianyuChannel(secret_store=default_secret_store())
+        return PyxianyuChannel(secret_store=secret_store or default_secret_store())
     return MockXianyuChannel()
+
+
+def _secret_store(request: Request) -> SecretStore:
+    """懒取钥匙串实现：非 Windows 平台缺省实现会抛 CredentialStoreError，由调用方兜住。"""
+    store = getattr(request.app.state, "secret_store", None)
+    if store is None:
+        store = default_secret_store()
+        request.app.state.secret_store = store
+    return cast(SecretStore, store)
 
 
 def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClient]:
@@ -289,6 +360,19 @@ def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClie
 
 def _registry(request: Request) -> ProviderRegistry | None:
     return cast(ProviderRegistry | None, getattr(request.app.state, "llm_registry", None))
+
+
+def _alert_view(item: AlertItem) -> AlertItemView:
+    return AlertItemView(
+        ts=item.ts,
+        kind=item.kind.value,
+        event=item.event,
+        buyer_id=item.buyer_id,
+        msg_id=item.msg_id,
+        summary=item.summary,
+        result=item.result,
+        detail=dict(item.detail),
+    )
 
 
 def _providers_view(registry: ProviderRegistry) -> ProvidersResponse:
@@ -316,6 +400,8 @@ def create_app(
     llm: LLMClient | None = None,
     llm_factory: Callable[[ProviderSpec], LLMClient] | None = None,
     qq_client: QQBotClient | None = None,
+    secret_store: SecretStore | None = None,
+    xianyu_validator: CookieValidator | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
 
@@ -331,7 +417,9 @@ def create_app(
             session_store, audit, history_limit=resolved.session_history_limit
         )
         # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
-        chat_channel = channel if channel is not None else _build_channel(resolved)
+        chat_channel = (
+            channel if channel is not None else _build_channel(resolved, secret_store)
+        )
 
         registry: ProviderRegistry | None = None
         llm_client: LLMClient
@@ -416,6 +504,7 @@ def create_app(
         app.state.session_store = session_store
         app.state.llm_registry = registry
         app.state.audit = audit
+        app.state.secret_store = secret_store
         app.state.qq = qq_runtime
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -595,12 +684,96 @@ def create_app(
 
         return await handle_event(runtime=runtime, audit=audit, payload=payload)
 
+    @app.get("/api/alerts")
+    async def read_alerts(
+        request: Request,
+        limit: int = 50,
+        kind: AlertKind | None = None,
+        include_system: bool = False,
+    ) -> AlertsResponse:
+        """捞人/告警记录（桌面端页面 3）：从审计流水派生，按时间倒序.
+
+        `kind` 取 escalation / customization / alert / system；默认不返回 system。
+        """
+        count, alerts = build_alerts(
+            _audit_entries(request),
+            kind=kind,
+            include_system=include_system,
+            limit=limit,
+        )
+        return AlertsResponse(count=count, alerts=[_alert_view(item) for item in alerts])
+
+    @app.get("/api/items/{item_id}")
+    async def get_item(request: Request, item_id: str) -> ItemView:
+        """商品详情只读（桌面端页面 5）：通道拿不到时 404，绝不编造字段."""
+        item = await request.app.state.channel.get_item_info(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="未找到该商品详情")
+        return ItemView(
+            item_id=item.item_id,
+            title=item.title,
+            description=item.description,
+            price=item.price,
+            condition=item.condition,
+            attributes=dict(item.attributes),
+            image_urls=list(item.image_urls),
+        )
+
+    @app.post("/api/rules/reload")
+    async def reload_rules(request: Request) -> RulesReloadResponse:
+        """重新加载 agent/reply-rules.md（桌面端页面 5）：下一次生成即生效."""
+        rules: ReplyRules = load_reply_rules(resolved.reply_rules_path)
+        request.app.state.rules = rules
+        _agent(request).replace_rules(rules)
+        logger.info("回复规则已重载 sha=%s", rules.sha256)
+        return RulesReloadResponse(
+            sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)
+        )
+
+    @app.post("/api/xianyu/login")
+    async def xianyu_login(
+        request: Request, payload: XianyuLoginRequest
+    ) -> XianyuLoginResponse:
+        """首次登录/换 Cookie（桌面端页面 1）：校验通过后写入系统钥匙串.
+
+        真实通道在保存成功后尝试重连；Cookie 只进钥匙串，不回显、不落盘。
+        """
+        try:
+            store = _secret_store(request)
+        except CredentialStoreError as exc:
+            return XianyuLoginResponse(ok=False, message=f"无法访问系统钥匙串：{exc}")
+        outcome: LoginOutcome = await login_with_cookie(
+            payload.cookie, store=store, validator=xianyu_validator
+        )
+        reconnected = False
+        if outcome.ok and resolved.xianyu_backend == "pyxianyu":
+            channel_now = request.app.state.channel
+            try:
+                await channel_now.close()
+                await channel_now.connect()
+                reconnected = bool(getattr(channel_now, "connected", False))
+            except Exception as exc:  # 重连失败不影响"已保存"，前端提示重启
+                logger.warning("登录后重连闲鱼通道失败：%s", type(exc).__name__)
+        return XianyuLoginResponse(
+            ok=outcome.ok,
+            unb_masked=outcome.unb_masked,
+            message=outcome.message,
+            channel_reconnected=reconnected,
+        )
+
     @app.get("/api/xianyu/status")
     async def xianyu_status(request: Request) -> ChannelStatus:
-        channel = request.app.state.channel
+        channel_now = request.app.state.channel
+        try:
+            auth = read_auth_status(_secret_store(request))
+        except CredentialStoreError as exc:
+            auth = AuthStatus(False, None, f"无法访问系统钥匙串：{exc}")
         return ChannelStatus(
             backend=resolved.xianyu_backend,
-            connected=bool(getattr(channel, "connected", False)),
+            connected=bool(getattr(channel_now, "connected", False)),
+            cookie_configured=auth.cookie_configured,
+            unb_masked=auth.unb_masked,
+            auth_detail=auth.detail,
         )
 
     @app.post("/api/simulate/inbound")
