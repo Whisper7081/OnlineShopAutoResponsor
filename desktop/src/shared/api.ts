@@ -1,0 +1,84 @@
+/**
+ * 后端 HTTP 契约（与 service/main.py 的 Pydantic 模型一一对应，以 FastAPI /docs 为准）。
+ * 组件内禁止重新声明这些结构（AGENTS.md §5.2）。
+ */
+
+/** 会话状态取值由后端决定；前端只展示，不做推断（AGENTS.md §11.4）。 */
+export type SessionState = 'auto' | 'paused' | 'closed';
+
+export const SESSION_STATES: readonly SessionState[] = ['auto', 'paused', 'closed'];
+
+/** GET /healthz */
+export interface HealthResponse {
+  status: string;
+  rules_sha256: string;
+  session_backend: string;
+  xianyu_backend: string;
+  llm_active: string;
+  qq_configured: boolean;
+  learning_enabled: boolean;
+}
+
+/** GET /api/sessions 的列表项 */
+export interface SessionListItem {
+  buyer_id: string;
+  state: SessionState;
+  pause_reason: string | null;
+  updated_at: string;
+  message_count: number;
+  last_message: string | null;
+}
+
+/** GET /api/sessions?state=&limit= */
+export interface SessionsResponse {
+  /** 过滤后的总数；sessions 可能被 limit 截断 */
+  count: number;
+  sessions: SessionListItem[];
+}
+
+/** GET /api/sessions/{buyer_id}、POST .../pause */
+export interface SessionView {
+  buyer_id: string;
+  state: SessionState;
+  pause_reason: string | null;
+  messages: string[];
+}
+
+/** POST /api/sessions/{buyer_id}/resume */
+export interface ResumeResponse extends SessionView {
+  history: string[];
+}
+
+/** POST .../pause 请求体 */
+export interface PauseRequest {
+  actor: string;
+  reason: string;
+}
+
+/** POST .../resume 请求体 */
+export interface ResumeRequest {
+  actor: string;
+}
+
+/** GET /api/audit 的条目 */
+export interface AuditEntry {
+  ts: string;
+  event: string;
+  actor: string;
+  target: string;
+  msg_id: string | null;
+  summary: string;
+  result: string;
+  extra: Record<string, unknown>;
+}
+
+/** GET /api/audit?limit=&event=&buyer_id= */
+export interface AuditResponse {
+  /** 过滤后的总条数；entries 按时间倒序且受 limit 截断 */
+  count: number;
+  entries: AuditEntry[];
+}
+
+/** 后端对 limit 的上限（超出由后端截断） */
+export const SESSIONS_MAX_LIMIT = 200;
+export const AUDIT_MAX_LIMIT = 500;

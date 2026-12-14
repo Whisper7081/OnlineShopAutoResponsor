@@ -1,0 +1,26 @@
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
+
+describe('protocol helpers', () => {
+  it('识别需要转发到后端的路径', () => {
+    expect(isBackendPath('/healthz')).toBe(true);
+    expect(isBackendPath('/api')).toBe(true);
+    expect(isBackendPath('/api/sessions')).toBe(true);
+    expect(isBackendPath('/api-docs')).toBe(false);
+    expect(isBackendPath('/index.html')).toBe(false);
+  });
+
+  it('解析渲染产物路径并阻止路径穿越', () => {
+    const root = path.resolve('/app/out/renderer');
+    expect(resolveRendererFile(root, '/')).toBe(path.join(root, 'index.html'));
+    expect(resolveRendererFile(root, '/assets/app.js')).toBe(path.join(root, 'assets', 'app.js'));
+    expect(resolveRendererFile(root, '/../../etc/passwd')).toBeNull();
+    expect(resolveRendererFile(root, '/%2e%2e/secret')).toBeNull();
+    expect(resolveRendererFile(root, '/%E0%A4%A')).toBeNull();
+  });
+
+  it('拼接本机回环后端地址', () => {
+    expect(backendUrl(8000, '/api/audit', '?limit=50')).toBe('http://127.0.0.1:8000/api/audit?limit=50');
+  });
+});

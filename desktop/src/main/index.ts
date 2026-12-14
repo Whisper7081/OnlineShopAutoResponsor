@@ -1,0 +1,151 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, ipcMain, net, protocol, shell } from 'electron';
+import { IPC_CHANNELS, type BackendStatus } from '../shared/ipc';
+import { BackendManager, DEFAULT_BACKEND_OPTIONS } from './backend';
+import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
+import { createNodeBackendDeps } from './nodeProcess';
+import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
+
+const devServerUrl = process.env.ELECTRON_RENDERER_URL;
+const isTrustedSender = makeTrustedSenderCheck(devServerUrl);
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+function resolvePort(): number {
+  // 设置页落地前先读环境变量；之后改为读 userData/config.json（AGENTS.md §12）
+  const port = Number(process.env.BACKEND_PORT ?? '8000');
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8000;
+}
+
+function resolveServiceDir(): string {
+  return process.env.XIANYU_SERVICE_DIR ?? path.resolve(app.getAppPath(), '..', 'service');
+}
+
+const port = resolvePort();
+let mainWindow: BrowserWindow | null = null;
+let backend: BackendManager | null = null;
+let logFile = '';
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 600,
+    title: '闲鱼客服助手',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  // 禁止打开新窗口、禁止导航到外部页面
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isTrustedSender(url)) event.preventDefault();
+  });
+  if (devServerUrl) {
+    void win.loadURL(devServerUrl);
+  } else {
+    void win.loadURL('app://desktop/index.html');
+  }
+  return win;
+}
+
+function registerAppProtocol(): void {
+  const rendererRoot = path.join(__dirname, '../renderer');
+  protocol.handle('app', async (request) => {
+    const url = new URL(request.url);
+    if (url.host !== 'desktop') return new Response(null, { status: 404 });
+    if (isBackendPath(url.pathname)) {
+      // 生产态：/api 与 /healthz 转发到本机后端，渲染进程始终同源请求
+      const init: RequestInit & { duplex?: 'half' } = {
+        method: request.method,
+        headers: request.headers,
+      };
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        init.body = request.body;
+        init.duplex = 'half';
+      }
+      try {
+        return await net.fetch(backendUrl(port, url.pathname, url.search), init);
+      } catch {
+        return new Response(null, { status: 502 });
+      }
+    }
+    const file = resolveRendererFile(rendererRoot, url.pathname);
+    if (!file || !existsSync(file)) return new Response(null, { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+}
+
+function broadcast(status: BackendStatus): void {
+  mainWindow?.webContents.send(IPC_CHANNELS.backendStatusChanged, status);
+}
+
+async function bootstrap(): Promise<void> {
+  registerAppProtocol();
+  logFile = path.join(app.getPath('userData'), 'logs', 'backend.log');
+  backend = new BackendManager(createNodeBackendDeps(resolveServiceDir(), logFile), {
+    port,
+    ...DEFAULT_BACKEND_OPTIONS,
+  });
+  const manager = backend;
+  manager.onChange(broadcast);
+
+  registerIpcHandlers(
+    ipcMain,
+    {
+      [IPC_CHANNELS.backendGetStatus]: async () => ({ ok: true, data: manager.getStatus() }),
+      [IPC_CHANNELS.backendRestart]: async () => ({ ok: true, data: await manager.restart() }),
+      [IPC_CHANNELS.backendOpenLog]: async () => {
+        if (!existsSync(logFile)) return { ok: false, code: 'log_unavailable' };
+        const error = await shell.openPath(logFile);
+        return error ? { ok: false, code: 'log_unavailable' } : { ok: true, data: null };
+      },
+    },
+    isTrustedSender,
+    (channel, error) => console.error(`[ipc] ${channel} 失败`, error),
+  );
+
+  mainWindow = createWindow();
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+  void manager.start();
+  // 外部模式下定期探活，外部后端退出时及时提示
+  setInterval(() => void manager.recheckExternal(), 5000);
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  void app.whenReady().then(bootstrap);
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  let quitting = false;
+  app.on('before-quit', (event) => {
+    if (quitting || !backend) return;
+    quitting = true;
+    event.preventDefault();
+    void backend.stop().finally(() => app.quit());
+  });
+}
