@@ -1,12 +1,15 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, ipcMain, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import { IPC_CHANNELS, type BackendStatus } from '../shared/ipc';
+import { AuthManager } from './auth';
 import { BackendManager, DEFAULT_BACKEND_OPTIONS } from './backend';
+import { ConfigStore } from './configStore';
 import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
 import { createNodeBackendDeps } from './nodeProcess';
 import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
+import { testQqConnection } from './qqTest';
 
 const devServerUrl = process.env.ELECTRON_RENDERER_URL;
 const isTrustedSender = makeTrustedSenderCheck(devServerUrl);
@@ -16,7 +19,6 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function resolvePort(): number {
-  // 设置页落地前先读环境变量；之后改为读 userData/config.json（AGENTS.md §12）
   const port = Number(process.env.BACKEND_PORT ?? '8000');
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8000;
 }
@@ -93,11 +95,16 @@ function broadcast(status: BackendStatus): void {
 
 async function bootstrap(): Promise<void> {
   registerAppProtocol();
-  logFile = path.join(app.getPath('userData'), 'logs', 'backend.log');
-  backend = new BackendManager(createNodeBackendDeps(resolveServiceDir(), logFile), {
-    port,
-    ...DEFAULT_BACKEND_OPTIONS,
-  });
+  const userDataDir = app.getPath('userData');
+  logFile = path.join(userDataDir, 'logs', 'backend.log');
+
+  const configStore = new ConfigStore(userDataDir, safeStorage);
+  const auth = new AuthManager(configStore);
+
+  backend = new BackendManager(
+    createNodeBackendDeps(resolveServiceDir(), logFile, () => configStore.toBackendEnv()),
+    { port, ...DEFAULT_BACKEND_OPTIONS },
+  );
   const manager = backend;
   manager.onChange(broadcast);
 
@@ -110,6 +117,32 @@ async function bootstrap(): Promise<void> {
         if (!existsSync(logFile)) return { ok: false, code: 'log_unavailable' };
         const error = await shell.openPath(logFile);
         return error ? { ok: false, code: 'log_unavailable' } : { ok: true, data: null };
+      },
+      [IPC_CHANNELS.authGetStatus]: async () => ({ ok: true, data: auth.getStatus() }),
+      [IPC_CHANNELS.authSetup]: async (password) => auth.setup(password),
+      [IPC_CHANNELS.authVerify]: async (password) => auth.verify(password),
+      [IPC_CHANNELS.authChangePassword]: async (token, currentPassword, newPassword) =>
+        auth.changePassword(token, currentPassword, newPassword),
+      [IPC_CHANNELS.authLogout]: async (token) => {
+        auth.logout(token);
+        return { ok: true, data: null };
+      },
+      [IPC_CHANNELS.configRead]: async (token) => {
+        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
+        return { ok: true, data: configStore.readSnapshot() };
+      },
+      [IPC_CHANNELS.configSave]: async (token, payload) => {
+        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
+        return { ok: true, data: configStore.save(payload) };
+      },
+      [IPC_CHANNELS.configTestQq]: async (token, request) => {
+        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
+        const saved = configStore.readConfig();
+        const appId = request?.appId?.trim() || saved.qqBotAppId;
+        const secret = request?.secret?.trim() || configStore.getQqBotSecret();
+        const tokenUrl = request?.tokenUrl?.trim() || saved.qqTokenUrl;
+        const result = await testQqConnection({ appId, secret, tokenUrl });
+        return { ok: true, data: result };
       },
     },
     isTrustedSender,

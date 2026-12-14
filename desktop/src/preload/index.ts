@@ -1,4 +1,12 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type {
+  AuthSession,
+  AuthStatus,
+  ConfigSavePayload,
+  ConfigSnapshot,
+  TestQqRequest,
+  TestQqResult,
+} from '../shared/config';
 import { IPC_CHANNELS, type BackendStatus, type DesktopAPI, type IpcResult } from '../shared/ipc';
 
 /**
@@ -18,6 +26,35 @@ const desktopAPI: DesktopAPI = {
         ipcRenderer.removeListener(IPC_CHANNELS.backendStatusChanged, wrapped);
       };
     },
+  },
+  auth: {
+    getStatus: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.authGetStatus) as Promise<IpcResult<AuthStatus>>,
+    setup: (password: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authSetup, password) as Promise<IpcResult<AuthSession>>,
+    verify: (password: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authVerify, password) as Promise<IpcResult<AuthSession>>,
+    changePassword: (token: string, currentPassword: string, newPassword: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.authChangePassword,
+        token,
+        currentPassword,
+        newPassword,
+      ) as Promise<IpcResult<null>>,
+    logout: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authLogout, token) as Promise<IpcResult<null>>,
+  },
+  config: {
+    read: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.configRead, token) as Promise<IpcResult<ConfigSnapshot>>,
+    save: (token: string, payload: ConfigSavePayload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.configSave, token, payload) as Promise<
+        IpcResult<ConfigSnapshot>
+      >,
+    testQq: (token: string, request?: TestQqRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.configTestQq, token, request) as Promise<
+        IpcResult<TestQqResult>
+      >,
   },
 };
 

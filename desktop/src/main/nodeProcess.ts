@@ -4,7 +4,11 @@ import path from 'node:path';
 import type { BackendDeps, ManagedProcess } from './backend';
 
 /** 真实子进程适配：`uv run uvicorn main:app --host 127.0.0.1 --port <port>`（AGENTS.md §11.2） */
-export function createNodeBackendDeps(serviceDir: string, logFile: string): BackendDeps {
+export function createNodeBackendDeps(
+  serviceDir: string,
+  logFile: string,
+  getExtraEnv: () => Record<string, string> = () => ({}),
+): BackendDeps {
   mkdirSync(path.dirname(logFile), { recursive: true });
   const logStream: WriteStream = createWriteStream(logFile, { flags: 'a', encoding: 'utf8' });
 
@@ -12,13 +16,14 @@ export function createNodeBackendDeps(serviceDir: string, logFile: string): Back
 
   return {
     spawn(port: number): ManagedProcess {
+      // 主进程把 config.json + safeStorage 解密后的值在内存中作为环境变量注入（AGENTS.md §12）
+      const extraEnv = getExtraEnv();
       const child = spawnChild(
         'uv',
         ['run', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', String(port)],
         {
           cwd: serviceDir,
-          // 目前继承当前环境；设置页落地后由主进程把 config.json + safeStorage 解密值注入（AGENTS.md §12）
-          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+          env: { ...process.env, ...extraEnv, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
           windowsHide: true,
           shell: false,
         },

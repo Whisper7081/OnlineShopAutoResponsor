@@ -1,0 +1,91 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  ConfigStore,
+  ConfigValidationError,
+  StorageUnavailableError,
+  type SecretCipher,
+} from './configStore';
+
+function createFakeCipher(available = true): SecretCipher {
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (plain) => Buffer.from(`enc:${plain}`, 'utf8'),
+    decryptString: (buf) => {
+      const text = buf.toString('utf8');
+      if (!text.startsWith('enc:')) throw new Error('bad cipher');
+      return text.slice(4);
+    },
+  };
+}
+
+describe('ConfigStore', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(path.join(os.tmpdir(), 'xianyu-cfg-'));
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('保存非敏感配置与加密密钥，明文密钥不出现在 config.json 且不回显', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const snapshot = store.save({
+      config: {
+        llmBaseUrl: 'https://api.deepseek.com/v1',
+        llmModel: 'deepseek-chat',
+        qqBotAppId: '10001',
+        qqWsEnabled: true,
+        dailySummaryAt: '22:00',
+      },
+      secrets: {
+        llmApiKey: 'sk-secret-123',
+        qqBotSecret: 'qq-secret-456',
+      },
+    });
+
+    expect(snapshot.config.llmModel).toBe('deepseek-chat');
+    expect(snapshot.secrets).toEqual({
+      llmApiKeyConfigured: true,
+      qqBotSecretConfigured: true,
+    });
+
+    const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
+    expect(rawConfig).not.toContain('sk-secret-123');
+    expect(rawConfig).not.toContain('qq-secret-456');
+
+    const env = store.toBackendEnv();
+    expect(env.LLM_API_KEY).toBe('sk-secret-123');
+    expect(env.QQ_BOT_SECRET).toBe('qq-secret-456');
+    expect(env.QQ_WS_ENABLED).toBe('true');
+    expect(env.DAILY_SUMMARY_AT).toBe('22:00');
+  });
+
+  it('密钥留空保存时保留既有密钥', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    store.save({ config: {}, secrets: { llmApiKey: 'sk-keep' } });
+    const next = store.save({
+      config: { llmModel: 'gpt-4o-mini' },
+      secrets: { llmApiKey: '' },
+    });
+    expect(next.secrets.llmApiKeyConfigured).toBe(true);
+    expect(store.toBackendEnv().LLM_API_KEY).toBe('sk-keep');
+  });
+
+  it('安全存储不可用时拒绝写入密钥', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher(false));
+    expect(() => store.save({ config: {}, secrets: { llmApiKey: 'sk-1' } })).toThrow(
+      StorageUnavailableError,
+    );
+  });
+
+  it('非法配置字段抛出 ConfigValidationError', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    expect(() => store.save({ config: { dailySummaryAt: '25:99' } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { maxReplyChars: 5 } })).toThrow(ConfigValidationError);
+  });
+});

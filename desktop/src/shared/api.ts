@@ -82,3 +82,27 @@ export interface AuditResponse {
 /** 后端对 limit 的上限（超出由后端截断） */
 export const SESSIONS_MAX_LIMIT = 200;
 export const AUDIT_MAX_LIMIT = 500;
+
+/** GET /api/llm/providers */
+export interface ProviderStatusView {
+  name: string;
+  model: string;
+  active: boolean;
+  failures: number;
+  last_error: string | null;
+}
+
+export interface ProvidersResponse {
+  active: string;
+  providers: ProviderStatusView[];
+}
+
+/** GET /api/qq/status */
+export interface QqStatusResponse {
+  configured: boolean;
+  admin_count: number;
+  ws_enabled: boolean;
+  ws_connected: boolean;
+  last_ws_event_at: string | null;
+  last_ws_error: string | null;
+}

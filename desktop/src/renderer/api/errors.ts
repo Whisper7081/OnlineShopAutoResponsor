@@ -52,9 +52,19 @@ const IPC_MESSAGES: Record<IpcErrorCode, string> = {
   invalid_args: '请求参数不合法',
   forbidden_sender: '当前页面无权执行此操作',
   log_unavailable: '暂无后端日志可打开',
+  unauthorized: '会话已过期，请重新验证管理密码',
+  invalid_password: '密码错误',
+  password_already_set: '管理密码已设置，请直接验证',
+  password_not_set: '尚未设置管理密码',
+  password_too_short: '密码长度不能少于 6 位',
+  locked: '密码错误次数过多，请稍后重试',
+  storage_unavailable: '系统安全存储不可用，无法读写敏感配置',
   internal: '操作失败，请稍后重试',
 };
 
-export function ipcErrorMessage(code: IpcErrorCode): string {
+export function ipcErrorMessage(code: IpcErrorCode, retryAfterSeconds?: number): string {
+  if (code === 'locked' && retryAfterSeconds && retryAfterSeconds > 0) {
+    return `已锁定，请 ${retryAfterSeconds} 秒后重试`;
+  }
   return IPC_MESSAGES[code];
 }

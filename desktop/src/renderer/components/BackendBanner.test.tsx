@@ -32,6 +32,18 @@ describe('BackendBanner', () => {
         openLog,
         onStatusChange: () => () => undefined,
       },
+      auth: {
+        getStatus: vi.fn(),
+        setup: vi.fn(),
+        verify: vi.fn(),
+        changePassword: vi.fn(),
+        logout: vi.fn(),
+      },
+      config: {
+        read: vi.fn(),
+        save: vi.fn(),
+        testQq: vi.fn(),
+      },
     };
   });
 

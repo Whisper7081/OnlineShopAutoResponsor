@@ -7,6 +7,7 @@ import Toaster from './Toaster';
 const NAV_ITEMS = [
   { to: '/sessions', label: '会话监控' },
   { to: '/audit', label: '审计日志' },
+  { to: '/settings', label: '系统设置' },
 ];
 
 export default function Layout() {

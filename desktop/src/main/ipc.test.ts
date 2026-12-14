@@ -25,6 +25,14 @@ function makeHandlers(overrides: Partial<IpcHandlers> = {}): IpcHandlers {
     [IPC_CHANNELS.backendGetStatus]: vi.fn(async () => ({ ok: true as const, data: 'ok' })),
     [IPC_CHANNELS.backendRestart]: vi.fn(async () => ({ ok: true as const, data: 'restarted' })),
     [IPC_CHANNELS.backendOpenLog]: vi.fn(async () => ({ ok: true as const, data: null })),
+    [IPC_CHANNELS.authGetStatus]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authSetup]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authVerify]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authChangePassword]: vi.fn(async () => ({ ok: true as const, data: null })),
+    [IPC_CHANNELS.authLogout]: vi.fn(async () => ({ ok: true as const, data: null })),
+    [IPC_CHANNELS.configRead]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.configSave]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.configTestQq]: vi.fn(async () => ({ ok: true as const, data: {} })),
     ...overrides,
   };
 }
