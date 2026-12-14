@@ -12,7 +12,7 @@
 | 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
 | 桌面端（Electron UI） | ⬜ 尚未初始化（P1） |
 | 每日总结 / 话术学习 / 客户档案（`service/learning/`） | ✅ 已实现（数据只落本地 `service/data/learning/`；每天 `DAILY_SUMMARY_AT` 自动总结，话术过护栏后**直接生效**） |
-| 异常识别 / 看板抓取（`service/monitor/`） | ⬜ 未实现（P2） |
+| 异常识别 / 议价频率 / 高频问题聚合（`service/monitor/`） | ✅ 已实现（仅告警 / 只读；看板抓取仍属 P3） |
 | 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（原图直发、**不限文件大小**）；闲鱼推送里的图片 URL 已做尽力提取，真实报文字段待样本校验 |
 
 ## 它能做什么
@@ -186,7 +186,7 @@ xianyu-custom-agent/
 │   ├── session/           # 会话状态机（memory / Redis）
 │   ├── qq/                # QQ Bot：token、发送、指令、WS 网关、通知、事件接入
 │   ├── learning/          # 每日总结、话术库、客户档案（本地文件，不进仓库）
-│   ├── monitor/           # 异常识别、每日总结、看板抓取（P2，当前为空）
+│   ├── monitor/           # 经营侧监控：异常识别、议价频率、高频问题聚合（P2；看板抓取 P3）
 │   ├── scripts/           # 自检/登录脚本（qq_check / xianyu_login / xianyu_probe / llm_check）
 │   └── main.py
 ├── desktop/               # Electron + React（尚未初始化，规范见 AGENTS.md §11）

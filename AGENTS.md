@@ -17,8 +17,8 @@
     - `service/core/` — 跨层协议与基础件：`audit.py`（审计）、`notify.py`（通知协议）、`chat.py`（群答疑协议）、`context.py`（上下文协议）、`intent.py`（意图协议）
     - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
     - `service/learning/` — 每日总结、话术库、客户档案（本地文件；说明见 `docs/learning.md`）
-    - `service/monitor/` — 异常识别、看板抓取（**当前为空，P2**）
-    - `service/tests/` — pytest（当前 517 passed / 1 skipped，含 QQ、learning 与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
+    - `service/monitor/` — 经营侧监控：异常识别（退款不退货/虚假物流/辱骂骚扰/脱离平台，仅告警不处置）、议价频率告警、高频问题聚合（本地流水只读统计）；看板抓取仍属 P3
+    - `service/tests/` — pytest（当前 540 passed / 1 skipped，含 QQ、learning、monitor 与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
     - `service/scripts/` — 登录 / 自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
   - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
@@ -282,7 +282,7 @@ desktop/
 |---|---|---|---|
 | 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（**已有**，返回 `cookie_configured`/`unb_masked`/`auth_detail`）；`POST /api/xianyu/login`（**已有**：粘贴 Cookie → 真实校验 → 写钥匙串） | 后端可用；Cookie 过期时间/登出接口仍待补，桌面端页面待做 |
 | 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**已有**，支持 `state`/`limit`）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 列表、详情与操作均可用 |
-| 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts?kind=&limit=&include_system=`（**已有**，从审计派生 `escalation`/`customization`/`alert`/`system`）；`GET /api/audit?event=...`（已有）；`service/monitor/` 尚未实现 | 后端可用；异常识别规则本身仍属 P2 |
+| 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts?kind=&limit=&include_system=`（**已有**，从审计派生 `escalation`/`customization`/`alert`/`system`，含监控告警 `monitor.alert`）；`GET /api/audit?event=...`（已有）；`GET /api/monitor/questions?days=&limit=&item_id=`（**已有**，高频问题只读聚合与规则/商品缺口） | 后端可用；异常识别/议价频率/高频问题已实现（监控只告警不处置） |
 | 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**已有**） | 配置可做；审计已有 |
 | 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**已有**，404 = 拿不到）、`POST /api/rules/reload`（**已有**，返回新 `sha256`）、`GET /healthz`（已有，返回 `rules_sha256`） | 后端可用 |
 | 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 后端可用，桌面端待做 |
@@ -377,7 +377,8 @@ desktop/
 | POST | `/api/sessions/{buyer_id}/pause` | 暂停自动回复（409 = 状态冲突） | 一键暂停 |
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复并返回最近历史（409 = 非 paused） | 一键恢复 |
 | GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询（时间倒序；`event` 精确匹配，`buyer_id` 匹配 `target`/`actor`；`count` 为总数） | 告警 / 审计页 |
-| GET | `/api/alerts?limit=&kind=&include_system=` | 捞人/告警记录（从审计派生：`escalation`/`customization`/`alert`/`system`；时间倒序；`count` 为过滤后总数，默认不含 `system`） | 告警与捞人页 |
+| GET | `/api/alerts?limit=&kind=&include_system=` | 捞人/告警记录（从审计派生：`escalation`/`customization`/`alert`/`system`；`monitor.alert` 归入 `alert`；时间倒序；`count` 为过滤后总数，默认不含 `system`） | 告警与捞人页 |
+| GET | `/api/monitor/questions?days=&limit=&item_id=` | 高频问题只读聚合：从本地互动流水统计 buyer 提问，按主题检查 `reply-rules.md` 与（可选）商品详情覆盖缺口；`days` ≤ 30、`limit` ≤ 100；`item_found=false` 表示通道拿不到商品详情 | 经营分析 / 规则缺口排查（只读，不写数据、不触发处置） |
 | GET | `/api/learning/profiles` | 客户档案列表（`received_at`、`days_since_received`、`deletable`） | 客户档案 / 清理提示 |
 | POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记「已确认收货」 | 客户档案 |
 | DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案（404 = 不存在；**删除由人工触发**） | 客户档案清理 |

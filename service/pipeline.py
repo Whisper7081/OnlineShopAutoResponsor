@@ -27,6 +27,7 @@ from core.audit import AuditEntry, AuditSink
 from core.learning import JournalSink
 from core.notify import CustomizationNotice, EscalationNotice, Notifier
 from learning.playbook import Playbook
+from monitor.service import MonitorService
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, ChatRole, SessionState
 from session.store import SessionStore
@@ -109,6 +110,7 @@ class SupportAgent:
         item_tracker: ItemTracker | None = None,
         playbook: Playbook | None = None,
         journal: JournalSink | None = None,
+        monitor: MonitorService | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -122,6 +124,7 @@ class SupportAgent:
         self._item_tracker = item_tracker
         self._playbook = playbook
         self._journal = journal
+        self._monitor = monitor
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -153,11 +156,13 @@ class SupportAgent:
             self._log("message.duplicate", inbound, result="duplicate", summary="重复消息已忽略")
             return PipelineOutcome(OutcomeStatus.DUPLICATE)
 
+        # 经营侧监控：只告警、不改会话状态；异常不得影响自动回复主链路
+        await self._observe_monitor(inbound)
+
         self._record_journal(
             inbound,
             role="buyer",
-            text=inbound.text or ("[图片]" if inbound.image_urls else "")
-            or "[附件]",
+            text=inbound.text or ("[图片]" if inbound.image_urls else "") or "[附件]",
             kind="customization" if inbound.wants_customization else "message",
         )
 
@@ -211,6 +216,27 @@ class SupportAgent:
             if playbook_section:
                 system = f"{system}\n\n{playbook_section}"
         return await self._llm.complete(system=system, turns=turns)
+
+    # ------------------------------------------------------------------ 监控
+    async def _observe_monitor(self, inbound: InboundMessage) -> None:
+        """把入站消息交给经营侧监控；任何监控异常只记审计，不影响回复链路。"""
+        if self._monitor is None:
+            return
+        try:
+            await self._monitor.observe(
+                buyer_id=inbound.buyer_id,
+                buyer_nick=inbound.buyer_nick,
+                msg_id=inbound.msg_id,
+                text=inbound.text,
+                item_id=inbound.item_id,
+            )
+        except Exception as exc:  # 监控是旁路能力，绝不允许拖垮主链路
+            self._log(
+                "monitor.error",
+                inbound,
+                result="error",
+                summary=f"{type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
+            )
 
     # ------------------------------------------------------------------ 发送
     async def _send(
@@ -306,15 +332,11 @@ class SupportAgent:
             )
 
     # ------------------------------------------------------------------ 工具
-    def _record_journal(
-        self, inbound: InboundMessage, *, role: str, text: str, kind: str
-    ) -> None:
+    def _record_journal(self, inbound: InboundMessage, *, role: str, text: str, kind: str) -> None:
         if self._journal is None:
             return
         try:
-            self._journal.record(
-                buyer_id=inbound.buyer_id, role=role, text=text, kind=kind
-            )
+            self._journal.record(buyer_id=inbound.buyer_id, role=role, text=text, kind=kind)
         except Exception as exc:  # 学习落盘失败不得打断主链路
             self._log(
                 "learning.error",

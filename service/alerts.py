@@ -29,6 +29,8 @@ _SYSTEM_EVENTS: frozenset[str] = frozenset(
         "qq.token.failed",
         "qq.ws.error",
         "qq.ws.session_invalid",
+        "monitor.error",
+        "monitor.notify.error",
     }
 )
 
@@ -57,6 +59,8 @@ def classify(entry: AuditEntry) -> AlertKind | None:
     event = entry.event
     if event == "agent.escalated":
         return AlertKind.ESCALATION
+    if event == "monitor.alert":
+        return AlertKind.ALERT
     if event in _NOTIFY_EVENTS:
         kind = entry.extra.get("kind")
         if kind == "customization":

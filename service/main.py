@@ -37,6 +37,16 @@ from learning import (
     Playbook,
 )
 from learning.models import BuyerProfile
+from monitor.questions import (
+    MAX_DAYS as MONITOR_MAX_DAYS,
+)
+from monitor.questions import (
+    MAX_LIMIT as MONITOR_MAX_LIMIT,
+)
+from monitor.questions import (
+    build_question_report,
+)
+from monitor.service import MonitorService
 from pipeline import OutcomeStatus, SupportAgent
 from qq.client import QQBotClient
 from qq.events import VALIDATION_OP
@@ -106,6 +116,35 @@ class AlertsResponse(BaseModel):
     # count 为过滤后总条数；alerts 按时间倒序且受 limit 截断
     count: int
     alerts: list[AlertItemView] = Field(default_factory=list)
+
+
+class MonitorQuestionView(BaseModel):
+    question: str
+    count: int
+    buyer_count: int
+    last_seen: str = ""
+    topics: list[str] = Field(default_factory=list)
+
+
+class MonitorTopicView(BaseModel):
+    topic: str
+    question_count: int
+    rules_covered: bool
+    item_covered: bool | None = None
+    gap: bool = False
+
+
+class MonitorQuestionsResponse(BaseModel):
+    # 只读聚合：来源为本地互动流水；days/limit 已按后端上下限钳制
+    days: int
+    scanned_messages: int
+    question_messages: int
+    questions: list[MonitorQuestionView] = Field(default_factory=list)
+    topics: list[MonitorTopicView] = Field(default_factory=list)
+    gaps: list[MonitorTopicView] = Field(default_factory=list)
+    item_id: str | None = None
+    item_found: bool | None = None
+    generated_at: str
 
 
 class ItemView(BaseModel):
@@ -323,9 +362,7 @@ def _build_store(settings: Settings) -> SessionStore:
     return InMemorySessionStore()
 
 
-def _build_channel(
-    settings: Settings, secret_store: SecretStore | None = None
-) -> XianyuChannel:
+def _build_channel(settings: Settings, secret_store: SecretStore | None = None) -> XianyuChannel:
     """按配置选择通道：mock（默认）或 pyxianyu 真实通道。"""
     if settings.xianyu_backend == "pyxianyu":
         from xianyu.pyxianyu_channel import PyxianyuChannel
@@ -413,13 +450,9 @@ def create_app(
 
         audit = JsonlAuditLog(resolved.audit_log_path)
         session_store = store if store is not None else _build_store(resolved)
-        machine = SessionMachine(
-            session_store, audit, history_limit=resolved.session_history_limit
-        )
+        machine = SessionMachine(session_store, audit, history_limit=resolved.session_history_limit)
         # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
-        chat_channel = (
-            channel if channel is not None else _build_channel(resolved, secret_store)
-        )
+        chat_channel = channel if channel is not None else _build_channel(resolved, secret_store)
 
         registry: ProviderRegistry | None = None
         llm_client: LLMClient
@@ -477,9 +510,7 @@ def create_app(
             max_reply_chars=resolved.max_reply_chars,
         )
         summary_job = (
-            DailySummaryJob(
-                summarizer=summarizer, audit=audit, at=resolved.daily_summary_at
-            )
+            DailySummaryJob(summarizer=summarizer, audit=audit, at=resolved.daily_summary_at)
             if resolved.learning_enabled
             else None
         )
@@ -496,6 +527,12 @@ def create_app(
             chat_responder=chat_responder,
             journal=recorder,
         )
+        # 经营侧监控（异常识别 / 议价频率 / 高频问题）：只告警，不自动处置
+        monitor_service = MonitorService(
+            audit=audit,
+            notifier=qq_runtime.notifier if qq_runtime is not None else None,
+            journal_reader=learning_store,
+        )
         await chat_channel.connect()
 
         app.state.rules = rules
@@ -506,6 +543,7 @@ def create_app(
         app.state.audit = audit
         app.state.secret_store = secret_store
         app.state.qq = qq_runtime
+        app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
         app.state.summarizer = summarizer
@@ -522,6 +560,7 @@ def create_app(
             item_tracker=item_tracker,
             playbook=playbook,
             journal=recorder,
+            monitor=monitor_service,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(
@@ -703,6 +742,83 @@ def create_app(
         )
         return AlertsResponse(count=count, alerts=[_alert_view(item) for item in alerts])
 
+    @app.get("/api/monitor/questions")
+    async def monitor_questions(
+        request: Request,
+        days: int = 7,
+        limit: int = 20,
+        item_id: str | None = None,
+    ) -> MonitorQuestionsResponse:
+        """高频问题聚合（只读）：从本地互动流水统计买家提问，反挖规则/商品详情缺口.
+
+        `days` 钳制到 [1, 30]，`limit` 钳制到 [1, 100]；传入 `item_id` 时附带检查
+        商品详情是否覆盖对应主题（拿不到详情则 `item_found=false`，不编造字段）。
+        """
+        store = _learning_store(request)
+        rules = cast(ReplyRules, request.app.state.rules)
+        item_text: str | None = None
+        item_found: bool | None = None
+        if item_id:
+            item = await request.app.state.channel.get_item_info(item_id)
+            item_found = item is not None
+            if item is not None:
+                parts = [
+                    item.title,
+                    item.description,
+                    item.condition,
+                    item.price,
+                    *item.attributes.keys(),
+                    *item.attributes.values(),
+                    *item.image_urls,
+                ]
+                item_text = "\n".join(part for part in parts if part)
+        report = build_question_report(
+            store,
+            days=max(1, min(days, MONITOR_MAX_DAYS)),
+            limit=max(1, min(limit, MONITOR_MAX_LIMIT)),
+            rules_text=rules.text,
+            item_text=item_text,
+            now=datetime.now(),
+        )
+        return MonitorQuestionsResponse(
+            days=report.days,
+            scanned_messages=report.scanned_messages,
+            question_messages=report.question_messages,
+            questions=[
+                MonitorQuestionView(
+                    question=item.question,
+                    count=item.count,
+                    buyer_count=item.buyer_count,
+                    last_seen=item.last_seen,
+                    topics=list(item.topics),
+                )
+                for item in report.questions
+            ],
+            topics=[
+                MonitorTopicView(
+                    topic=stat.topic,
+                    question_count=stat.question_count,
+                    rules_covered=stat.rules_covered,
+                    item_covered=stat.item_covered,
+                    gap=stat.gap,
+                )
+                for stat in report.topics
+            ],
+            gaps=[
+                MonitorTopicView(
+                    topic=stat.topic,
+                    question_count=stat.question_count,
+                    rules_covered=stat.rules_covered,
+                    item_covered=stat.item_covered,
+                    gap=stat.gap,
+                )
+                for stat in report.gaps
+            ],
+            item_id=item_id or None,
+            item_found=item_found,
+            generated_at=report.generated_at,
+        )
+
     @app.get("/api/items/{item_id}")
     async def get_item(request: Request, item_id: str) -> ItemView:
         """商品详情只读（桌面端页面 5）：通道拿不到时 404，绝不编造字段."""
@@ -731,9 +847,7 @@ def create_app(
         )
 
     @app.post("/api/xianyu/login")
-    async def xianyu_login(
-        request: Request, payload: XianyuLoginRequest
-    ) -> XianyuLoginResponse:
+    async def xianyu_login(request: Request, payload: XianyuLoginRequest) -> XianyuLoginResponse:
         """首次登录/换 Cookie（桌面端页面 1）：校验通过后写入系统钥匙串.
 
         真实通道在保存成功后尝试重连；Cookie 只进钥匙串，不回显、不落盘。
@@ -826,18 +940,14 @@ def create_app(
             sessions = [item for item in sessions if item.state.value == state]
         sessions.sort(key=lambda item: item.updated_at, reverse=True)
         capped = sessions[: max(1, min(limit, 200))]
-        return SessionsResponse(
-            count=len(sessions), sessions=[_list_item(item) for item in capped]
-        )
+        return SessionsResponse(count=len(sessions), sessions=[_list_item(item) for item in capped])
 
     @app.get("/api/sessions/{buyer_id}")
     async def get_session(request: Request, buyer_id: str) -> SessionView:
         return _view(await _machine(request).get(buyer_id))
 
     @app.post("/api/sessions/{buyer_id}/pause")
-    async def pause_session(
-        request: Request, buyer_id: str, payload: PauseRequest
-    ) -> SessionView:
+    async def pause_session(request: Request, buyer_id: str, payload: PauseRequest) -> SessionView:
         try:
             session = await _machine(request).pause(
                 buyer_id, reason=payload.reason, actor=payload.actor
