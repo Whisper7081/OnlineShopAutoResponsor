@@ -1,5 +1,5 @@
 /**
- * 桌面端配置与密钥契约（AGENTS.md §11.6 / §12）。
+ * 桌面端配置与密钥契约（AGENTS.md §11.6 / §12，与 service/config.py 全量对齐）。
  * - 非敏感项存 userData/config.json；
  * - 敏感项（LLM API Key、QQ Bot Secret、管理密码哈希）经 safeStorage 加密落盘；
  * - 渲染进程永远拿不到密钥明文，只看到 `llmApiKeyConfigured` / `qqBotSecretConfigured`。
@@ -9,44 +9,97 @@ export type XianyuBackendOption = 'mock' | 'pyxianyu';
 export type SessionBackendOption = 'memory' | 'redis';
 
 export interface AppConfig {
-  // LLM 配置
+  // ---- LLM 配置 ----
   llmBaseUrl: string;
   llmModel: string;
-  // QQ Bot 配置（无独立 Token，AppSecret 同时用于取 access_token 与回调签名）
+  llmTimeoutSeconds: number;
+  llmExtraBody: string;
+  llmProvidersJson: string;
+  llmProvider: string;
+
+  // ---- QQ Bot 配置（无独立 Token，AppSecret 同时用于取 access_token 与回调签名） ----
   qqBotAppId: string;
   qqTargetGroupOpenid: string;
   qqAdminUserIds: string;
+  qqApiBase: string;
   qqTokenUrl: string;
   qqWsEnabled: boolean;
+  qqWsUrl: string;
+  qqWsIntents: number;
+  qqMaxSendAttempts: number;
+  qqSendTimeoutSeconds: number;
+  qqNotifyTextLimit: number;
   qqNlEnabled: boolean;
+  qqNlConfirmTtlSeconds: number;
   qqChatEnabled: boolean;
   qqChatContextEnabled: boolean;
-  // 通用配置
+  qqChatMaxChars: number;
+  qqChatMinIntervalSeconds: number;
+  qqChatGroupPerMinute: number;
+
+  // ---- 通用 / 拟人化 / 学习 / 路径配置 ----
   xianyuBackend: XianyuBackendOption;
   sessionBackend: SessionBackendOption;
   redisUrl: string;
+  sessionHistoryLimit: number;
   dailySummaryAt: string;
   learningEnabled: boolean;
+  playbookMaxEntries: number;
+  playbookInjectChars: number;
   maxReplyChars: number;
+  humanlikeTypingEnabled: boolean;
+  humanlikeMsPerChar: number;
+  humanlikeMinDelayMs: number;
+  humanlikeMaxDelayMs: number;
+  /** 可选自定义路径：留空则使用默认路径（打包态默认落在 userData） */
+  replyRulesPath: string;
+  auditLogPath: string;
+  learningDataDir: string;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
-  llmBaseUrl: '',
+  llmBaseUrl: 'https://api.deepseek.com/v1',
   llmModel: 'deepseek-flash',
+  llmTimeoutSeconds: 30,
+  llmExtraBody: '{"thinking": {"type": "disabled"}}',
+  llmProvidersJson: '',
+  llmProvider: '',
+
   qqBotAppId: '',
   qqTargetGroupOpenid: '',
   qqAdminUserIds: '',
+  qqApiBase: 'https://api.sgroup.qq.com',
   qqTokenUrl: 'https://bots.qq.com/app/getAppAccessToken',
   qqWsEnabled: false,
+  qqWsUrl: 'wss://api.sgroup.qq.com/websocket',
+  qqWsIntents: 1 << 25,
+  qqMaxSendAttempts: 3,
+  qqSendTimeoutSeconds: 10,
+  qqNotifyTextLimit: 800,
   qqNlEnabled: false,
+  qqNlConfirmTtlSeconds: 120,
   qqChatEnabled: false,
   qqChatContextEnabled: false,
+  qqChatMaxChars: 300,
+  qqChatMinIntervalSeconds: 5,
+  qqChatGroupPerMinute: 20,
+
   xianyuBackend: 'mock',
   sessionBackend: 'memory',
   redisUrl: 'redis://127.0.0.1:6379/0',
+  sessionHistoryLimit: 10,
   dailySummaryAt: '23:30',
-  learningEnabled: false,
+  learningEnabled: true,
+  playbookMaxEntries: 60,
+  playbookInjectChars: 700,
   maxReplyChars: 200,
+  humanlikeTypingEnabled: true,
+  humanlikeMsPerChar: 40,
+  humanlikeMinDelayMs: 400,
+  humanlikeMaxDelayMs: 4000,
+  replyRulesPath: '',
+  auditLogPath: '',
+  learningDataDir: '',
 };
 
 export interface SecretStatus {

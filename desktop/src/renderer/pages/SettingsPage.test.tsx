@@ -167,6 +167,32 @@ describe('SettingsPage & PasswordGate', () => {
     expect(screen.getByLabelText(/自动回复频率上限/)).toBeDisabled();
   });
 
+  it('保存并重启后端在确认后依次保存并触发重启', async () => {
+    vi.mocked(api.backend.restart).mockResolvedValue({
+      ok: true,
+      data: {
+        phase: 'ready',
+        mode: 'managed',
+        port: 8000,
+        message: '本地服务已就绪',
+        exitCode: null,
+        updatedAt: '2026-12-14T10:00:00Z',
+      },
+    });
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('button', { name: '保存并重启后端' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认保存并重启' }),
+    );
+    expect(api.config.save).toHaveBeenCalledTimes(1);
+    expect(api.backend.restart).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('配置已保存，本地服务已重启生效')).toBeInTheDocument();
+  });
+
   it('失焦超过 10 分钟或卸载页面时注销 token 回到密码门', async () => {
     let now = 10_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);

@@ -24,6 +24,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
   const [session, setSession] = useState<SessionView | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<PendingAction>(null);
+  const [pauseReason, setPauseReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(
@@ -53,7 +54,9 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
     setSubmitting(true);
     try {
       if (pending === 'pause') {
-        setSession(await pauseSession(buyerId, { actor: ACTOR, reason: 'manual' }));
+        const reason = pauseReason.trim() || 'manual';
+        setSession(await pauseSession(buyerId, { actor: ACTOR, reason }));
+        setPauseReason('');
         toast.success('已暂停自动回复，后续消息只记录不回复');
       } else {
         const result = await resumeSession(buyerId, { actor: ACTOR });
@@ -114,11 +117,20 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
           <p className="text-sm text-slate-400">暂无消息</p>
         )}
         <ul className="space-y-2">
-          {session?.messages.map((message, index) => (
-            <li key={`${index}-${message}`} className="rounded bg-slate-50 px-2 py-1 text-sm">
-              {message}
-            </li>
-          ))}
+          {session?.messages.map((message, index) => {
+            const isHuman = message.startsWith('human:');
+            const isAgent = message.startsWith('agent:');
+            const rowClass = isHuman
+              ? 'border border-amber-200 bg-amber-50 text-amber-950'
+              : isAgent
+                ? 'border border-sky-100 bg-sky-50 text-slate-800'
+                : 'bg-slate-50 text-slate-800';
+            return (
+              <li key={`${index}-${message}`} className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}>
+                {message}
+              </li>
+            );
+          })}
         </ul>
       </div>
       <ConfirmDialog
@@ -127,11 +139,28 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
         confirmLabel={pending === 'pause' ? '确认暂停' : '确认恢复'}
         loading={submitting}
         onConfirm={() => void confirm()}
-        onCancel={() => setPending(null)}
+        onCancel={() => {
+          setPending(null);
+          setPauseReason('');
+        }}
       >
-        {pending === 'pause'
-          ? '暂停后该买家的新消息只记录、不自动回复，直到手动恢复。'
-          : '恢复后 Agent 会先加载暂停期间的全部历史，并以最近一条真人回复为口径。'}
+        {pending === 'pause' ? (
+          <div className="space-y-2">
+            <p>暂停后该买家的新消息只记录、不自动回复，直到手动恢复。</p>
+            <label className="block text-xs text-slate-600">
+              暂停原因（可选，默认 manual）
+              <input
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1 text-sm text-slate-900"
+                placeholder="例如：定制单人工沟通中"
+                maxLength={100}
+                value={pauseReason}
+                onChange={(e) => setPauseReason(e.target.value)}
+              />
+            </label>
+          </div>
+        ) : (
+          '恢复后 Agent 会先加载暂停期间的全部历史，并以最近一条真人回复为口径。'
+        )}
       </ConfirmDialog>
     </div>
   );

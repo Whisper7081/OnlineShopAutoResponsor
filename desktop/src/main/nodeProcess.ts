@@ -2,10 +2,11 @@ import { spawn as spawnChild, type ChildProcess } from 'node:child_process';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import path from 'node:path';
 import type { BackendDeps, ManagedProcess } from './backend';
+import type { BackendLaunchSpec } from './runtimePaths';
 
-/** 真实子进程适配：`uv run uvicorn main:app --host 127.0.0.1 --port <port>`（AGENTS.md §11.2） */
+/** 真实子进程适配：开发态拉起 uv，打包态拉起内置 backend.exe（AGENTS.md §11.2） */
 export function createNodeBackendDeps(
-  serviceDir: string,
+  resolveLaunch: (port: number) => BackendLaunchSpec,
   logFile: string,
   getExtraEnv: () => Record<string, string> = () => ({}),
 ): BackendDeps {
@@ -18,16 +19,13 @@ export function createNodeBackendDeps(
     spawn(port: number): ManagedProcess {
       // 主进程把 config.json + safeStorage 解密后的值在内存中作为环境变量注入（AGENTS.md §12）
       const extraEnv = getExtraEnv();
-      const child = spawnChild(
-        'uv',
-        ['run', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', String(port)],
-        {
-          cwd: serviceDir,
-          env: { ...process.env, ...extraEnv, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
-          windowsHide: true,
-          shell: false,
-        },
-      );
+      const spec = resolveLaunch(port);
+      const child = spawnChild(spec.command, spec.args, {
+        cwd: spec.cwd,
+        env: { ...process.env, ...extraEnv, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+        shell: false,
+      });
       const managed: ManagedProcess = {
         pid: child.pid,
         onExit(listener) {

@@ -37,6 +37,56 @@ interface EncryptedSecrets {
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+const STRING_LIMITS = {
+  llmBaseUrl: 512,
+  llmModel: 128,
+  llmExtraBody: 2048,
+  llmProvidersJson: 16384,
+  llmProvider: 128,
+  qqBotAppId: 128,
+  qqTargetGroupOpenid: 256,
+  qqAdminUserIds: 2048,
+  qqApiBase: 512,
+  qqTokenUrl: 512,
+  qqWsUrl: 512,
+  redisUrl: 512,
+  replyRulesPath: 512,
+  auditLogPath: 512,
+  learningDataDir: 512,
+} as const;
+
+type StringConfigKey = keyof typeof STRING_LIMITS;
+
+const BOOL_KEYS = [
+  'qqWsEnabled',
+  'qqNlEnabled',
+  'qqChatEnabled',
+  'qqChatContextEnabled',
+  'learningEnabled',
+  'humanlikeTypingEnabled',
+] as const;
+
+const NUMBER_RULES = {
+  llmTimeoutSeconds: { min: 1, max: 300, integer: false },
+  qqWsIntents: { min: 0, max: 2_147_483_647, integer: true },
+  qqMaxSendAttempts: { min: 1, max: 3, integer: true }, // AGENTS.md §5.7 硬性上限 3
+  qqSendTimeoutSeconds: { min: 1, max: 120, integer: false },
+  qqNotifyTextLimit: { min: 50, max: 4000, integer: true },
+  qqNlConfirmTtlSeconds: { min: 10, max: 3600, integer: false },
+  qqChatMaxChars: { min: 50, max: 2000, integer: true },
+  qqChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
+  qqChatGroupPerMinute: { min: 1, max: 300, integer: true },
+  sessionHistoryLimit: { min: 1, max: 100, integer: true },
+  playbookMaxEntries: { min: 1, max: 500, integer: true },
+  playbookInjectChars: { min: 100, max: 5000, integer: true },
+  maxReplyChars: { min: 20, max: 2000, integer: true },
+  humanlikeMsPerChar: { min: 0, max: 500, integer: true },
+  humanlikeMinDelayMs: { min: 0, max: 10000, integer: true },
+  humanlikeMaxDelayMs: { min: 0, max: 30000, integer: true },
+} as const;
+
+type NumberConfigKey = keyof typeof NUMBER_RULES;
+
 /**
  * 配置与密钥存储（AGENTS.md §12）：
  * - 非敏感项存 `<dataDir>/config.json`；
@@ -114,31 +164,55 @@ export class ConfigStore {
 
   /**
    * 构造注入给 Python 子进程的环境变量（AGENTS.md §12）：
-   * 只在内存中传递，不写 `.env`；空值不覆盖默认环境。
+   * 只在内存中传递，不写 `.env`；空路径不覆盖打包态默认路径。
    */
   toBackendEnv(): Record<string, string> {
     const cfg = this.readConfig();
     const secrets = this.readSecretsSafe();
     const env: Record<string, string> = {
       LLM_MODEL: cfg.llmModel,
+      LLM_TIMEOUT_SECONDS: String(cfg.llmTimeoutSeconds),
+      LLM_EXTRA_BODY: cfg.llmExtraBody,
       QQ_WS_ENABLED: String(cfg.qqWsEnabled),
+      QQ_WS_INTENTS: String(cfg.qqWsIntents),
+      QQ_MAX_SEND_ATTEMPTS: String(cfg.qqMaxSendAttempts),
+      QQ_SEND_TIMEOUT_SECONDS: String(cfg.qqSendTimeoutSeconds),
+      QQ_NOTIFY_TEXT_LIMIT: String(cfg.qqNotifyTextLimit),
       QQ_NL_ENABLED: String(cfg.qqNlEnabled),
+      QQ_NL_CONFIRM_TTL_SECONDS: String(cfg.qqNlConfirmTtlSeconds),
       QQ_CHAT_ENABLED: String(cfg.qqChatEnabled),
       QQ_CHAT_CONTEXT_ENABLED: String(cfg.qqChatContextEnabled),
+      QQ_CHAT_MAX_CHARS: String(cfg.qqChatMaxChars),
+      QQ_CHAT_MIN_INTERVAL_SECONDS: String(cfg.qqChatMinIntervalSeconds),
+      QQ_CHAT_GROUP_PER_MINUTE: String(cfg.qqChatGroupPerMinute),
       XIANYU_BACKEND: cfg.xianyuBackend,
       SESSION_BACKEND: cfg.sessionBackend,
+      SESSION_HISTORY_LIMIT: String(cfg.sessionHistoryLimit),
       DAILY_SUMMARY_AT: cfg.dailySummaryAt,
       LEARNING_ENABLED: String(cfg.learningEnabled),
+      PLAYBOOK_MAX_ENTRIES: String(cfg.playbookMaxEntries),
+      PLAYBOOK_INJECT_CHARS: String(cfg.playbookInjectChars),
       MAX_REPLY_CHARS: String(cfg.maxReplyChars),
+      HUMANLIKE_TYPING_ENABLED: String(cfg.humanlikeTypingEnabled),
+      HUMANLIKE_MS_PER_CHAR: String(cfg.humanlikeMsPerChar),
+      HUMANLIKE_MIN_DELAY_MS: String(cfg.humanlikeMinDelayMs),
+      HUMANLIKE_MAX_DELAY_MS: String(cfg.humanlikeMaxDelayMs),
     };
     if (cfg.llmBaseUrl) env.LLM_BASE_URL = cfg.llmBaseUrl;
+    if (cfg.llmProvidersJson) env.LLM_PROVIDERS_JSON = cfg.llmProvidersJson;
+    if (cfg.llmProvider) env.LLM_PROVIDER = cfg.llmProvider;
     if (secrets.llmApiKey) env.LLM_API_KEY = secrets.llmApiKey;
     if (cfg.qqBotAppId) env.QQ_BOT_APPID = cfg.qqBotAppId;
     if (secrets.qqBotSecret) env.QQ_BOT_SECRET = secrets.qqBotSecret;
     if (cfg.qqTargetGroupOpenid) env.QQ_TARGET_GROUP_OPENID = cfg.qqTargetGroupOpenid;
     if (cfg.qqAdminUserIds) env.QQ_ADMIN_USER_IDS = cfg.qqAdminUserIds;
+    if (cfg.qqApiBase) env.QQ_API_BASE = cfg.qqApiBase;
     if (cfg.qqTokenUrl) env.QQ_TOKEN_URL = cfg.qqTokenUrl;
+    if (cfg.qqWsUrl) env.QQ_WS_URL = cfg.qqWsUrl;
     if (cfg.redisUrl) env.REDIS_URL = cfg.redisUrl;
+    if (cfg.replyRulesPath) env.REPLY_RULES_PATH = cfg.replyRulesPath;
+    if (cfg.auditLogPath) env.AUDIT_LOG_PATH = cfg.auditLogPath;
+    if (cfg.learningDataDir) env.LEARNING_DATA_DIR = cfg.learningDataDir;
     return env;
   }
 
@@ -181,63 +255,71 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
 
 function sanitizeStoredConfig(raw: Record<string, unknown>): AppConfig {
   const cfg: AppConfig = { ...DEFAULT_APP_CONFIG };
-  if (typeof raw.llmBaseUrl === 'string') cfg.llmBaseUrl = raw.llmBaseUrl;
-  if (typeof raw.llmModel === 'string' && raw.llmModel.trim()) cfg.llmModel = raw.llmModel;
-  if (typeof raw.qqBotAppId === 'string') cfg.qqBotAppId = raw.qqBotAppId;
-  if (typeof raw.qqTargetGroupOpenid === 'string') cfg.qqTargetGroupOpenid = raw.qqTargetGroupOpenid;
-  if (typeof raw.qqAdminUserIds === 'string') cfg.qqAdminUserIds = raw.qqAdminUserIds;
-  if (typeof raw.qqTokenUrl === 'string' && raw.qqTokenUrl.trim()) cfg.qqTokenUrl = raw.qqTokenUrl;
-  if (typeof raw.qqWsEnabled === 'boolean') cfg.qqWsEnabled = raw.qqWsEnabled;
-  if (typeof raw.qqNlEnabled === 'boolean') cfg.qqNlEnabled = raw.qqNlEnabled;
-  if (typeof raw.qqChatEnabled === 'boolean') cfg.qqChatEnabled = raw.qqChatEnabled;
-  if (typeof raw.qqChatContextEnabled === 'boolean') cfg.qqChatContextEnabled = raw.qqChatContextEnabled;
-  if (raw.xianyuBackend === 'mock' || raw.xianyuBackend === 'pyxianyu') cfg.xianyuBackend = raw.xianyuBackend;
-  if (raw.sessionBackend === 'memory' || raw.sessionBackend === 'redis') cfg.sessionBackend = raw.sessionBackend;
-  if (typeof raw.redisUrl === 'string') cfg.redisUrl = raw.redisUrl;
+
+  for (const key of Object.keys(STRING_LIMITS) as StringConfigKey[]) {
+    const val = raw[key];
+    if (typeof val === 'string') cfg[key] = val;
+  }
+  for (const key of BOOL_KEYS) {
+    const val = raw[key];
+    if (typeof val === 'boolean') cfg[key] = val;
+  }
+  for (const key of Object.keys(NUMBER_RULES) as NumberConfigKey[]) {
+    const val = raw[key];
+    if (typeof val === 'number' && Number.isFinite(val)) cfg[key] = val;
+  }
+  if (raw.xianyuBackend === 'mock' || raw.xianyuBackend === 'pyxianyu') {
+    cfg.xianyuBackend = raw.xianyuBackend;
+  }
+  if (raw.sessionBackend === 'memory' || raw.sessionBackend === 'redis') {
+    cfg.sessionBackend = raw.sessionBackend;
+  }
   if (typeof raw.dailySummaryAt === 'string' && TIME_PATTERN.test(raw.dailySummaryAt)) {
     cfg.dailySummaryAt = raw.dailySummaryAt;
   }
-  if (typeof raw.learningEnabled === 'boolean') cfg.learningEnabled = raw.learningEnabled;
-  if (typeof raw.maxReplyChars === 'number' && Number.isInteger(raw.maxReplyChars)) {
-    cfg.maxReplyChars = raw.maxReplyChars;
-  }
+  if (!cfg.llmModel.trim()) cfg.llmModel = DEFAULT_APP_CONFIG.llmModel;
+  if (!cfg.qqApiBase.trim()) cfg.qqApiBase = DEFAULT_APP_CONFIG.qqApiBase;
+  if (!cfg.qqTokenUrl.trim()) cfg.qqTokenUrl = DEFAULT_APP_CONFIG.qqTokenUrl;
+  if (!cfg.qqWsUrl.trim()) cfg.qqWsUrl = DEFAULT_APP_CONFIG.qqWsUrl;
+
   return cfg;
 }
 
 function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): AppConfig {
   const next: AppConfig = { ...current };
 
-  const stringKeys = [
-    'llmBaseUrl',
-    'llmModel',
-    'qqBotAppId',
-    'qqTargetGroupOpenid',
-    'qqAdminUserIds',
-    'qqTokenUrl',
-    'redisUrl',
-  ] as const;
-  for (const key of stringKeys) {
+  for (const key of Object.keys(STRING_LIMITS) as StringConfigKey[]) {
     const value = patch[key];
     if (value !== undefined) {
-      if (typeof value !== 'string' || value.length > 512) {
+      if (typeof value !== 'string' || value.length > STRING_LIMITS[key]) {
         throw new ConfigValidationError(`字段 ${key} 格式不合法`);
       }
       next[key] = value.trim();
     }
   }
 
-  const boolKeys = [
-    'qqWsEnabled',
-    'qqNlEnabled',
-    'qqChatEnabled',
-    'qqChatContextEnabled',
-    'learningEnabled',
-  ] as const;
-  for (const key of boolKeys) {
+  for (const key of BOOL_KEYS) {
     const value = patch[key];
     if (value !== undefined) {
       if (typeof value !== 'boolean') {
         throw new ConfigValidationError(`字段 ${key} 必须为布尔值`);
+      }
+      next[key] = value;
+    }
+  }
+
+  for (const key of Object.keys(NUMBER_RULES) as NumberConfigKey[]) {
+    const value = patch[key];
+    if (value !== undefined) {
+      const rule = NUMBER_RULES[key];
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        (rule.integer && !Number.isInteger(value)) ||
+        value < rule.min ||
+        value > rule.max
+      ) {
+        throw new ConfigValidationError(`字段 ${key} 超出允许范围`);
       }
       next[key] = value;
     }
@@ -264,20 +346,34 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
     next.dailySummaryAt = patch.dailySummaryAt;
   }
 
-  if (patch.maxReplyChars !== undefined) {
-    if (
-      typeof patch.maxReplyChars !== 'number' ||
-      !Number.isInteger(patch.maxReplyChars) ||
-      patch.maxReplyChars < 20 ||
-      patch.maxReplyChars > 2000
-    ) {
-      throw new ConfigValidationError('回复长度上限需在 20 到 2000 之间');
+  if (next.llmExtraBody) {
+    try {
+      const parsed: unknown = JSON.parse(next.llmExtraBody);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new ConfigValidationError('LLM 附加请求参数必须为 JSON 对象');
+      }
+    } catch (error) {
+      if (error instanceof ConfigValidationError) throw error;
+      throw new ConfigValidationError('LLM 附加请求参数不是合法 JSON');
     }
-    next.maxReplyChars = patch.maxReplyChars;
+  }
+
+  if (next.llmProvidersJson) {
+    try {
+      const parsed: unknown = JSON.parse(next.llmProvidersJson);
+      if (!Array.isArray(parsed)) {
+        throw new ConfigValidationError('多供应商配置必须为 JSON 数组');
+      }
+    } catch (error) {
+      if (error instanceof ConfigValidationError) throw error;
+      throw new ConfigValidationError('多供应商配置不是合法 JSON');
+    }
   }
 
   if (!next.llmModel) next.llmModel = DEFAULT_APP_CONFIG.llmModel;
+  if (!next.qqApiBase) next.qqApiBase = DEFAULT_APP_CONFIG.qqApiBase;
   if (!next.qqTokenUrl) next.qqTokenUrl = DEFAULT_APP_CONFIG.qqTokenUrl;
+  if (!next.qqWsUrl) next.qqWsUrl = DEFAULT_APP_CONFIG.qqWsUrl;
 
   return next;
 }

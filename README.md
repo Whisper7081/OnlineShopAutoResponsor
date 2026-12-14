@@ -10,7 +10,7 @@
 | QQ 官方 Bot：WebSocket/webhook 接入、6 条指令、三类通知、被动回复 | ✅ 已实现（真实群接入只需配置 `group_openid` 与白名单） |
 | 拟人化打字节奏、定制固定话术、`copysend` 文字+图片原样转发 | ✅ 已实现 |
 | 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
-| 桌面端（Electron UI） | ⬜ 尚未初始化（P1） |
+| 桌面端（Electron UI） | ✅ 已实现（全部 7 个页面 + 密码门 / `safeStorage` 全量配置 + 独立可执行程序打包脚本；83 passed） |
 | 每日总结 / 话术学习 / 客户档案（`service/learning/`） | ✅ 已实现（数据只落本地 `service/data/learning/`；每天 `DAILY_SUMMARY_AT` 自动总结，话术过护栏后**直接生效**） |
 | 异常识别 / 议价频率 / 高频问题聚合（`service/monitor/`） | ✅ 已实现（仅告警 / 只读；看板抓取仍属 P3） |
 | 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（原图直发、**不限文件大小**）；闲鱼推送里的图片 URL 已做尽力提取，真实报文字段待样本校验 |
@@ -76,7 +76,7 @@ uv run uvicorn main:app --reload --port 8000
 - QQ 是可选通道：三项全空 = 关闭；配齐后可用 `curl http://127.0.0.1:8000/api/qq/status` 查看状态（含 `ws_connected`）。
 - 接入自检：`uv run python scripts/qq_check.py`（取 token）；加 `--watch 60` 在群里 @机器人 发 `/help`，会打印真实 `group_openid` 与发送者 openid。
 
-### 2. 桌面端
+### 2. 桌面端（开发态运行）
 
 ```bash
 cd desktop
@@ -84,9 +84,25 @@ pnpm install
 pnpm dev
 ```
 
-### 3. 首次登录闲鱼
+桌面端启动后会自动拉起本地 Python 后端；全部后端环境变量均可在左侧「系统设置」中配置（密钥经 `safeStorage` 加密存储，点击「保存并重启后端」即可生效），无需手动编辑 `.env`。
 
-桌面端启动后，按界面提示通过扫码或浏览器登录闲鱼网页版，获取登录 Cookie 并存入系统钥匙串。服务重启后自动复用。
+### 3. 打包为独立 Windows 可执行程序（不依赖目标机装 Python / uv）
+
+```powershell
+# 1) 将 Python 后端与 pyxianyu 打包为独立 backend.exe
+powershell -ExecutionPolicy Bypass -File service\scripts\build_backend.ps1
+
+# 2) 生成免安装可直接双击运行的目录（desktop/release/win-unpacked/闲鱼客服助手.exe）
+cd desktop
+pnpm run package:dir
+
+# 或生成 Windows 安装包（.exe）
+pnpm run package:win
+```
+
+### 4. 首次登录闲鱼
+
+桌面端启动后，进入左侧「登录态管理」按提示提交闲鱼网页版 Cookie；后端会先在线校验有效性，通过后才写入系统钥匙串，服务重启后自动复用。
 
 ## 配置项
 
@@ -179,7 +195,7 @@ xianyu-custom-agent/
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
 │   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
-├── service/               # Python 后端（当前 465 passed / 1 skipped）
+├── service/               # Python 后端（当前 540 passed / 1 skipped）
 │   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
 │   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
 │   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文
@@ -187,9 +203,10 @@ xianyu-custom-agent/
 │   ├── qq/                # QQ Bot：token、发送、指令、WS 网关、通知、事件接入
 │   ├── learning/          # 每日总结、话术库、客户档案（本地文件，不进仓库）
 │   ├── monitor/           # 经营侧监控：异常识别、议价频率、高频问题聚合（P2；看板抓取 P3）
-│   ├── scripts/           # 自检/登录脚本（qq_check / xianyu_login / xianyu_probe / llm_check）
+│   ├── scripts/           # 自检/登录/打包脚本（qq_check / xianyu_login / xianyu_probe / llm_check / build_backend.ps1）
+│   ├── desktop_entry.py   # 独立打包版后端入口（PyInstaller）
 │   └── main.py
-├── desktop/               # Electron + React（尚未初始化，规范见 AGENTS.md §11）
+├── desktop/               # Electron 33 + React 18 + TS strict + Vite + Tailwind + Zustand（83 passed）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
 └── docs/                  # qq-bot.md / learning.md / development-plan.md / xianyu-setup.md / llm-providers.md
 ```
@@ -200,8 +217,8 @@ xianyu-custom-agent/
 - **审查后提交**：改动先落在本地工作区，经维护者审查通过后才 `git commit`；每次交付或解决完一个问题，都要向维护者确认是否需要 `git push`，未获同意不推送远端。
 - **问题走 Issue**：缺陷、需求与风险先记录到 [GitHub Issues](https://github.com/Whisper7081/OnlineShopAutoResponsor/issues)（标题、现象、最小复现、影响范围、建议方案、关联 commit/PR），修复后链接并关闭；Issue 正文不留密钥与个人信息。
 - **代码归属与覆盖**：仓库只接受 contributor 通过分支 / PR 修改；非 contributor 不得直接提交、也不得覆盖既有代码（含 force push、`git reset --hard` 后强推、整文件覆盖式重写）。`main` 建议开启分支保护并强制 review。
-- **提交信息**：遵循 Conventional Commits（`feat:`、`fix:`、`refactor:`），一次提交只做一件事。
-- **变更日志**：每次交付与问题修复都在 [`日志.md`](日志.md) 追加一条记录（做了什么、验证结果、遗留项、提交/推送状态）。
+- **提交信息**：遵循 Conventional Commits（`feat:`、`fix:`、`refactor:`），一次提交只做一件事；正文末尾注明 `Model: <模型名>`。
+- **变更日志**：每次交付与问题修复都在 [`日志.md`](日志.md) 追加一条记录（含使用的模型、做了什么、验证结果、遗留项、提交/推送状态）。
 
 ## 已知风险
 
@@ -223,7 +240,7 @@ xianyu-custom-agent/
 # 后端
 cd service && uv run ruff check . && uv run mypy . && uv run pytest
 
-# 桌面端（desktop/ 初始化后生效）
+# 桌面端
 cd desktop && pnpm lint && pnpm tsc --noEmit && pnpm test
 ```
 

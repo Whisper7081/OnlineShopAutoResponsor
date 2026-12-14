@@ -10,6 +10,7 @@ import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
 import { createNodeBackendDeps } from './nodeProcess';
 import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
 import { testQqConnection } from './qqTest';
+import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
 
 const devServerUrl = process.env.ELECTRON_RENDERER_URL;
 const isTrustedSender = makeTrustedSenderCheck(devServerUrl);
@@ -100,9 +101,22 @@ async function bootstrap(): Promise<void> {
 
   const configStore = new ConfigStore(userDataDir, safeStorage);
   const auth = new AuthManager(configStore);
+  const packagedEnv = app.isPackaged
+    ? ensurePackagedDataPaths({ userDataDir, resourcesPath: process.resourcesPath })
+    : {};
 
   backend = new BackendManager(
-    createNodeBackendDeps(resolveServiceDir(), logFile, () => configStore.toBackendEnv()),
+    createNodeBackendDeps(
+      (targetPort) =>
+        resolveBackendLaunchSpec({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          serviceDir: resolveServiceDir(),
+          port: targetPort,
+        }),
+      logFile,
+      () => ({ ...packagedEnv, ...configStore.toBackendEnv() }),
+    ),
     { port, ...DEFAULT_BACKEND_OPTIONS },
   );
   const manager = backend;

@@ -87,5 +87,33 @@ describe('ConfigStore', () => {
     const store = new ConfigStore(tempDir, createFakeCipher());
     expect(() => store.save({ config: { dailySummaryAt: '25:99' } })).toThrow(ConfigValidationError);
     expect(() => store.save({ config: { maxReplyChars: 5 } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { qqMaxSendAttempts: 5 } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { llmExtraBody: 'not-json' } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { llmProvidersJson: '{}' } })).toThrow(ConfigValidationError);
+  });
+
+  it('高级环境变量全量映射至 toBackendEnv', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    store.save({
+      config: {
+        llmTimeoutSeconds: 45,
+        llmProvidersJson: '[{"name":"ds"}]',
+        llmProvider: 'ds',
+        qqApiBase: 'https://sandbox.api.sgroup.qq.com',
+        qqMaxSendAttempts: 2,
+        sessionHistoryLimit: 20,
+        humanlikeTypingEnabled: false,
+        replyRulesPath: 'C:\\custom\\reply-rules.md',
+      },
+    });
+    const env = store.toBackendEnv();
+    expect(env.LLM_TIMEOUT_SECONDS).toBe('45');
+    expect(env.LLM_PROVIDERS_JSON).toBe('[{"name":"ds"}]');
+    expect(env.LLM_PROVIDER).toBe('ds');
+    expect(env.QQ_API_BASE).toBe('https://sandbox.api.sgroup.qq.com');
+    expect(env.QQ_MAX_SEND_ATTEMPTS).toBe('2');
+    expect(env.SESSION_HISTORY_LIMIT).toBe('20');
+    expect(env.HUMANLIKE_TYPING_ENABLED).toBe('false');
+    expect(env.REPLY_RULES_PATH).toBe('C:\\custom\\reply-rules.md');
   });
 });

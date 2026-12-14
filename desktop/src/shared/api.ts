@@ -100,9 +100,155 @@ export interface ProvidersResponse {
 /** GET /api/qq/status */
 export interface QqStatusResponse {
   configured: boolean;
+  api_base?: string;
+  group_configured?: boolean;
   admin_count: number;
+  commands_ready?: boolean;
   ws_enabled: boolean;
   ws_connected: boolean;
   last_ws_event_at: string | null;
   last_ws_error: string | null;
+}
+
+/** GET /api/xianyu/status */
+export interface ChannelStatus {
+  backend: string;
+  connected: boolean;
+  cookie_configured: boolean;
+  unb_masked: string | null;
+  auth_detail: string;
+}
+
+/** POST /api/xianyu/login */
+export interface XianyuLoginResponse {
+  ok: boolean;
+  unb_masked: string | null;
+  message: string;
+  channel_reconnected: boolean;
+}
+
+/** GET /api/alerts */
+export type AlertKind = 'escalation' | 'customization' | 'alert' | 'system';
+
+export interface AlertItem {
+  ts: string;
+  kind: AlertKind | string;
+  event: string;
+  buyer_id: string;
+  msg_id: string | null;
+  summary: string;
+  result: string;
+  detail: Record<string, string>;
+}
+
+export interface AlertsResponse {
+  count: number;
+  alerts: AlertItem[];
+}
+
+export const ALERTS_MAX_LIMIT = 500;
+
+/** GET /api/items/{item_id} */
+export interface ItemView {
+  item_id: string;
+  title: string;
+  description: string;
+  price: string;
+  condition: string;
+  attributes: Record<string, string>;
+  image_urls: string[];
+}
+
+/** POST /api/rules/reload */
+export interface RulesReloadResponse {
+  sha256: string;
+  loaded_at: string;
+  path: string;
+}
+
+/** GET /api/learning/profiles */
+export interface ProfileView {
+  buyer_id: string;
+  nick: string;
+  message_count: number;
+  customizations: number;
+  human_replies: number;
+  key_points: string[];
+  last_seen: string;
+  received_at: string | null;
+  days_since_received: number | null;
+  deletable: boolean;
+}
+
+export interface ProfilesResponse {
+  count: number;
+  profiles: ProfileView[];
+}
+
+export interface DeleteProfileResponse {
+  buyer_id: string;
+  deleted: boolean;
+}
+
+/** GET /api/learning/summaries */
+export interface SummaryFileView {
+  date: string;
+  content: string;
+}
+
+export interface SummariesResponse {
+  summaries: SummaryFileView[];
+}
+
+/** POST /api/learning/summarize */
+export interface SummaryView {
+  date: string;
+  summary: string;
+  counts: Record<string, number>;
+  profile_count: number;
+  playbook_added: number;
+}
+
+/** GET /api/learning/playbook */
+export interface PlaybookEntryView {
+  entry_id: string;
+  trigger: string;
+  reply: string;
+  source: string;
+  created_at: string;
+  hits: number;
+}
+
+export interface PlaybookResponse {
+  count: number;
+  entries: PlaybookEntryView[];
+}
+
+/** GET /api/monitor/questions */
+export interface MonitorQuestionView {
+  question: string;
+  count: number;
+  buyer_count: number;
+  last_seen: string;
+  topics: string[];
+}
+
+export interface MonitorTopicView {
+  topic: string;
+  question_count: number;
+  rules_covered: boolean;
+  item_covered: boolean | null;
+  gap: boolean;
+}
+
+export interface MonitorQuestionsResponse {
+  days: number;
+  scanned_messages: number;
+  question_messages: number;
+  questions: MonitorQuestionView[];
+  topics: MonitorTopicView[];
+  gaps: MonitorTopicView[];
+  item_id: string | null;
+  item_found: boolean | null;
+  generated_at: string;
 }

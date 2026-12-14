@@ -27,6 +27,9 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
 ]
+build = [
+    "pyinstaller>=6.10",
+]
 
 [tool.uv]
 # 首次同步时若解释器缺失，允许 uv 自行下载受管 CPython

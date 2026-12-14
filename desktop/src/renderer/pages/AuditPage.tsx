@@ -83,6 +83,19 @@ export default function AuditPage() {
         >
           {loading ? '查询中…' : '查询'}
         </button>
+        <button
+          type="button"
+          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          disabled={loading}
+          onClick={() => {
+            setEvent('');
+            setBuyerId('');
+            setLimit(100);
+            setQuery({ limit: 100 });
+          }}
+        >
+          重置
+        </button>
       </form>
       <p className="mb-2 text-xs text-slate-500">
         {data
