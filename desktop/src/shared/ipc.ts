@@ -1,3 +1,4 @@
+import type { XianyuLoginResponse } from './api';
 import type {
   AuthSession,
   AuthStatus,
@@ -28,6 +29,8 @@ export const IPC_CHANNELS = {
   configRead: 'config:read',
   configSave: 'config:save',
   configTestQq: 'config:test-qq',
+  // 闲鱼内置扫码窗口自动抓取 Cookie（Cookie 不经过渲染进程）
+  xianyuOpenLogin: 'xianyu:open-login',
 } as const;
 
 /** 允许渲染进程 invoke 的通道白名单（主进程注册时逐一校验） */
@@ -43,6 +46,7 @@ export const INVOKE_CHANNELS = [
   IPC_CHANNELS.configRead,
   IPC_CHANNELS.configSave,
   IPC_CHANNELS.configTestQq,
+  IPC_CHANNELS.xianyuOpenLogin,
 ] as const;
 
 export type InvokeChannel = (typeof INVOKE_CHANNELS)[number];
@@ -86,6 +90,8 @@ export type IpcErrorCode =
   | 'password_too_short'
   | 'locked'
   | 'storage_unavailable'
+  | 'login_cancelled'
+  | 'backend_unreachable'
   | 'internal';
 
 /** preload 通过 contextBridge 暴露到 window.desktopAPI 的形状 */
@@ -112,5 +118,8 @@ export interface DesktopAPI {
     read(token: string): Promise<IpcResult<ConfigSnapshot>>;
     save(token: string, payload: ConfigSavePayload): Promise<IpcResult<ConfigSnapshot>>;
     testQq(token: string, request?: TestQqRequest): Promise<IpcResult<TestQqResult>>;
+  };
+  xianyu: {
+    openLogin(): Promise<IpcResult<XianyuLoginResponse>>;
   };
 }

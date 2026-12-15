@@ -59,6 +59,8 @@ const IPC_MESSAGES: Record<IpcErrorCode, string> = {
   password_too_short: '密码长度不能少于 6 位',
   locked: '密码错误次数过多，请稍后重试',
   storage_unavailable: '系统安全存储不可用，无法读写敏感配置',
+  login_cancelled: '已取消扫码登录',
+  backend_unreachable: '无法连接本地服务，请确认后端已启动',
   internal: '操作失败，请稍后重试',
 };
 

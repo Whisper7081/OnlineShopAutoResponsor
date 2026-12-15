@@ -21,6 +21,7 @@ export interface AppConfig {
   qqBotAppId: string;
   qqTargetGroupOpenid: string;
   qqAdminUserIds: string;
+  qqAllowAllGroupMembers: boolean;
   qqApiBase: string;
   qqTokenUrl: string;
   qqWsEnabled: boolean;
@@ -68,6 +69,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   qqBotAppId: '',
   qqTargetGroupOpenid: '',
   qqAdminUserIds: '',
+  qqAllowAllGroupMembers: true,
   qqApiBase: 'https://api.sgroup.qq.com',
   qqTokenUrl: 'https://bots.qq.com/app/getAppAccessToken',
   qqWsEnabled: false,

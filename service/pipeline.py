@@ -204,7 +204,10 @@ class SupportAgent:
             # 真人接管过：把最近一条真人回复作为口径基准，避免自动回复与人工口径冲突
             turns.append(ChatTurn(role="user", content=_format_human_baseline(last_human)))
         turns.extend(
-            ChatTurn(role="user", content=_format_message(message))
+            ChatTurn(
+                role="user" if message.role is ChatRole.BUYER else "assistant",
+                content=_format_message(message),
+            )
             for message in session.recent(self._settings.session_history_limit)
         )
         system = build_system_prompt(self._rules)

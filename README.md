@@ -10,7 +10,7 @@
 | QQ 官方 Bot：WebSocket/webhook 接入、6 条指令、三类通知、被动回复 | ✅ 已实现（真实群接入只需配置 `group_openid` 与白名单） |
 | 拟人化打字节奏、定制固定话术、`copysend` 文字+图片原样转发 | ✅ 已实现 |
 | 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
-| 桌面端（Electron UI） | ✅ 已实现（全部 7 个页面 + 密码门 / `safeStorage` 全量配置 + 独立可执行程序打包脚本；83 passed） |
+| 桌面端（Electron UI） | ✅ 已实现（全部 7 个页面 + 密码门 / `safeStorage` 全量配置 + 扫码自动抓 Cookie + 独立打包；86 passed） |
 | 每日总结 / 话术学习 / 客户档案（`service/learning/`） | ✅ 已实现（数据只落本地 `service/data/learning/`；每天 `DAILY_SUMMARY_AT` 自动总结，话术过护栏后**直接生效**） |
 | 异常识别 / 议价频率 / 高频问题聚合（`service/monitor/`） | ✅ 已实现（仅告警 / 只读；看板抓取仍属 P3） |
 | 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（原图直发、**不限文件大小**）；闲鱼推送里的图片 URL 已做尽力提取，真实报文字段待样本校验 |
@@ -195,7 +195,7 @@ xianyu-custom-agent/
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
 │   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
-├── service/               # Python 后端（当前 540 passed / 1 skipped）
+├── service/               # Python 后端（当前 542 passed / 1 skipped）
 │   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
 │   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
 │   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文
@@ -206,7 +206,7 @@ xianyu-custom-agent/
 │   ├── scripts/           # 自检/登录/打包脚本（qq_check / xianyu_login / xianyu_probe / llm_check / build_backend.ps1）
 │   ├── desktop_entry.py   # 独立打包版后端入口（PyInstaller）
 │   └── main.py
-├── desktop/               # Electron 33 + React 18 + TS strict + Vite + Tailwind + Zustand（83 passed）
+├── desktop/               # Electron 33 + React 18 + TS strict + Vite + Tailwind + Zustand（86 passed）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
 └── docs/                  # qq-bot.md / learning.md / development-plan.md / xianyu-setup.md / llm-providers.md
 ```

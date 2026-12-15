@@ -112,6 +112,7 @@ def build_qq_runtime(
     dispatcher = CommandDispatcher(
         machine=machine,
         admin_ids=settings.qq_admin_ids,
+        allow_all_members=settings.qq_allow_all_group_members or ("*" in settings.qq_admin_ids),
         audit=audit,
         notifier=notifier,
         sender=human_sender,

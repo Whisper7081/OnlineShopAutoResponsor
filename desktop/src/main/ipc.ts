@@ -36,6 +36,7 @@ export interface IpcHandlers {
     token: string,
     request?: TestQqRequest,
   ) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.xianyuOpenLogin]: () => Promise<IpcResult<unknown>>;
 }
 
 function isString(value: unknown, maxLen = 4096): value is string {
@@ -56,6 +57,7 @@ async function dispatch(
     case IPC_CHANNELS.backendRestart:
     case IPC_CHANNELS.backendOpenLog:
     case IPC_CHANNELS.authGetStatus:
+    case IPC_CHANNELS.xianyuOpenLogin:
       if (args.length !== 0) return { ok: false, code: 'invalid_args' };
       return handlers[channel]();
 

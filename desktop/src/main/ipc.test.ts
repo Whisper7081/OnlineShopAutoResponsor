@@ -33,6 +33,7 @@ function makeHandlers(overrides: Partial<IpcHandlers> = {}): IpcHandlers {
     [IPC_CHANNELS.configRead]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configSave]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configTestQq]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.xianyuOpenLogin]: vi.fn(async () => ({ ok: true as const, data: {} })),
     ...overrides,
   };
 }

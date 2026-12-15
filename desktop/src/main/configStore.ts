@@ -58,6 +58,7 @@ const STRING_LIMITS = {
 type StringConfigKey = keyof typeof STRING_LIMITS;
 
 const BOOL_KEYS = [
+  'qqAllowAllGroupMembers',
   'qqWsEnabled',
   'qqNlEnabled',
   'qqChatEnabled',
@@ -173,6 +174,7 @@ export class ConfigStore {
       LLM_MODEL: cfg.llmModel,
       LLM_TIMEOUT_SECONDS: String(cfg.llmTimeoutSeconds),
       LLM_EXTRA_BODY: cfg.llmExtraBody,
+      QQ_ALLOW_ALL_GROUP_MEMBERS: String(cfg.qqAllowAllGroupMembers),
       QQ_WS_ENABLED: String(cfg.qqWsEnabled),
       QQ_WS_INTENTS: String(cfg.qqWsIntents),
       QQ_MAX_SEND_ATTEMPTS: String(cfg.qqMaxSendAttempts),

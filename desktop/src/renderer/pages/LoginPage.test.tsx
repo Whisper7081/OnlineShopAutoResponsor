@@ -72,4 +72,48 @@ describe('LoginPage', () => {
     expect(await screen.findByText('123***89')).toBeInTheDocument();
     expect(input).toHaveValue('');
   });
+
+  it('桌面端支持点击内置扫码登录按钮自动抓取并刷新状态', async () => {
+    const openLogin = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        ok: true,
+        unb_masked: '999***01',
+        message: '校验通过',
+        channel_reconnected: true,
+      },
+    }));
+    window.desktopAPI = {
+      backend: {
+        getStatus: vi.fn(),
+        restart: vi.fn(),
+        openLog: vi.fn(),
+        onStatusChange: () => () => undefined,
+      },
+      auth: {
+        getStatus: vi.fn(),
+        setup: vi.fn(),
+        verify: vi.fn(),
+        changePassword: vi.fn(),
+        logout: vi.fn(),
+      },
+      config: {
+        read: vi.fn(),
+        save: vi.fn(),
+        testQq: vi.fn(),
+      },
+      xianyu: { openLogin },
+    };
+
+    try {
+      renderPage();
+      await userEvent.click(
+        await screen.findByRole('button', { name: '打开闲鱼扫码登录（自动抓取）' }),
+      );
+      expect(openLogin).toHaveBeenCalledTimes(1);
+      expect((await screen.findAllByText(/校验通过/)).length).toBeGreaterThan(0);
+    } finally {
+      delete window.desktopAPI;
+    }
+  });
 });

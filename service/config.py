@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     qq_bot_secret: SecretStr = SecretStr("")
     qq_target_group_openid: str = ""
     qq_admin_user_ids: str = ""
+    # 为 true（或 QQ_ADMIN_USER_IDS 含 *）时，群内任何人 @机器人 均可使用（仅建议内部群）
+    qq_allow_all_group_members: bool = False
     # 发消息的 API 域名（注意与取 token 的 bots.qq.com 不同）
     qq_api_base: str = "https://api.sgroup.qq.com"
     # 取 AppAccessToken 的地址

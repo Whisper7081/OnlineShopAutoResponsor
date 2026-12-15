@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type { XianyuLoginResponse } from '../shared/api';
 import type {
   AuthSession,
   AuthStatus,
@@ -55,6 +56,10 @@ const desktopAPI: DesktopAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.configTestQq, token, request) as Promise<
         IpcResult<TestQqResult>
       >,
+  },
+  xianyu: {
+    openLogin: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.xianyuOpenLogin) as Promise<IpcResult<XianyuLoginResponse>>,
   },
 };
 

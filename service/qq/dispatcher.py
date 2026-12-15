@@ -173,6 +173,7 @@ class CommandDispatcher:
         machine: SessionMachine,
         admin_ids: frozenset[str],
         audit: AuditSink,
+        allow_all_members: bool = False,
         notifier: Notifier | None = None,
         sender: HumanReplySender | None = None,
         intent_parser: IntentParser | None = None,
@@ -189,6 +190,7 @@ class CommandDispatcher:
     ) -> None:
         self._machine = machine
         self._admin_ids = admin_ids
+        self._allow_all_members = allow_all_members
         self._audit = audit
         self._notifier = notifier
         self._sender = sender
@@ -211,6 +213,10 @@ class CommandDispatcher:
     @property
     def admin_count(self) -> int:
         return len(self._admin_ids)
+
+    @property
+    def allow_all_members(self) -> bool:
+        return self._allow_all_members
 
     @property
     def natural_language_enabled(self) -> bool:
@@ -600,6 +606,8 @@ class CommandDispatcher:
 
     # ------------------------------------------------------------------ 白名单
     def _is_admin(self, sender_id: str) -> bool:
+        if self._allow_all_members:
+            return bool(sender_id.strip())
         return sender_id in self._admin_ids
 
     async def _deny(self, event: QQCommandEvent) -> None:

@@ -44,6 +44,9 @@ describe('BackendBanner', () => {
         save: vi.fn(),
         testQq: vi.fn(),
       },
+      xianyu: {
+        openLogin: vi.fn(),
+      },
     };
   });
 

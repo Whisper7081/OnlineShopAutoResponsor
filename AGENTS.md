@@ -144,7 +144,7 @@
 
 ### 5.7 QQ 群指令
 - 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
-- 指令发送者必须在 `QQ_ADMIN_USER_IDS`（**群成员 openid**）白名单中，否则忽略并告警（审计 `qq.command.denied`）；白名单留空 = 拒绝所有指令。
+- 指令发送者默认须在 `QQ_ADMIN_USER_IDS`（**群成员 openid**）白名单中，否则忽略并告警（审计 `qq.command.denied`）；若配置 `QQ_ALLOW_ALL_GROUP_MEMBERS=true`（或白名单填 `*`），则群内任意成员 `@机器人` 均可使用（仅建议用于内部群，仍受限流保护）。
 - `resume` 后 Agent 回复必须引用最近一条真人回复的内容作为口径基准（提示词注入「[口径基准]」）。
 - 群消息发送失败必须记录审计日志，不自动重试超过 3 次。
 
@@ -341,7 +341,7 @@ desktop/
 | QQ Bot AppID | `config.json` | `QQ_BOT_APPID` | 已支持（三项全空 = QQ 关闭；半配置 = 启动失败） |
 | QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` | 已支持（取 token 与回调签名共用，**无独立 Token**） |
 | QQ 目标群 openid | `config.json` | `QQ_TARGET_GROUP_OPENID` | 已支持 |
-| 管理员白名单（成员 openid） | `config.json` | `QQ_ADMIN_USER_IDS` | 已支持；留空 = 拒绝所有指令 |
+| 管理员白名单（成员 openid） | `config.json` | `QQ_ADMIN_USER_IDS`、`QQ_ALLOW_ALL_GROUP_MEMBERS` | 已支持；默认白名单留空拒绝指令，开启免白名单后群内 `@` 即可用 |
 | QQ 发送 / 鉴权高级项 | `config.json` | `QQ_API_BASE`、`QQ_TOKEN_URL`、`QQ_TOKEN_REFRESH_MARGIN_SECONDS`、`QQ_MAX_SEND_ATTEMPTS`、`QQ_SEND_TIMEOUT_SECONDS`、`QQ_NOTIFY_TEXT_LIMIT` | 已支持（默认值可用） |
 | QQ 事件接入（WebSocket） | `config.json` | `QQ_WS_ENABLED`、`QQ_WS_URL`、`QQ_WS_INTENTS` | 已支持（无公网时推荐） |
 | QQ 自然语言指令 | `config.json` | `QQ_NL_ENABLED`、`QQ_NL_CONFIRM_TTL_SECONDS` | 已支持（默认关闭，有 LLM 成本） |

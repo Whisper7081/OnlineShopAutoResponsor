@@ -449,10 +449,21 @@ export default function SettingsPage() {
                   onChange={(e) => setConfig({ ...config, qqTargetGroupOpenid: e.target.value })}
                 />
               </label>
-              <label className="block text-xs text-slate-600">
-                管理员白名单（QQ_ADMIN_USER_IDS，成员 openid 逗号分隔；留空拒绝所有指令）
+              <label className="flex items-center gap-2 text-sm">
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  type="checkbox"
+                  checked={config.qqAllowAllGroupMembers}
+                  onChange={(e) =>
+                    setConfig({ ...config, qqAllowAllGroupMembers: e.target.checked })
+                  }
+                />
+                <span>允许群内所有成员使用（免白名单，只要 @机器人 即可，仅建议用于内部群）</span>
+              </label>
+              <label className="block text-xs text-slate-600">
+                管理员白名单（QQ_ADMIN_USER_IDS，关闭上方免白名单时生效）
+                <input
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400"
+                  disabled={config.qqAllowAllGroupMembers}
                   value={config.qqAdminUserIds}
                   onChange={(e) => setConfig({ ...config, qqAdminUserIds: e.target.value })}
                 />

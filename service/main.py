@@ -684,7 +684,8 @@ def create_app(
             api_base=resolved.qq_api_base,
             group_configured=bool(resolved.qq_target_group_openid.strip()),
             admin_count=len(resolved.qq_admin_ids),
-            commands_ready=runtime is not None and runtime.dispatcher.admin_count > 0,
+            commands_ready=runtime is not None
+            and (runtime.dispatcher.allow_all_members or runtime.dispatcher.admin_count > 0),
             ws_enabled=resolved.qq_ws_enabled,
             ws_connected=bool(gateway is not None and gateway.connected),
             last_ws_event_at=gateway.last_event_at if gateway is not None else None,

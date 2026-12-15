@@ -54,6 +54,9 @@ function createDesktopMock(): DesktopAPI {
         data: { connected: true, message: '连接正常' },
       })),
     },
+    xianyu: {
+      openLogin: vi.fn(),
+    },
   };
 }
 
