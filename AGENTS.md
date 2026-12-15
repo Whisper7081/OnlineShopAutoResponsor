@@ -9,7 +9,7 @@
 - **一句话描述**：Electron 桌面端 Agent，自动监听闲鱼网页版客服消息，理解商品信息并自动回复，识别定制订单并转发 QQ 群，监控异常并每日总结，支持真人接管与恢复。
 - **核心链路**：闲鱼消息 → 会话状态机 → Agent 决策 → 自动回复 / 捞人 / 告警 → QQ 群通知
 - **仓库结构**：
-  - `desktop/` — Electron 桌面端（结构见 §11.1；**当前尚未创建**，属 P1 工作）
+  - `desktop/` — Electron 桌面端（结构见 §11.1；已实现 7 个页面、密码门 / `safeStorage` 全量配置、扫码自动抓 Cookie、商品资料看板与独立打包）
   - `service/` — Python 后端服务（已可运行，接口见 §13.1）
     - `service/xianyu/` — 闲鱼适配层：`mock`（默认）与 `pyxianyu` 真实通道（待真实账号校准字段）
     - `service/agent/` — LLM 客户端、多供应商注册与切换、reply-rules 加载、回复护栏；另含 `chat.py`（群内答疑）、`context.py`（买家上下文只读）、`intent.py`（LLM 意图解析）实现
@@ -18,10 +18,12 @@
     - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
     - `service/learning/` — 每日总结、话术库、客户档案（本地文件；说明见 `docs/learning.md`）
     - `service/monitor/` — 经营侧监控：异常识别（退款不退货/虚假物流/辱骂骚扰/脱离平台，仅告警不处置）、议价频率告警、高频问题聚合（本地流水只读统计）；看板抓取仍属 P3
-    - `service/tests/` — pytest（当前 540 passed / 1 skipped，含 QQ、learning、monitor 与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
-    - `service/scripts/` — 登录 / 自检脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`）
+    - `service/items_kb.py` — 本地商品资料库（商品快照、补充文字 `notes.md`、防串货别名、本地图片与发送说明）
+    - `service/tests/` — pytest（当前 546 passed / 1 skipped，含 QQ、learning、monitor 与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
+    - `service/scripts/` — 登录 / 自检 / 打包脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`、`build_backend.ps1`）
+    - `service/desktop_entry.py` — 独立打包版后端入口（PyInstaller）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
-  - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`）
+  - `docs/` — 架构、接入与环境说明（`development-plan.md`、`xianyu-setup.md`、`llm-providers.md`、`qq-bot.md`、`learning.md`）
   - `scripts/` — 仓库工具脚本（沙箱推送 `push_with_gcm.ps1` / `.cmd`）
   - `日志.md` — 交付与问题解决日志（每次交付/修复追加一条，见 §10）
 
@@ -55,14 +57,15 @@
 | 桌面端类型检查 | `cd desktop && pnpm tsc --noEmit` |
 | 桌面端 lint | `cd desktop && pnpm lint` |
 | 桌面端构建 | `cd desktop && pnpm build` |
+| 桌面端免安装打包（含 `backend.exe`） | `cd desktop && pnpm run package:dir` |
+| 桌面端 NSIS 安装包 | `cd desktop && pnpm run package:win` |
+| 构建独立后端 `backend.exe` | `powershell -ExecutionPolicy Bypass -File service\scripts\build_backend.ps1` |
 | 查看改动 | `git status --short && git diff` |
 | 本地提交（审查通过后） | `git add -A && git commit -m "<type>: <摘要>"` |
 | 推送到远端（须先询问维护者） | `git push origin main` |
 | 沙箱内推送（凭据来自凭据管理器，脚本不含 token） | `scripts\push_with_gcm.cmd` |
 
 **提交前必须通过**：`uv run ruff check . && uv run mypy . && uv run pytest`（后端）；`pnpm lint && pnpm tsc --noEmit && pnpm test`（桌面端）。
-
-> `desktop/` 目录尚未创建，上述 pnpm 命令在桌面端工程初始化后生效；初始化前，桌面端相关改动应在对应 PR/提交说明中标注。
 
 本节同时是 §4.5 交付验收的依据。
 
@@ -116,7 +119,7 @@
 - 只使用函数组件 + Hooks，禁止 class 组件。
 - 组件文件 PascalCase，工具函数 camelCase，Hook 以 `use` 开头。
 - 样式一律 Tailwind class，禁止内联 `style`、禁止新增独立 CSS 文件（全局 `index.css` 只允许放 Tailwind 指令与 CSS 变量）。
-- 所有请求必须经 `desktop/src/api/client.ts`，禁止组件内直接 `fetch`/`axios`。
+- 所有请求必须经 `desktop/src/renderer/api/client.ts`，禁止组件内直接 `fetch`/`axios`。
 - 服务端数据不复制进 Zustand：会话列表只做缓存与去重，界面状态一律以后端返回为准。
 
 ### 5.3 闲鱼通道
@@ -143,7 +146,7 @@
 - 每日总结由 `service/learning/` 从本地互动流水（买家消息/自动回复/真人回复/捞人/定制）聚合；流水里没有的销售额、订单数、物流等数据一律**不得编造**。
 
 ### 5.7 QQ 群指令
-- 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
+- 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`copysend {buyer_id} {内容}`（把指令文字与随消息附带的图片原样转发给买家，不经 LLM 改写，自动暂停）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
 - 指令发送者默认须在 `QQ_ADMIN_USER_IDS`（**群成员 openid**）白名单中，否则忽略并告警（审计 `qq.command.denied`）；若配置 `QQ_ALLOW_ALL_GROUP_MEMBERS=true`（或白名单填 `*`），则群内任意成员 `@机器人` 均可使用（仅建议用于内部群，仍受限流保护）。
 - `resume` 后 Agent 回复必须引用最近一条真人回复的内容作为口径基准（提示词注入「[口径基准]」）。
 - 群消息发送失败必须记录审计日志，不自动重试超过 3 次。
@@ -273,19 +276,19 @@ desktop/
 - 业务判断（会话状态、是否可恢复、告警级别）一律由后端返回，前端不做二次判断；会话状态展示必须与后端一致。
 - 轮询或 WebSocket 更新会话列表时必须去重与节流，避免频繁重渲染。
 - 错误提示统一走全局 Toast，禁止 `alert`；写操作按钮（暂停、恢复、重新加载规则、保存配置）必须有 loading 与二次确认。
-- 所有请求经 `desktop/src/api/client.ts`：统一 baseURL、超时、错误映射；禁止硬编码后端地址（来自配置）。
+- 所有请求经 `desktop/src/renderer/api/client.ts`：统一 baseURL、超时、错误映射；禁止硬编码后端地址（来自配置）。
 
 ### 11.5 页面清单与依赖接口
 开发顺序即下表顺序；「状态」列按 §13 现状标注，未就绪的接口不得由前端假造。
 
 | 顺序 | 页面 | 依赖接口 | 当前状态 |
 |---|---|---|---|
-| 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（**已有**，返回 `cookie_configured`/`unb_masked`/`auth_detail`）；`POST /api/xianyu/login`（**已有**：粘贴 Cookie → 真实校验 → 写钥匙串） | 后端可用；Cookie 过期时间/登出接口仍待补，桌面端页面待做 |
+| 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（**已有**，返回 `cookie_configured`/`unb_masked`/`auth_detail`）；`POST /api/xianyu/login`（**已有**：粘贴 Cookie 或内置扫码窗口自动抓 Cookie → 真实校验 → 写钥匙串） | 桌面端页面已实现（含内置扫码登录自动抓 Cookie）；Cookie 过期时间/登出接口仍待补 |
 | 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**已有**，支持 `state`/`limit`）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 列表、详情与操作均可用 |
 | 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts?kind=&limit=&include_system=`（**已有**，从审计派生 `escalation`/`customization`/`alert`/`system`，含监控告警 `monitor.alert`）；`GET /api/audit?event=...`（已有）；`GET /api/monitor/questions?days=&limit=&item_id=`（**已有**，高频问题只读聚合与规则/商品缺口） | 后端可用；异常识别/议价频率/高频问题已实现（监控只告警不处置） |
 | 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**已有**） | 配置可做；审计已有 |
-| 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录） | `GET /api/items/{item_id}`（**已有**，404 = 拿不到）、`POST /api/rules/reload`（**已有**，返回新 `sha256`）、`GET /healthz`（已有，返回 `rules_sha256`） | 后端可用 |
-| 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 后端可用，桌面端待做 |
+| 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录；商品资料看板：补充文字、别名、图片发送说明；高频问题分析） | `GET /api/items`、`GET /api/items/{item_id}`（**已有**，404 = 拿不到）、`POST /api/items/{item_id}/sync`、`GET/PUT /api/items/{item_id}/knowledge`、`POST/GET/DELETE /api/items/{item_id}/images[/{image_id}]`、`POST /api/rules/reload`（**已有**，返回新 `sha256`）、`GET /healthz`（已有，返回 `rules_sha256`）、`GET /api/monitor/questions`（已有） | 已实现（含商品资料看板与高频问题分析） |
+| 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 已实现 |
 
 ### 11.6 设置页与密码门
 **分组（Tab）**：LLM 配置 / QQ Bot 配置 / 通用配置 / 安全（管理密码）。
@@ -304,7 +307,7 @@ desktop/
 - 每日总结时间、开学习开关、话术库与客户档案已由后端 `learning` 模块支持（`DAILY_SUMMARY_AT`、`LEARNING_ENABLED` 等，见 §12）；客户档案删除必须由用户在界面里选择后调用 `DELETE /api/learning/profiles/{buyer_id}`，**不做自动清理**。
 
 ### 11.7 错误提示与文案
-- 统一 Toast；文案映射集中在 `desktop/src/api/errors.ts`（或同等位置）。
+- 统一 Toast；文案映射集中在 `desktop/src/renderer/api/errors.ts`（或同等位置）。
 - 示例：`409` → 「该会话当前状态不允许此操作」；`404` → 「未找到该资源」；连接失败 → 「无法连接本地服务，请确认后端已启动」；配置未配置 → 「请先在设置页填写并保存」；密码锁定 → 「已锁定，请 N 秒后重试」。
 - 禁止展示后端原始错误码、堆栈、文件路径。
 
@@ -337,7 +340,8 @@ desktop/
 | LLM Base URL | `config.json` | `LLM_BASE_URL` | 已支持 |
 | LLM Model | `config.json` | `LLM_MODEL` | 已支持（默认 `deepseek-flash`） |
 | LLM API Key | `safeStorage` | `LLM_API_KEY` | 已支持（单供应商模式） |
-| LLM 多供应商 JSON（高级，P2） | `config.json` | `LLM_PROVIDERS_JSON` | 后端已支持；桌面端待做（含每家的独立 key 注入） |
+| LLM 多供应商 JSON（高级，P2） | `config.json` | `LLM_PROVIDERS_JSON`、`LLM_PROVIDER` | 后端已支持；桌面端已可填写 JSON 与默认激活供应商，**每家的独立 key 注入待做**（`api_key_env` 需走环境变量） |
+| LLM 超时 / 附加请求字段（高级） | `config.json` | `LLM_TIMEOUT_SECONDS`、`LLM_EXTRA_BODY` | 已支持（默认对 DeepSeek 关闭思考模式） |
 | QQ Bot AppID | `config.json` | `QQ_BOT_APPID` | 已支持（三项全空 = QQ 关闭；半配置 = 启动失败） |
 | QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` | 已支持（取 token 与回调签名共用，**无独立 Token**） |
 | QQ 目标群 openid | `config.json` | `QQ_TARGET_GROUP_OPENID` | 已支持 |
@@ -347,12 +351,15 @@ desktop/
 | QQ 自然语言指令 | `config.json` | `QQ_NL_ENABLED`、`QQ_NL_CONFIRM_TTL_SECONDS` | 已支持（默认关闭，有 LLM 成本） |
 | QQ 群答疑（可选带买家上下文） | `config.json` | `QQ_CHAT_ENABLED`、`QQ_CHAT_MAX_CHARS`、`QQ_CHAT_MIN_INTERVAL_SECONDS`、`QQ_CHAT_GROUP_PER_MINUTE`、`QQ_CHAT_CONTEXT_ENABLED` | 已支持（默认关闭） |
 | 会话后端（memory / redis） | `config.json` | `SESSION_BACKEND` | 已支持 |
+| 会话历史条数 | `config.json` | `SESSION_HISTORY_LIMIT` | 已支持（默认 10） |
 | Redis URL | `config.json` | `REDIS_URL` | 已支持（`SESSION_BACKEND=redis` 时生效） |
 | 闲鱼通道（mock / pyxianyu） | `config.json` | `XIANYU_BACKEND` | 已支持 |
 | 自动回复频率上限（分钟/条） | `config.json` | `AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（**后端未实现**） | 待实现，UI 标注「待实现」 |
 | 每日总结触发时间 | `config.json` | `DAILY_SUMMARY_AT` | 已支持（默认 `23:30`，本地时间 `HH:MM`） |
 | 学习 / 话术库 / 客户档案 | `config.json` | `LEARNING_ENABLED`、`LEARNING_DATA_DIR`、`PLAYBOOK_MAX_ENTRIES`、`PLAYBOOK_INJECT_CHARS` | 已支持；数据只落本地 `service/data/learning/`（不进仓库） |
 | 回复长度上限（高级） | `config.json` | `MAX_REPLY_CHARS` | 已支持（默认 200） |
+| 拟人化打字节奏 | `config.json` | `HUMANLIKE_TYPING_ENABLED`、`HUMANLIKE_MS_PER_CHAR`、`HUMANLIKE_MIN_DELAY_MS`、`HUMANLIKE_MAX_DELAY_MS` | 已支持（默认开启，400–4000 ms 钳制） |
+| 商品资料库目录（开发者） | `config.json` | `ITEMS_DATA_DIR` | 已支持（默认 `service/data/items/`，打包态落 `userData/data/items/`） |
 | 审计日志路径（开发者） | `config.json` | `AUDIT_LOG_PATH` | 已支持 |
 | 回复规则路径（开发者） | `config.json` | `REPLY_RULES_PATH` | 已支持（默认 `agent/reply-rules.md`） |
 
