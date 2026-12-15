@@ -48,8 +48,10 @@ export function ensurePackagedDataPaths(options: {
   const agentDir = path.join(options.userDataDir, 'agent');
   const dataDir = path.join(options.userDataDir, 'data');
   const learningDir = path.join(dataDir, 'learning');
+  const itemsDir = path.join(dataDir, 'items');
   mkdirSync(agentDir, { recursive: true });
   mkdirSync(learningDir, { recursive: true });
+  mkdirSync(itemsDir, { recursive: true });
 
   const userRulesPath = path.join(agentDir, 'reply-rules.md');
   const bundledRulesPath = path.join(options.resourcesPath, 'agent', 'reply-rules.md');
@@ -61,5 +63,6 @@ export function ensurePackagedDataPaths(options: {
     REPLY_RULES_PATH: userRulesPath,
     AUDIT_LOG_PATH: path.join(dataDir, 'audit.jsonl'),
     LEARNING_DATA_DIR: learningDir,
+    ITEMS_DATA_DIR: itemsDir,
   };
 }

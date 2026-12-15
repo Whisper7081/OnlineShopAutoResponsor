@@ -1,10 +1,16 @@
 import type {
+  DeleteItemImageResponse,
   HealthResponse,
+  ItemImageView,
+  ItemKnowledgeDetail,
+  ItemKnowledgeListResponse,
   ItemView,
   MonitorQuestionsResponse,
   RulesReloadResponse,
+  SaveItemKnowledgePayload,
+  UploadItemImagePayload,
 } from '../../shared/api';
-import { request } from './client';
+import { buildUrl, request } from './client';
 
 export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return request<HealthResponse>('/healthz', { signal });
@@ -16,6 +22,63 @@ export function reloadRules(): Promise<RulesReloadResponse> {
 
 export function getItemInfo(itemId: string, signal?: AbortSignal): Promise<ItemView> {
   return request<ItemView>(`/api/items/${encodeURIComponent(itemId.trim())}`, { signal });
+}
+
+export function listItemKnowledge(signal?: AbortSignal): Promise<ItemKnowledgeListResponse> {
+  return request<ItemKnowledgeListResponse>('/api/items', { signal });
+}
+
+export function getItemKnowledge(
+  itemId: string,
+  signal?: AbortSignal,
+): Promise<ItemKnowledgeDetail> {
+  return request<ItemKnowledgeDetail>(
+    `/api/items/${encodeURIComponent(itemId.trim())}/knowledge`,
+    { signal },
+  );
+}
+
+export function syncItemSnapshot(itemId: string): Promise<ItemKnowledgeDetail> {
+  return request<ItemKnowledgeDetail>(`/api/items/${encodeURIComponent(itemId.trim())}/sync`, {
+    method: 'POST',
+  });
+}
+
+export function saveItemKnowledge(
+  itemId: string,
+  payload: SaveItemKnowledgePayload,
+): Promise<ItemKnowledgeDetail> {
+  return request<ItemKnowledgeDetail>(
+    `/api/items/${encodeURIComponent(itemId.trim())}/knowledge`,
+    { method: 'PUT', body: payload },
+  );
+}
+
+export function uploadItemImage(
+  itemId: string,
+  payload: UploadItemImagePayload,
+): Promise<ItemImageView> {
+  return request<ItemImageView>(`/api/items/${encodeURIComponent(itemId.trim())}/images`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 25_000,
+  });
+}
+
+export function deleteItemImage(
+  itemId: string,
+  imageId: string,
+): Promise<DeleteItemImageResponse> {
+  return request<DeleteItemImageResponse>(
+    `/api/items/${encodeURIComponent(itemId.trim())}/images/${encodeURIComponent(imageId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function itemImageUrl(itemId: string, imageId: string): string {
+  return buildUrl(
+    `/api/items/${encodeURIComponent(itemId.trim())}/images/${encodeURIComponent(imageId)}`,
+  );
 }
 
 export function getMonitorQuestions(

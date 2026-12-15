@@ -30,6 +30,7 @@ describe('RulesAndItemsPage', () => {
       qq_configured: false,
       learning_enabled: true,
     });
+    vi.mocked(rulesApi.listItemKnowledge).mockResolvedValue({ count: 0, items: [] });
   });
 
   it('展示当前规则版本并在二次确认后重载记录历史', async () => {

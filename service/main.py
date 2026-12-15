@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -18,6 +20,7 @@ from datetime import datetime
 from typing import Any, Literal, cast
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from agent.chat import GroupChatResponder
@@ -29,6 +32,12 @@ from agent.rules import ReplyRules, load_reply_rules
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from items_kb import (
+    ItemImageRecord,
+    ItemKnowledgeError,
+    ItemKnowledgeRecord,
+    ItemKnowledgeStore,
+)
 from learning import (
     DailySummarizer,
     DailySummaryJob,
@@ -155,6 +164,63 @@ class ItemView(BaseModel):
     condition: str = ""
     attributes: dict[str, str] = Field(default_factory=dict)
     image_urls: list[str] = Field(default_factory=list)
+
+
+class ItemImageView(BaseModel):
+    image_id: str
+    filename: str
+    mime_type: str
+    send_note: str
+    public_url: str = ""
+    created_at: str = ""
+
+
+class ItemKnowledgeSummaryView(BaseModel):
+    item_id: str
+    title: str = ""
+    price: str = ""
+    has_notes: bool = False
+    aliases: list[str] = Field(default_factory=list)
+    image_count: int = 0
+    updated_at: str = ""
+
+
+class ItemKnowledgeListResponse(BaseModel):
+    count: int
+    items: list[ItemKnowledgeSummaryView] = Field(default_factory=list)
+
+
+class ItemKnowledgeDetailView(BaseModel):
+    item_id: str
+    title: str = ""
+    description: str = ""
+    price: str = ""
+    condition: str = ""
+    attributes: dict[str, str] = Field(default_factory=dict)
+    source_image_urls: list[str] = Field(default_factory=list)
+    notes: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    images: list[ItemImageView] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class SaveItemKnowledgeRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    notes: str = Field(default="", max_length=20000)
+    aliases: list[str] = Field(default_factory=list, max_length=30)
+
+
+class UploadItemImageRequest(BaseModel):
+    content_base64: str = Field(min_length=1, max_length=12_000_000)
+    mime_type: str = Field(min_length=1, max_length=64)
+    send_note: str = Field(min_length=1, max_length=300)
+    public_url: str = Field(default="", max_length=1000)
+
+
+class DeleteItemImageResponse(BaseModel):
+    item_id: str
+    image_id: str
+    deleted: bool
 
 
 class RulesReloadResponse(BaseModel):
@@ -548,6 +614,8 @@ def create_app(
         app.state.playbook = playbook
         app.state.summarizer = summarizer
         app.state.summary_job = summary_job
+        items_kb = ItemKnowledgeStore(resolved.items_data_dir)
+        app.state.items_kb = items_kb
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -558,6 +626,7 @@ def create_app(
             audit=audit,
             notifier=qq_runtime.notifier if qq_runtime is not None else None,
             item_tracker=item_tracker,
+            items_kb=items_kb,
             playbook=playbook,
             journal=recorder,
             monitor=monitor_service,
@@ -820,12 +889,61 @@ def create_app(
             generated_at=report.generated_at,
         )
 
+    def _items_kb(request: Request) -> ItemKnowledgeStore:
+        return cast(ItemKnowledgeStore, request.app.state.items_kb)
+
+    def _image_view(image: ItemImageRecord) -> ItemImageView:
+        return ItemImageView(
+            image_id=image.image_id,
+            filename=image.filename,
+            mime_type=image.mime_type,
+            send_note=image.send_note,
+            public_url=image.public_url,
+            created_at=image.created_at,
+        )
+
+    def _item_detail_view(record: ItemKnowledgeRecord) -> ItemKnowledgeDetailView:
+        return ItemKnowledgeDetailView(
+            item_id=record.item_id,
+            title=record.title,
+            description=record.description,
+            price=record.price,
+            condition=record.condition,
+            attributes=dict(record.attributes),
+            source_image_urls=list(record.source_image_urls),
+            notes=record.notes,
+            aliases=list(record.aliases),
+            images=[_image_view(img) for img in record.images],
+            updated_at=record.updated_at,
+        )
+
+    @app.get("/api/items")
+    async def list_items(request: Request) -> ItemKnowledgeListResponse:
+        """已抓取 / 已登记的本地商品清单（桌面端商品资料看板左侧列表）。"""
+        records = _items_kb(request).list_items()
+        return ItemKnowledgeListResponse(
+            count=len(records),
+            items=[
+                ItemKnowledgeSummaryView(
+                    item_id=rec.item_id,
+                    title=rec.title,
+                    price=rec.price,
+                    has_notes=bool(rec.notes.strip()),
+                    aliases=list(rec.aliases),
+                    image_count=len(rec.images),
+                    updated_at=rec.updated_at,
+                )
+                for rec in records
+            ],
+        )
+
     @app.get("/api/items/{item_id}")
     async def get_item(request: Request, item_id: str) -> ItemView:
         """商品详情只读（桌面端页面 5）：通道拿不到时 404，绝不编造字段."""
         item = await request.app.state.channel.get_item_info(item_id)
         if item is None:
             raise HTTPException(status_code=404, detail="未找到该商品详情")
+        _items_kb(request).upsert_snapshot(item)
         return ItemView(
             item_id=item.item_id,
             title=item.title,
@@ -835,6 +953,85 @@ def create_app(
             attributes=dict(item.attributes),
             image_urls=list(item.image_urls),
         )
+
+    @app.post("/api/items/{item_id}/sync")
+    async def sync_item_snapshot(request: Request, item_id: str) -> ItemKnowledgeDetailView:
+        """从闲鱼通道主动拉取商品详情并写入本地商品资料库（保留已有文字与图片）。"""
+        item = await request.app.state.channel.get_item_info(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="未从闲鱼通道获取到该商品详情")
+        try:
+            record = _items_kb(request).upsert_snapshot(item)
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _item_detail_view(record)
+
+    @app.get("/api/items/{item_id}/knowledge")
+    async def get_item_knowledge(request: Request, item_id: str) -> ItemKnowledgeDetailView:
+        """读取商品完整资料（闲鱼快照 + 补充文字 + 别名 + 图片清单）。"""
+        record = _items_kb(request).get_item(item_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="尚未登记该商品资料")
+        return _item_detail_view(record)
+
+    @app.put("/api/items/{item_id}/knowledge")
+    async def save_item_knowledge(
+        request: Request, item_id: str, payload: SaveItemKnowledgeRequest
+    ) -> ItemKnowledgeDetailView:
+        """保存或新建商品补充文字与识别别名；下一次 Agent 回复即自动调取。"""
+        try:
+            record = _items_kb(request).save_knowledge(
+                item_id,
+                notes=payload.notes,
+                aliases=payload.aliases,
+                title=payload.title,
+            )
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _item_detail_view(record)
+
+    @app.post("/api/items/{item_id}/images")
+    async def upload_item_image(
+        request: Request, item_id: str, payload: UploadItemImageRequest
+    ) -> ItemImageView:
+        """上传商品补充图片并绑定发送说明（JSON base64，零新增后端依赖）。"""
+        raw_b64 = payload.content_base64.strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail="图片 base64 编码不合法") from exc
+        try:
+            image = _items_kb(request).add_image(
+                item_id,
+                data=data,
+                mime_type=payload.mime_type,
+                send_note=payload.send_note,
+                public_url=payload.public_url,
+            )
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _image_view(image)
+
+    @app.get("/api/items/{item_id}/images/{image_id}")
+    async def get_item_image(request: Request, item_id: str, image_id: str) -> FileResponse:
+        """读取已上传的商品图片供看板预览。"""
+        found = _items_kb(request).get_image_file(item_id, image_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="未找到该商品图片")
+        path, image = found
+        return FileResponse(path, media_type=image.mime_type)
+
+    @app.delete("/api/items/{item_id}/images/{image_id}")
+    async def delete_item_image(
+        request: Request, item_id: str, image_id: str
+    ) -> DeleteItemImageResponse:
+        """删除某张商品补充图片。"""
+        deleted = _items_kb(request).delete_image(item_id, image_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="未找到该商品图片")
+        return DeleteItemImageResponse(item_id=item_id, image_id=image_id, deleted=True)
 
     @app.post("/api/rules/reload")
     async def reload_rules(request: Request) -> RulesReloadResponse:

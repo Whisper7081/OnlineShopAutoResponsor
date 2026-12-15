@@ -368,7 +368,11 @@ desktop/
 | POST | `/api/qq/events` | QQ webhook 事件入口（op=13 回调校验返回 501，Ed25519 未实现） | 备用接入方式（本地推荐 WebSocket） |
 | GET | `/api/xianyu/status` | 通道后端/连接状态 + 登录态（`cookie_configured`、`unb_masked`、`auth_detail`） | 登录态页 |
 | POST | `/api/xianyu/login` | 提交浏览器 Cookie：格式校验 + 真实 `get_token()` 验证 → 通过才写系统钥匙串；真实通道会尝试重连（`channel_reconnected`），Cookie 不回显 | 登录态页 |
-| GET | `/api/items/{item_id}` | 商品详情只读（404 = 通道拿不到；不编造字段） | 商品信息页 |
+| GET | `/api/items` | 已抓取/已登记的本地商品资料清单（含是否录文字、别名、图片数） | 商品资料看板 |
+| GET | `/api/items/{item_id}` | 商品详情只读（404 = 通道拿不到；命中时自动入本地商品清单） | 商品信息页 |
+| POST | `/api/items/{item_id}/sync` | 主动从闲鱼通道拉取商品快照并更新本地资料（保留已有文字与图片） | 商品资料看板 |
+| GET / PUT | `/api/items/{item_id}/knowledge` | 读取/保存商品补充文字资料（`notes.md`）与防串货识别别名（`aliases`） | 商品资料看板 |
+| POST / GET / DELETE | `/api/items/{item_id}/images[/{image_id}]` | 上传商品图片与发送说明（base64）、预览与删除；Agent 命中说明后经发图端口发送 | 商品资料看板 |
 | POST | `/api/rules/reload` | 重新加载 `agent/reply-rules.md` 并返回 `sha256`/`loaded_at`（下一次生成即生效） | 规则管理页 |
 | POST | `/api/simulate/inbound` | 直接处理一条假消息（仅 mock） | 仅开发联调 |
 | POST | `/api/simulate/push` | 入队假消息，走后台 worker（仅 mock） | 仅开发联调 |

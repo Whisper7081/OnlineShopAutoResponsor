@@ -252,3 +252,63 @@ export interface MonitorQuestionsResponse {
   item_found: boolean | null;
   generated_at: string;
 }
+
+/** 商品补充图片（本地资料库） */
+export interface ItemImageView {
+  image_id: string;
+  filename: string;
+  mime_type: string;
+  send_note: string;
+  public_url: string;
+  created_at: string;
+}
+
+/** GET /api/items 列表项 */
+export interface ItemKnowledgeSummary {
+  item_id: string;
+  title: string;
+  price: string;
+  has_notes: boolean;
+  aliases: string[];
+  image_count: number;
+  updated_at: string;
+}
+
+export interface ItemKnowledgeListResponse {
+  count: number;
+  items: ItemKnowledgeSummary[];
+}
+
+/** GET / PUT /api/items/{item_id}/knowledge */
+export interface ItemKnowledgeDetail {
+  item_id: string;
+  title: string;
+  description: string;
+  price: string;
+  condition: string;
+  attributes: Record<string, string>;
+  source_image_urls: string[];
+  notes: string;
+  aliases: string[];
+  images: ItemImageView[];
+  updated_at: string;
+}
+
+export interface SaveItemKnowledgePayload {
+  title?: string;
+  notes: string;
+  aliases: string[];
+}
+
+export interface UploadItemImagePayload {
+  content_base64: string;
+  mime_type: string;
+  send_note: string;
+  public_url?: string;
+}
+
+export interface DeleteItemImageResponse {
+  item_id: string;
+  image_id: string;
+  deleted: boolean;
+}

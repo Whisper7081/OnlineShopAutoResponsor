@@ -22,6 +22,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 from xianyu.cookie_tools import (
@@ -439,6 +440,16 @@ class PyxianyuChannel:
             )
         await self._live.send_msg(self._ws, ref.cid, buyer_id, message)
         return f"pyxianyu-{int(time.time() * 1000)}"
+
+    async def send_local_image(
+        self, buyer_id: str, image_path: Path, *, public_url: str = ""
+    ) -> str:
+        """发送本地商品图片端口：配置公网 URL 时走 send_image_to；纯本地文件待图床上传接入。"""
+        if public_url.strip():
+            return await self.send_image_to(buyer_id, public_url.strip())
+        raise PyxianyuChannelError(
+            f"本地图片 {image_path.name} 尚未配置公网 URL 且图床上传端口未接入，暂无法直发闲鱼"
+        )
 
     async def get_item_info(self, item_id: str) -> ItemInfo | None:
         if self._apis is None:

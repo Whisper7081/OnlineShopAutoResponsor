@@ -8,6 +8,7 @@ import type {
 import { ApiError, toUserMessage } from '../api/errors';
 import { getHealth, getItemInfo, getMonitorQuestions, reloadRules } from '../api/rules';
 import ConfirmDialog from '../components/ConfirmDialog';
+import ItemKnowledgeBoard from '../components/ItemKnowledgeBoard';
 import { toast } from '../stores/toastStore';
 import { formatTime } from '../utils/format';
 
@@ -197,8 +198,10 @@ export default function RulesAndItemsPage() {
         )}
       </section>
 
+      <ItemKnowledgeBoard />
+
       <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <h2 className="text-sm font-semibold text-slate-800">商品详情查询（只读）</h2>
+        <h2 className="text-sm font-semibold text-slate-800">商品详情快速查询（只读）</h2>
         <form className="mt-3 flex gap-2" onSubmit={(e) => void handleSearchItem(e)}>
           <label className="sr-only" htmlFor="item-id-input">
             商品 ID

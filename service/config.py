@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     # ---- 本地路径 ----
     reply_rules_path: Path = PROJECT_ROOT / "agent" / "reply-rules.md"
     audit_log_path: Path = SERVICE_DIR / "data" / "audit.jsonl"
+    items_data_dir: Path = SERVICE_DIR / "data" / "items"
 
     # ---- 学习 / 每日总结 ----
     # 每日总结 + 话术学习 + 客户档案；数据只落本地（service/data/learning/，不进仓库）
@@ -121,7 +122,9 @@ class Settings(BaseSettings):
     humanlike_min_delay_ms: int = 400
     humanlike_max_delay_ms: int = 4000
 
-    @field_validator("reply_rules_path", "audit_log_path", "learning_data_dir", mode="before")
+    @field_validator(
+        "reply_rules_path", "audit_log_path", "learning_data_dir", "items_data_dir", mode="before"
+    )
     @classmethod
     def _blank_path_uses_default(cls, value: object, info: ValidationInfo) -> object:
         """`.env.example` 里留空的路径键按「未配置」处理，回退到字段默认值.

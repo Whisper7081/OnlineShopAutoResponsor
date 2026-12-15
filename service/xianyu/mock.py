@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from pathlib import Path
 
 from xianyu.protocol import InboundMessage, ItemInfo
 
@@ -70,12 +71,23 @@ class MockXianyuChannel:
     async def send_image_to(
         self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
     ) -> str:
-        """按 buyer_id 发图片（copysend 用）；本地记录 URL，不发网络。"""
+        """按 buyer_id 发图片（copysend / 商品发图端口）；本地记录 URL，不发网络。"""
         if not self.connected:
             raise RuntimeError("mock 通道未连接，禁止发送")
         self._next_id += 1
         remote_id = f"mock-img-{self._next_id}"
         self.sent_images.append((buyer_id, image_url))
+        return remote_id
+
+    async def send_local_image(
+        self, buyer_id: str, image_path: Path, *, public_url: str = ""
+    ) -> str:
+        """发送本地商品图片端口（mock 通道记录发送路径或公网 URL，便于测试）。"""
+        if not self.connected:
+            raise RuntimeError("mock 通道未连接，禁止发送")
+        self._next_id += 1
+        remote_id = f"mock-local-img-{self._next_id}"
+        self.sent_images.append((buyer_id, public_url or str(image_path)))
         return remote_id
 
     def reset(self) -> None:

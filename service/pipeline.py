@@ -14,6 +14,7 @@ LLM 异常同样降级为人工接管，绝不对外发送半成品。
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -26,12 +27,16 @@ from config import Settings
 from core.audit import AuditEntry, AuditSink
 from core.learning import JournalSink
 from core.notify import CustomizationNotice, EscalationNotice, Notifier
+from items_kb import ItemKnowledgeRecord, ItemKnowledgeStore
 from learning.playbook import Playbook
 from monitor.service import MonitorService
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, ChatRole, SessionState
 from session.store import SessionStore
 from xianyu.protocol import InboundMessage, ItemInfo, XianyuChannel
+
+_SEND_IMAGE_RE = re.compile(r"\[SEND_IMAGE:([A-Za-z0-9_.-]{1,64})\]")
+MAX_IMAGES_PER_REPLY = 3
 
 ESCALATION_REPLY = "稍等，我帮您确认一下"
 #: 兜底定制话术；`reply-rules.md` 的 `## 定制订单话术` 存在时优先用文件里的版本。
@@ -95,6 +100,36 @@ def _format_human_baseline(message: ChatMessage) -> str:
     )
 
 
+def _format_item_knowledge(record: ItemKnowledgeRecord) -> str:
+    """把运营录入的本地商品补充资料与可发送图片说明格式化为上下文。"""
+    parts: list[str] = []
+    if record.notes:
+        parts.append(f"[商品补充资料（{record.item_id}）]\n{record.notes}")
+    if record.images:
+        img_lines = [
+            f"[可发送商品图片清单（{record.item_id}）]"
+            "（如果买家问题符合以下某张图的发送说明，请在回复末尾附带标记 [SEND_IMAGE:图片ID]，"
+            f"最多 {MAX_IMAGES_PER_REPLY} 张；不需要发图则不要输出标记）："
+        ]
+        for img in record.images:
+            img_lines.append(f"- {img.image_id}：{img.send_note}")
+        parts.append("\n".join(img_lines))
+    return "\n\n".join(parts)
+
+
+def extract_image_directives(reply: str) -> tuple[str, list[str]]:
+    """提取并剥离 LLM 回复中的 `[SEND_IMAGE:<image_id>]` 标记（去重，上限 3 张）。"""
+    found = _SEND_IMAGE_RE.findall(reply)
+    unique_ids: list[str] = []
+    for image_id in found:
+        if image_id not in unique_ids:
+            unique_ids.append(image_id)
+        if len(unique_ids) >= MAX_IMAGES_PER_REPLY:
+            break
+    cleaned = _SEND_IMAGE_RE.sub("", reply).strip()
+    return cleaned, unique_ids
+
+
 class SupportAgent:
     def __init__(
         self,
@@ -108,6 +143,7 @@ class SupportAgent:
         audit: AuditSink,
         notifier: Notifier | None = None,
         item_tracker: ItemTracker | None = None,
+        items_kb: ItemKnowledgeStore | None = None,
         playbook: Playbook | None = None,
         journal: JournalSink | None = None,
         monitor: MonitorService | None = None,
@@ -122,6 +158,7 @@ class SupportAgent:
         self._audit = audit
         self._notifier = notifier
         self._item_tracker = item_tracker
+        self._items_kb = items_kb
         self._playbook = playbook
         self._journal = journal
         self._monitor = monitor
@@ -182,23 +219,56 @@ class SupportAgent:
             return outcome
 
         try:
-            reply = await self._generate(inbound, session)
+            raw_reply, resolved_item_id = await self._generate(inbound, session)
         except LLMError as exc:
             return await self._escalate(inbound, reason=f"llm_error:{exc}")
 
+        reply, requested_images = extract_image_directives(raw_reply)
         guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
         if not guard.ok:
             reason = "guard:" + ",".join(violation.value for violation in guard.violations)
             return await self._escalate(inbound, reason=reason)
 
-        return await self._send(inbound, reply, OutcomeStatus.REPLIED)
+        outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED)
+        if requested_images and resolved_item_id:
+            await self._send_item_images(inbound, resolved_item_id, requested_images)
+        return outcome
 
     # ------------------------------------------------------------------ 生成
-    async def _generate(self, inbound: InboundMessage, session: BuyerSession) -> str:
+    def _resolve_item_id(self, inbound: InboundMessage) -> str | None:
+        """定位当前对话的商品 ID：入站自带 > 文本跨商品唯一匹配 > ItemTracker 续接。"""
+        if inbound.item_id:
+            return inbound.item_id
+        if self._items_kb is not None and inbound.text:
+            matched = self._items_kb.match_item_in_text(inbound.text)
+            if matched is not None:
+                if self._item_tracker is not None:
+                    self._item_tracker.remember(inbound.buyer_id, matched)
+                return matched
+        if self._item_tracker is not None:
+            return self._item_tracker.get(inbound.buyer_id)
+        return None
+
+    async def _generate(
+        self, inbound: InboundMessage, session: BuyerSession
+    ) -> tuple[str, str | None]:
         turns: list[ChatTurn] = []
-        item = await self._channel.get_item_info(inbound.item_id) if inbound.item_id else None
+        item_id = self._resolve_item_id(inbound)
+        item = await self._channel.get_item_info(item_id) if item_id else None
         if item is not None:
+            if self._items_kb is not None:
+                self._items_kb.upsert_snapshot(item)
             turns.append(ChatTurn(role="user", content=_format_item(item)))
+        if item_id and self._items_kb is not None:
+            kb_record = self._items_kb.get_item(item_id)
+            if kb_record is not None:
+                kb_text = _format_item_knowledge(kb_record)
+                if kb_text:
+                    turns.append(ChatTurn(role="user", content=kb_text))
+        if self._items_kb is not None:
+            catalog = self._items_kb.catalog_summary()
+            if catalog:
+                turns.append(ChatTurn(role="user", content=catalog))
         last_human = session.last_human_reply
         if last_human is not None:
             # 真人接管过：把最近一条真人回复作为口径基准，避免自动回复与人工口径冲突
@@ -218,7 +288,53 @@ class SupportAgent:
             )
             if playbook_section:
                 system = f"{system}\n\n{playbook_section}"
-        return await self._llm.complete(system=system, turns=turns)
+        reply = await self._llm.complete(system=system, turns=turns)
+        return reply, item_id
+
+    async def _send_item_images(
+        self, inbound: InboundMessage, item_id: str, image_ids: list[str]
+    ) -> None:
+        """按 LLM 命中的图片 ID 调用通道发图端口，发图失败只记审计不打断文本回复。"""
+        if self._items_kb is None:
+            return
+        send_fn = getattr(self._channel, "send_local_image", None)
+        for image_id in image_ids:
+            found = self._items_kb.get_image_file(item_id, image_id)
+            if found is None:
+                continue
+            image_path, image_rec = found
+            if not callable(send_fn):
+                self._log(
+                    "reply.image.failed",
+                    inbound,
+                    result="unsupported",
+                    summary=f"通道不支持本地发图: {image_id}",
+                    extra={"item_id": item_id, "image_id": image_id},
+                )
+                continue
+            try:
+                remote_id = await send_fn(
+                    inbound.buyer_id, image_path, public_url=image_rec.public_url
+                )
+                self._log(
+                    "reply.image.sent",
+                    inbound,
+                    result="ok",
+                    summary=f"已发送商品图 {image_id}（{image_rec.send_note[:30]}）",
+                    extra={
+                        "item_id": item_id,
+                        "image_id": image_id,
+                        "remote_msg_id": str(remote_id),
+                    },
+                )
+            except Exception as exc:  # 发图失败绝不回滚已发出的文本回复
+                self._log(
+                    "reply.image.failed",
+                    inbound,
+                    result="error",
+                    summary=f"发图失败 {image_id}: {exc}"[:SUMMARY_LIMIT],
+                    extra={"item_id": item_id, "image_id": image_id},
+                )
 
     # ------------------------------------------------------------------ 监控
     async def _observe_monitor(self, inbound: InboundMessage) -> None:
