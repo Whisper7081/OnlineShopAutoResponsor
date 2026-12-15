@@ -106,6 +106,7 @@ function openXianyuLoginWindow(): Promise<IpcResult<XianyuLoginResponse>> {
   return new Promise((resolve) => {
     let settled = false;
     let checking = false;
+    let lastSubmittedCookie = '';
     const finish = (result: IpcResult<XianyuLoginResponse>): void => {
       if (settled) return;
       settled = true;
@@ -132,23 +133,35 @@ function openXianyuLoginWindow(): Promise<IpcResult<XianyuLoginResponse>> {
       if (settled || checking || loginWin.isDestroyed()) return;
       checking = true;
       try {
-        const cookies = await loginWin.webContents.session.cookies.get({});
-        const relevant = cookies.filter((c) => {
-          const domain = (c.domain ?? '').toLowerCase();
-          return domain.includes('goofish.com') || domain.includes('taobao.com');
+        // 直接按发往闲鱼 mtop 接口的 URL 取 Cookie，避免被 .taobao.com 同名 _m_h5_tk 污染
+        const cookies = await loginWin.webContents.session.cookies.get({
+          url: 'https://h5api.m.goofish.com/',
         });
-        const cookieString = extractXianyuCookieString(relevant);
-        if (!cookieString) return;
+        const cookieString = extractXianyuCookieString(cookies);
+        if (!cookieString || cookieString === lastSubmittedCookie) return;
+        lastSubmittedCookie = cookieString;
 
+        if (!loginWin.isDestroyed()) {
+          loginWin.setTitle('已检测到闲鱼登录态，正在校验并写入钥匙串…');
+        }
         const response = await net.fetch(backendUrl(port, '/api/xianyu/login', ''), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ cookie: cookieString }),
         });
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (!loginWin.isDestroyed()) {
+            loginWin.setTitle('本地后端校验异常，请刷新页面重试或手动粘贴 Cookie');
+          }
+          return;
+        }
         const data = (await response.json()) as XianyuLoginResponse;
         if (data.ok) {
           finish({ ok: true, data });
+        } else if (!loginWin.isDestroyed()) {
+          loginWin.setTitle(
+            `校验未通过：${data.message || '请刷新或点开「消息」页后重试'}`,
+          );
         }
       } catch {
         // 登录未完成或后端暂不可达时继续等待用户操作
@@ -163,7 +176,8 @@ function openXianyuLoginWindow(): Promise<IpcResult<XianyuLoginResponse>> {
       if (!settled) finish({ ok: false, code: 'login_cancelled' });
     });
 
-    void loginWin.loadURL('https://www.goofish.com/');
+    // 直接打开闲鱼消息页，扫码登录后会立即触发 h5api.m.goofish.com 下发有效 _m_h5_tk
+    void loginWin.loadURL('https://www.goofish.com/im');
   });
 }
 
