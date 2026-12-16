@@ -51,7 +51,7 @@
 ## 6. 当前进度（截至 2026-12-15）
 
 > 本节为 2026-12-04 的进度快照，以下「代码 / 验证 / 未做」保留当时的实跑记录；最新状态见文末 §8 与 [`日志.md`](../日志.md)。
-> 2026-12-15 复核：后端 `pytest` **546 passed, 1 skipped**、`mypy` 61 source files、`ruff` 通过；桌面端已实现全部 7 个页面（88 条单测，见 `日志.md`），`service/monitor/`、商品资料看板、独立打包均已完成；桌面端构建产物与 `backend.exe` 已生成。
+> 2026-12-15 复核：后端 `pytest` **566 passed, 1 skipped**、`mypy` 64 source files、`ruff` 通过；桌面端已实现全部 7 个页面（91 条单测，见 `日志.md`），`service/monitor/`、商品资料看板、独立打包均已完成；自动回复频率上限、闲鱼 Cookie 过期/登出、QQ webhook Ed25519 与 P3 看板抓取已实现；桌面端构建产物与 `backend.exe` 已生成。
 
 **环境**：`uv` + 受管 CPython 3.11.17（缓存与解释器都放在仓库内 `.uv-cache/`、`.uv-python/`）；fastapi 0.165、pydantic 2.14、pydantic-settings、redis 8.2、httpx 0.29、tenacity、pytest 9.2、fakeredis、ruff 0.17、mypy 2.4 已装。
 
@@ -132,9 +132,9 @@
 
 **未做（next）**：桌面端（P1 剩余，见 §8）；真实通道校准（`xianyu_login` / `xianyu_probe`，当前字段路径仍是依据库结构推断的假设）；
 真实 LLM key 跑一次 `scripts/llm_check.py`；真实 QQ Bot 凭据验证取 token + WebSocket 收事件 + 群发送（清单见 `docs/qq-bot.md` §10）；
-webhook 的 Ed25519 签名（仅当需要公网回调时，需先确认新增加密依赖）；`GET /api/alerts` 与商品/规则补齐接口（`AGENTS.md` §13.2 剩余）；
+webhook 的 Ed25519 签名（2026-12-15 已实现，见 `docs/qq-bot.md` §5.2）；`GET /api/alerts` 与商品/规则补齐接口（`AGENTS.md` §13.2 剩余）；
 `service/monitor/`（异常识别、看板抓取，P2/P3）；生产 Redis（默认 `session_backend=memory`）；
-`AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（后端未实现，桌面端 UI 需标注「待实现」）。
+`AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（2026-12-15 已实现，默认 0 = 不限制）。
 
 ## 7. 环境踩坑记录（可复用）
 
@@ -154,7 +154,7 @@ webhook 的 Ed25519 签名（仅当需要公网回调时，需先确认新增加
 
 ## 8. 下一步动作（建议顺序）
 
-> 更新于 2026-12-15：P0、P1 与 P2 后端（QQ Bot / 学习 / 监控 / 桌面端全部页面与商品资料看板）已完成；剩余的是**真实数据校准**、少量待补接口与 P3。
+> 更新于 2026-12-15：P0、P1 与 P2 后端（QQ Bot / 学习 / 监控 / 桌面端全部页面与商品资料看板）已完成；自动回复频率上限、Cookie 过期/登出、webhook Ed25519 与 P3 看板抓取已落地；剩余的是**真实数据校准**与少量收尾。
 
 1. **用真实账号校准通道（唯一没被真实数据验证过的一环，需维护者本机操作）**：
    - `cd service && uv sync --extra xianyu`
@@ -164,10 +164,8 @@ webhook 的 Ed25519 签名（仅当需要公网回调时，需先确认新增加
      平台是否下发稳定消息 ID（决定幂等）、会话所属商品 ID 在哪个字段（决定能否注入商品详情）
 2. 按 1 的结论校准 `xianyu/pyxianyu_channel.py` 的 `decode_push()` / `map_item_payload()`，并把 `XIANYU_BACKEND=pyxianyu` 跑起来做真实收发；
    同时用真实 LLM key 跑 `scripts/llm_check.py`、用真实 QQ Bot 凭据验证取 token + WS 收事件 + 群发送。
-3. **补齐剩余后端接口（`AGENTS.md` §13.2）**：`GET /api/xianyu/status` 的 Cookie 过期时间与登出；
-   Ed25519 签名仅当需要公网 webhook 时再做（需先确认新增加密依赖）；`AUTO_REPLY_RATE_LIMIT_PER_MINUTE` 自动回复频率上限。
-4. **桌面端收尾**：多供应商每家的独立 key 注入（`api_key_env`）；真实 GUI 目视验收；如需分发再打 NSIS 安装包。
-5. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）；P3 看板抓取（Playwright，`@experimental`，只读不驱动决策）。
+3. **收尾项**：桌面端多供应商每家的独立 key 注入（`api_key_env`）；真实 GUI 目视验收；如需分发再打 NSIS 安装包。
+4. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）；P3 看板抓取已实现（`uv sync --extra dashboard` + `DASHBOARD_ENABLED=true` + `DASHBOARD_URL`，独立进程只读，失败不影响主链路）。
    数据边界见 `AGENTS.md` §5.6（不得编造销售额/订单数/物流）。
 
 > 已知风险提醒：pyxianyu 依赖社区逆向的私信协议，存在账号风控风险；**务必先用小号验证**，

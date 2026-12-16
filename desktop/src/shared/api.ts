@@ -117,6 +117,10 @@ export interface ChannelStatus {
   cookie_configured: boolean;
   unb_masked: string | null;
   auth_detail: string;
+  /** 本地记录的保存时间（ISO8601 UTC） */
+  saved_at?: string | null;
+  /** 按保存时间估算的预计过期时间（ISO8601 UTC），不是平台权威值 */
+  expires_at?: string | null;
 }
 
 /** POST /api/xianyu/login */
@@ -125,6 +129,15 @@ export interface XianyuLoginResponse {
   unb_masked: string | null;
   message: string;
   channel_reconnected: boolean;
+  saved_at?: string | null;
+  expires_at?: string | null;
+}
+
+/** POST /api/xianyu/logout */
+export interface XianyuLogoutResponse {
+  ok: boolean;
+  message: string;
+  disconnected: boolean;
 }
 
 /** GET /api/alerts */
@@ -311,4 +324,22 @@ export interface DeleteItemImageResponse {
   item_id: string;
   image_id: string;
   deleted: boolean;
+}
+
+/** GET /api/monitor/dashboard（P3，@experimental，只读抓取值） */
+export interface DashboardMetricView {
+  label: string;
+  value: string;
+}
+
+export interface DashboardResponse {
+  ok: boolean;
+  source: string;
+  url: string;
+  title: string;
+  fetched_at: string;
+  metrics: DashboardMetricView[];
+  text_excerpt: string;
+  note: string;
+  error: string | null;
 }

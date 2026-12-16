@@ -17,9 +17,9 @@
     - `service/core/` — 跨层协议与基础件：`audit.py`（审计）、`notify.py`（通知协议）、`chat.py`（群答疑协议）、`context.py`（上下文协议）、`intent.py`（意图协议）
     - `service/qq/` — QQ 官方 Bot **已实现**：`token.py`、`client.py`、`commands.py`、`events.py`、`dispatcher.py`、`notify.py`、`gateway.py`、`ws_worker.py`、`ingest.py`、`runtime.py`、`models.py`（说明见 `docs/qq-bot.md`）
     - `service/learning/` — 每日总结、话术库、客户档案（本地文件；说明见 `docs/learning.md`）
-    - `service/monitor/` — 经营侧监控：异常识别（退款不退货/虚假物流/辱骂骚扰/脱离平台，仅告警不处置）、议价频率告警、高频问题聚合（本地流水只读统计）；看板抓取仍属 P3
+    - `service/monitor/` — 经营侧监控：异常识别（退款不退货/虚假物流/辱骂骚扰/脱离平台，仅告警不处置）、议价频率告警、高频问题聚合（本地流水只读统计）、看板抓取（`dashboard.py`，P3 `@experimental`，独立进程、只读）
     - `service/items_kb.py` — 本地商品资料库（商品快照、补充文字 `notes.md`、防串货别名、本地图片与发送说明）
-    - `service/tests/` — pytest（当前 546 passed / 1 skipped，含 QQ、learning、monitor 与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
+    - `service/tests/` — pytest（当前 566 passed / 1 skipped，含 QQ、learning、monitor、限流与补口接口用例；QQ 覆盖表见 `docs/qq-bot.md` §8）
     - `service/scripts/` — 登录 / 自检 / 打包脚本（`xianyu_login.py`、`xianyu_probe.py`、`llm_check.py`、`qq_check.py`、`build_backend.ps1`）
     - `service/desktop_entry.py` — 独立打包版后端入口（PyInstaller）
   - `agent/reply-rules.md` — 客服运行时回复规则，由 Python 加载为 system prompt
@@ -36,8 +36,8 @@
 - **闲鱼通道**：`pyxianyu`（WebSocket 私信协议 + 商品详情，需 Cookie 登录态）
 - **会话状态**：Redis（生产）/ 内存（默认开发）；paused 期间消息缓冲
 - **LLM**：OpenAI 兼容 API（DeepSeek / OpenAI 均可；支持多供应商按 priority 故障转移）
-- **QQ 通知**：QQ 官方 Bot API（主动消息 `/v2/groups/{group_openid}/messages` + 被动回复）；事件接入支持 **WebSocket 网关**（默认推荐，无需公网）与 webhook `POST /api/qq/events`（Ed25519 回调签名未实现，`op=13` 返回 501）
-- **看板抓取（二期）**：Playwright（鱼小铺数据看板页面，`@experimental`）
+- **QQ 通知**：QQ 官方 Bot API（主动消息 `/v2/groups/{group_openid}/messages` + 被动回复）；事件接入支持 **WebSocket 网关**（默认推荐，无需公网）与 webhook `POST /api/qq/events`（已实现 Ed25519 回调校验 op=13 与请求验签）
+- **看板抓取（P3）**：Playwright（鱼小铺数据看板页面，`@experimental`；可选依赖 `dashboard` extra，独立进程只读抓取，失败不影响主链路）
 - **包管理**：桌面端 `pnpm`，后端 `uv`
 - **测试**：后端 `pytest`，桌面端 `vitest`
 
@@ -160,7 +160,7 @@
 - **单向依赖**：`desktop/` 只通过 FastAPI 接口与 `service/` 通信，禁止桌面端直接调用闲鱼或 QQ API（QQ「测试连接」是唯一例外：主进程直连 QQ 开放平台鉴权接口，Secret 不出主进程，见 §11.6）。
 - **适配层隔离**：`service/xianyu/` 和 `service/qq/` 不得导入 `service/agent/`。
 - **跨层能力走 core 协议**：通知、群答疑、意图解析、买家上下文等跨层能力在 `service/core/` 定义协议，由 `service/agent/` 提供实现并经依赖注入使用；适配层（`xianyu/`、`qq/`）只依赖 `core/`、`session/`、`config`，不得直接依赖 `agent/`。
-- **QQ 事件接入**：优先用 WebSocket 网关（`QQ_WS_ENABLED=true`，无需公网）；webhook（`POST /api/qq/events`）的 Ed25519 签名校验未实现，`op=13` 显式返回 501，不假装成功。
+- **QQ 事件接入**：优先用 WebSocket 网关（`QQ_WS_ENABLED=true`，无需公网）；webhook（`POST /api/qq/events`）已实现 Ed25519 签名校验（`cryptography` 依赖）：op=13 返回 `{plain_token, signature}`，事件推送校验 `X-Signature-Ed25519` / `X-Signature-Timestamp`，验签失败返回 401 并审计 `qq.webhook.signature_denied`。
 - **学习/记忆数据本地化**：每日总结、话术库、客户档案只落 `service/data/learning/`（`.gitignore` 忽略，不进仓库）；客户档案删除只由人工在前端选择触发，不自动清理。每日总结定时任务按**单进程**假设实现（多实例部署需外部调度或分布式锁）。
 - **会话状态机**：Agent 每次生成回复前必须检查会话状态，`paused` 直接跳过。
 - **审计日志**：所有写操作（自动回复、QQ 群发送、状态切换、告警）必须落审计日志，包含时间、msg_id、内容摘要、结果。
@@ -283,11 +283,11 @@ desktop/
 
 | 顺序 | 页面 | 依赖接口 | 当前状态 |
 |---|---|---|---|
-| 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（**已有**，返回 `cookie_configured`/`unb_masked`/`auth_detail`）；`POST /api/xianyu/login`（**已有**：粘贴 Cookie 或内置扫码窗口自动抓 Cookie → 真实校验 → 写钥匙串） | 桌面端页面已实现（含内置扫码登录自动抓 Cookie）；Cookie 过期时间/登出接口仍待补 |
+| 1 | 登录态管理（扫码/浏览器登录入口、登录状态与过期时间、登出） | `GET /api/xianyu/status`（**已有**，返回 `cookie_configured`/`unb_masked`/`auth_detail`/`saved_at`/`expires_at`）；`POST /api/xianyu/login`（**已有**：粘贴 Cookie 或内置扫码窗口自动抓 Cookie → 真实校验 → 写钥匙串）；`POST /api/xianyu/logout`（**已有**：删除本机钥匙串 Cookie） | 桌面端页面已实现（含扫码登录、保存/预计过期时间与主动登出） |
 | 2 | 会话监控与人工接管（列表筛选 auto/paused/closed、一键暂停/恢复、恢复提示） | `GET /api/sessions`（**已有**，支持 `state`/`limit`）；`GET /api/sessions/{buyer_id}`、`POST .../pause`、`POST .../resume`（已有） | 列表、详情与操作均可用 |
 | 3 | 告警与捞人记录（列表、跳转会话） | `GET /api/alerts?kind=&limit=&include_system=`（**已有**，从审计派生 `escalation`/`customization`/`alert`/`system`，含监控告警 `monitor.alert`）；`GET /api/audit?event=...`（已有）；`GET /api/monitor/questions?days=&limit=&item_id=`（**已有**，高频问题只读聚合与规则/商品缺口） | 后端可用；异常识别/议价频率/高频问题已实现（监控只告警不处置） |
 | 4 | 设置与审计日志（配置、白名单、频率上限、每日总结时间；审计按时间/类型筛选） | 配置读写走主进程 IPC（不经后端）；审计 `GET /api/audit`（**已有**） | 配置可做；审计已有 |
-| 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录；商品资料看板：补充文字、别名、图片发送说明；高频问题分析） | `GET /api/items`、`GET /api/items/{item_id}`（**已有**，404 = 拿不到）、`POST /api/items/{item_id}/sync`、`GET/PUT /api/items/{item_id}/knowledge`、`POST/GET/DELETE /api/items/{item_id}/images[/{image_id}]`、`POST /api/rules/reload`（**已有**，返回新 `sha256`）、`GET /healthz`（已有，返回 `rules_sha256`）、`GET /api/monitor/questions`（已有） | 已实现（含商品资料看板与高频问题分析） |
+| 5 | 商品信息与规则管理（商品详情只读；`reply-rules.md` 预览 + 确认重载 + 版本记录；商品资料看板：补充文字、别名、图片发送说明；高频问题分析；看板抓取 P3） | `GET /api/items`、`GET /api/items/{item_id}`（**已有**，404 = 拿不到）、`POST /api/items/{item_id}/sync`、`GET/PUT /api/items/{item_id}/knowledge`、`POST/GET/DELETE /api/items/{item_id}/images[/{image_id}]`、`POST /api/rules/reload`（**已有**，返回新 `sha256`）、`GET /healthz`（已有，返回 `rules_sha256`）、`GET /api/monitor/questions`（已有）、`GET /api/monitor/dashboard`（已有，P3 只读抓取值） | 已实现（含商品资料看板、高频问题分析与看板读取） |
 | 6 | 客户档案与每日总结（档案列表、收货标记、人工删除、查看总结/话术库） | `/api/learning/profiles`、`POST .../received`、`DELETE .../{buyer_id}`、`/api/learning/summaries`、`/api/learning/playbook`（**均已有**） | 已实现 |
 
 ### 11.6 设置页与密码门
@@ -303,7 +303,7 @@ desktop/
 - 密钥字段（LLM API Key、QQ Bot Secret）一律 `type="password"`，**不回显明文**，留空表示不修改。
 - 「测试连接」按钮：主进程用 AppID + Secret 调 `QQ_TOKEN_URL`（默认 `https://bots.qq.com/app/getAppAccessToken`）验证，成功提示「连接正常」，失败把错误码翻译为可读文案；该请求不经后端、Secret 不出主进程。
 - **QQ 群 Bot 没有独立 Token**：AppSecret 同时用于取 access_token 与回调签名；不要设计「QQ Bot Token」设置项（QQ 频道 Bot 的 Token 模型不在本期范围）。
-- 后端尚未实现的字段（自动回复频率上限）在 UI 上禁用或明确标注「后端待实现」，禁止让用户误以为已生效。
+- 后端未实现的字段（如多供应商每家独立 key 注入）在 UI 上禁用或明确标注「待实现」，禁止让用户误以为已生效；自动回复频率上限已由后端实现，可正常配置。
 - 每日总结时间、开学习开关、话术库与客户档案已由后端 `learning` 模块支持（`DAILY_SUMMARY_AT`、`LEARNING_ENABLED` 等，见 §12）；客户档案删除必须由用户在界面里选择后调用 `DELETE /api/learning/profiles/{buyer_id}`，**不做自动清理**。
 
 ### 11.7 错误提示与文案
@@ -354,7 +354,9 @@ desktop/
 | 会话历史条数 | `config.json` | `SESSION_HISTORY_LIMIT` | 已支持（默认 10） |
 | Redis URL | `config.json` | `REDIS_URL` | 已支持（`SESSION_BACKEND=redis` 时生效） |
 | 闲鱼通道（mock / pyxianyu） | `config.json` | `XIANYU_BACKEND` | 已支持 |
-| 自动回复频率上限（分钟/条） | `config.json` | `AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（**后端未实现**） | 待实现，UI 标注「待实现」 |
+| 自动回复频率上限（条/分钟） | `config.json` | `AUTO_REPLY_RATE_LIMIT_PER_MINUTE` | 已支持（默认 0 = 不限制；滑动窗口，超限只记录并审计 `reply.skipped`，不发送） |
+| 闲鱼登录态预计有效期（小时） | `config.json` | `XIANYU_COOKIE_TTL_HOURS` | 已支持（默认 24；仅按保存时间估算界面提示，不是平台权威值） |
+| 看板抓取（P3，`@experimental`） | `config.json` | `DASHBOARD_ENABLED`、`DASHBOARD_URL`、`DASHBOARD_TIMEOUT_SECONDS`、`DASHBOARD_HEADLESS` | 已支持（默认关闭；独立进程只读，数值为抓取值） |
 | 每日总结触发时间 | `config.json` | `DAILY_SUMMARY_AT` | 已支持（默认 `23:30`，本地时间 `HH:MM`） |
 | 学习 / 话术库 / 客户档案 | `config.json` | `LEARNING_ENABLED`、`LEARNING_DATA_DIR`、`PLAYBOOK_MAX_ENTRIES`、`PLAYBOOK_INJECT_CHARS` | 已支持；数据只落本地 `service/data/learning/`（不进仓库） |
 | 回复长度上限（高级） | `config.json` | `MAX_REPLY_CHARS` | 已支持（默认 200） |
@@ -372,9 +374,10 @@ desktop/
 | GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） | 设置页 LLM 状态 |
 | POST | `/api/llm/switch` | 运行时切换供应商（404 = 未知名称） | 设置页切换 |
 | GET | `/api/qq/status` | QQ 配置 / 白名单 / WS 开关与连接状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） | 设置页 QQ 状态、排障 |
-| POST | `/api/qq/events` | QQ webhook 事件入口（op=13 回调校验返回 501，Ed25519 未实现） | 备用接入方式（本地推荐 WebSocket） |
-| GET | `/api/xianyu/status` | 通道后端/连接状态 + 登录态（`cookie_configured`、`unb_masked`、`auth_detail`） | 登录态页 |
-| POST | `/api/xianyu/login` | 提交浏览器 Cookie：格式校验 + 真实 `get_token()` 验证 → 通过才写系统钥匙串；真实通道会尝试重连（`channel_reconnected`），Cookie 不回显 | 登录态页 |
+| POST | `/api/qq/events` | QQ webhook 事件入口：op=13 返回 `{plain_token, signature}`（Ed25519）；事件推送校验 `X-Signature-Ed25519`/`X-Signature-Timestamp`，失败 401 | 备用接入方式（本地推荐 WebSocket） |
+| GET | `/api/xianyu/status` | 通道后端/连接状态 + 登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） | 登录态页 |
+| POST | `/api/xianyu/login` | 提交浏览器 Cookie：格式校验 + 真实 `get_token()` 验证 → 通过才写系统钥匙串并记录保存/预计过期时间；真实通道会尝试重连（`channel_reconnected`），Cookie 不回显 | 登录态页 |
+| POST | `/api/xianyu/logout` | 删除本机系统钥匙串中的闲鱼 Cookie 与登录态元数据；真实通道会断开连接 | 登录态页 |
 | GET | `/api/items` | 已抓取/已登记的本地商品资料清单（含是否录文字、别名、图片数） | 商品资料看板 |
 | GET | `/api/items/{item_id}` | 商品详情只读（404 = 通道拿不到；命中时自动入本地商品清单） | 商品信息页 |
 | POST | `/api/items/{item_id}/sync` | 主动从闲鱼通道拉取商品快照并更新本地资料（保留已有文字与图片） | 商品资料看板 |
@@ -390,6 +393,7 @@ desktop/
 | GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询（时间倒序；`event` 精确匹配，`buyer_id` 匹配 `target`/`actor`；`count` 为总数） | 告警 / 审计页 |
 | GET | `/api/alerts?limit=&kind=&include_system=` | 捞人/告警记录（从审计派生：`escalation`/`customization`/`alert`/`system`；`monitor.alert` 归入 `alert`；时间倒序；`count` 为过滤后总数，默认不含 `system`） | 告警与捞人页 |
 | GET | `/api/monitor/questions?days=&limit=&item_id=` | 高频问题只读聚合：从本地互动流水统计 buyer 提问，按主题检查 `reply-rules.md` 与（可选）商品详情覆盖缺口；`days` ≤ 30、`limit` ≤ 100；`item_found=false` 表示通道拿不到商品详情 | 经营分析 / 规则缺口排查（只读，不写数据、不触发处置） |
+| GET | `/api/monitor/dashboard` | 鱼小铺看板只读抓取（P3，`@experimental`）：独立进程运行；未启用/未配置/失败返回 `ok=false` 与可读原因；数值为抓取值，非官方 API | 商品与规则页「读取看板」 |
 | GET | `/api/learning/profiles` | 客户档案列表（`received_at`、`days_since_received`、`deletable`） | 客户档案 / 清理提示 |
 | POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记「已确认收货」 | 客户档案 |
 | DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案（404 = 不存在；**删除由人工触发**） | 客户档案清理 |
@@ -400,8 +404,7 @@ desktop/
 ### 13.2 待补接口（实现前前端不得调用或伪造）
 | 建议接口 | 用途 | 依赖页面 | 备注 |
 |---|---|---|---|
-| `POST /api/qq/events` 的 Ed25519 签名校验 | webhook 回调地址校验（op=13）与请求签名 | 页面 3、设置页 | 需新增加密依赖（`cryptography` / `PyNaCl`），按 §5.8 先确认；当前 op=13 返回 501 |
-| `GET /api/xianyu/status` 的过期时间/登出 | Cookie 有效期展示、主动登出 | 页面 1 | 钥匙串只存 Cookie 串，无签发时间；如需「过期时间」要额外记录元数据，登出 = 删除钥匙串条目 |
+| （暂无） | — | — | 原列出的 QQ webhook Ed25519 签名校验（op=13 与请求验签）与闲鱼 Cookie 过期时间/登出均已实现，见 §13.1 |
 
 ### 13.3 规则
 - `/api/simulate/*` 仅用于开发联调（且只在 `XIANYU_BACKEND=mock` 时可用），生产 UI 不得依赖。

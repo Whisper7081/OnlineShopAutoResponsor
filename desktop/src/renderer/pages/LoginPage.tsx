@@ -2,15 +2,16 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ChannelStatus } from '../../shared/api';
 import { getDesktopAPI } from '../api/desktop';
 import { ApiError, ipcErrorMessage, toUserMessage } from '../api/errors';
-import { getXianyuStatus, submitXianyuLogin } from '../api/xianyu';
+import { getXianyuStatus, logoutXianyu, submitXianyuLogin } from '../api/xianyu';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { toast } from '../stores/toastStore';
-import { cn } from '../utils/format';
+import { cn, formatTime } from '../utils/format';
 
 /**
  * 页面 1：登录态管理（AGENTS.md §11.5 / §13.2）
  * - 展示通道类型、连接状态、Cookie 已配置/未配置与脱敏账号，绝不回显或缓存 Cookie 明文；
- * - Cookie 过期时间与主动登出在后端尚未实现，明确标注「后端待实现」。
+ * - 展示本地记录的保存时间与「按保存时间估算」的预计过期时间（非平台权威值）；
+ * - 提供主动登出入口（删除本机钥匙串中的 Cookie，不触达闲鱼服务端）。
  */
 export default function LoginPage() {
   const desktopApi = getDesktopAPI();
@@ -20,6 +21,8 @@ export default function LoginPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [autoLoggingIn, setAutoLoggingIn] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [lastResult, setLastResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
@@ -63,6 +66,21 @@ export default function LoginPage() {
       await load();
     } finally {
       setAutoLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async (): Promise<void> => {
+    setLoggingOut(true);
+    try {
+      const res = await logoutXianyu();
+      setLastResult({ ok: true, text: res.message || '已登出并删除本机保存的 Cookie' });
+      toast.success(res.message || '已登出并删除本机保存的 Cookie');
+      await load();
+    } catch (error) {
+      toast.error(toUserMessage(error));
+    } finally {
+      setLoggingOut(false);
+      setConfirmLogout(false);
     }
   };
 
@@ -167,14 +185,24 @@ export default function LoginPage() {
         {status?.auth_detail && (
           <p className="mt-3 text-xs text-slate-600">状态说明：{status.auth_detail}</p>
         )}
-        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-400">
-          <span>Cookie 过期时间：后端待实现</span>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
+          <div className="space-y-0.5">
+            <div>
+              Cookie 保存时间：
+              {status?.saved_at ? formatTime(status.saved_at) : '未记录'}
+            </div>
+            <div>
+              预计过期时间（按保存时间估算，非平台权威值）：
+              {status?.expires_at ? formatTime(status.expires_at) : '未记录'}
+            </div>
+          </div>
           <button
             type="button"
-            disabled
-            className="cursor-not-allowed rounded border border-slate-200 bg-slate-50 px-3 py-1 text-slate-400"
+            disabled={!status?.cookie_configured || loggingOut}
+            className="rounded border border-slate-300 bg-white px-3 py-1 text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => setConfirmLogout(true)}
           >
-            主动登出（后端待实现）
+            {loggingOut ? '登出中…' : '主动登出'}
           </button>
         </div>
       </section>
@@ -257,6 +285,17 @@ export default function LoginPage() {
         onCancel={() => setConfirmOpen(false)}
       >
         将把输入的 Cookie 发往本机后端进行在线校验；只有校验通过才会覆盖系统钥匙串中的登录态。
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={confirmLogout}
+        title="确认登出闲鱼？"
+        confirmLabel="确认登出"
+        loading={loggingOut}
+        onConfirm={() => void handleLogout()}
+        onCancel={() => setConfirmLogout(false)}
+      >
+        将删除本机系统钥匙串中保存的闲鱼 Cookie 并断开真实通道；不会影响闲鱼账号本身，需要重新登录后才能自动回复。
       </ConfirmDialog>
     </div>
   );

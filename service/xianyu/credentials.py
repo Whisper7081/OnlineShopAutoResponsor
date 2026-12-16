@@ -20,6 +20,7 @@ from functools import cache
 from typing import Final, Protocol
 
 __all__ = [
+    "XIANYU_COOKIE_META_SECRET",
     "XIANYU_COOKIE_SECRET",
     "CredentialStoreError",
     "InMemorySecretStore",
@@ -30,6 +31,9 @@ __all__ = [
 
 XIANYU_COOKIE_SECRET: Final = "xianyu:cookie"
 """闲鱼登录 Cookie 在系统钥匙串中的凭据名（适配层与登录脚本共用）。"""
+
+XIANYU_COOKIE_META_SECRET: Final = "xianyu:cookie_meta"
+"""闲鱼登录态元数据（保存时间、预计过期时间）的凭据名；不含 Cookie 值。"""
 
 _CRED_TYPE_GENERIC: Final = 1
 _CRED_PERSIST_LOCAL_MACHINE: Final = 2

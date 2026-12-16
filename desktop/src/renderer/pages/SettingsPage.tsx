@@ -921,17 +921,99 @@ export default function SettingsPage() {
                       onChange={(e) => setConfig({ ...config, learningDataDir: e.target.value })}
                     />
                   </label>
+                  <label className="block text-xs text-slate-600">
+                    闲鱼登录态预计有效期（小时，XIANYU_COOKIE_TTL_HOURS，仅用于界面估算提示）
+                    <input
+                      type="number"
+                      min={0}
+                      max={720}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      value={config.xianyuCookieTtlHours}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          xianyuCookieTtlHours: Number(e.target.value) || 0,
+                        })
+                      }
+                    />
+                  </label>
                 </div>
               </details>
 
-              <label className="block text-xs text-slate-400">
-                自动回复频率上限（分钟/条 · 后端待实现）
+              <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
+                <div className="text-xs font-medium text-slate-700">
+                  鱼小铺看板抓取（P3 · @experimental · 只读）
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={config.dashboardEnabled}
+                    onChange={(e) =>
+                      setConfig({ ...config, dashboardEnabled: e.target.checked })
+                    }
+                  />
+                  <span>启用看板抓取（DASHBOARD_ENABLED）</span>
+                </label>
+                <label className="block text-xs text-slate-600">
+                  看板地址（DASHBOARD_URL）
+                  <input
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    placeholder="https://... 鱼小铺数据看板地址"
+                    value={config.dashboardUrl}
+                    onChange={(e) => setConfig({ ...config, dashboardUrl: e.target.value })}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-xs text-slate-600">
+                    抓取超时（秒）
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      value={config.dashboardTimeoutSeconds}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          dashboardTimeoutSeconds: Number(e.target.value) || 45,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={config.dashboardHeadless}
+                      onChange={(e) =>
+                        setConfig({ ...config, dashboardHeadless: e.target.checked })
+                      }
+                    />
+                    <span>无头模式（HEADLESS）</span>
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  独立进程运行，优先使用系统 Edge/Chrome；数值为抓取值，不是闲鱼官方 API 数据，也不驱动自动决策。
+                </p>
+              </div>
+
+              <label className="block text-xs text-slate-600">
+                自动回复频率上限（条/分钟，0 = 不限制）
                 <input
                   type="number"
-                  disabled
-                  placeholder="后端待实现"
-                  className="mt-1 w-full cursor-not-allowed rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-400"
+                  min={0}
+                  max={600}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                  value={config.autoReplyRateLimitPerMinute}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      autoReplyRateLimitPerMinute: Number(e.target.value) || 0,
+                    })
+                  }
                 />
+                <span className="mt-1 block text-[11px] text-slate-400">
+                  超过上限的自动回复不发送，只记录消息并写审计，窗口滚动后自动恢复。
+                </span>
               </label>
             </div>
           )}

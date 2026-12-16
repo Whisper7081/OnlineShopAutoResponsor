@@ -48,6 +48,8 @@ export interface AppConfig {
   playbookMaxEntries: number;
   playbookInjectChars: number;
   maxReplyChars: number;
+  /** 自动回复频率上限（条/分钟）；0 = 不限制 */
+  autoReplyRateLimitPerMinute: number;
   humanlikeTypingEnabled: boolean;
   humanlikeMsPerChar: number;
   humanlikeMinDelayMs: number;
@@ -56,6 +58,13 @@ export interface AppConfig {
   replyRulesPath: string;
   auditLogPath: string;
   learningDataDir: string;
+  /** 闲鱼登录态预计有效期（小时，仅用于界面估算提示） */
+  xianyuCookieTtlHours: number;
+  /** P3 看板抓取（@experimental，只读，独立进程） */
+  dashboardEnabled: boolean;
+  dashboardUrl: string;
+  dashboardTimeoutSeconds: number;
+  dashboardHeadless: boolean;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
@@ -95,6 +104,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   playbookMaxEntries: 60,
   playbookInjectChars: 700,
   maxReplyChars: 200,
+  autoReplyRateLimitPerMinute: 0,
   humanlikeTypingEnabled: true,
   humanlikeMsPerChar: 40,
   humanlikeMinDelayMs: 400,
@@ -102,6 +112,11 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   replyRulesPath: '',
   auditLogPath: '',
   learningDataDir: '',
+  xianyuCookieTtlHours: 24,
+  dashboardEnabled: false,
+  dashboardUrl: '',
+  dashboardTimeoutSeconds: 45,
+  dashboardHeadless: true,
 };
 
 export interface SecretStatus {

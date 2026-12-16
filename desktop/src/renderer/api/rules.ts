@@ -1,4 +1,5 @@
 import type {
+  DashboardResponse,
   DeleteItemImageResponse,
   HealthResponse,
   ItemImageView,
@@ -93,4 +94,9 @@ export function getMonitorQuestions(
     },
     signal,
   });
+}
+
+/** 看板抓取（P3，@experimental）：独立进程抓取，数值为抓取值，非官方 API 数据 */
+export function getDashboard(): Promise<DashboardResponse> {
+  return request<DashboardResponse>('/api/monitor/dashboard', { timeoutMs: 60_000 });
 }

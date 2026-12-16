@@ -103,6 +103,12 @@ describe('ConfigStore', () => {
         qqMaxSendAttempts: 2,
         sessionHistoryLimit: 20,
         humanlikeTypingEnabled: false,
+        autoReplyRateLimitPerMinute: 12,
+        xianyuCookieTtlHours: 6,
+        dashboardEnabled: true,
+        dashboardUrl: 'https://example.com/dashboard',
+        dashboardTimeoutSeconds: 60,
+        dashboardHeadless: false,
         replyRulesPath: 'C:\\custom\\reply-rules.md',
       },
     });
@@ -114,6 +120,12 @@ describe('ConfigStore', () => {
     expect(env.QQ_MAX_SEND_ATTEMPTS).toBe('2');
     expect(env.SESSION_HISTORY_LIMIT).toBe('20');
     expect(env.HUMANLIKE_TYPING_ENABLED).toBe('false');
+    expect(env.AUTO_REPLY_RATE_LIMIT_PER_MINUTE).toBe('12');
+    expect(env.XIANYU_COOKIE_TTL_HOURS).toBe('6');
+    expect(env.DASHBOARD_ENABLED).toBe('true');
+    expect(env.DASHBOARD_URL).toBe('https://example.com/dashboard');
+    expect(env.DASHBOARD_TIMEOUT_SECONDS).toBe('60');
+    expect(env.DASHBOARD_HEADLESS).toBe('false');
     expect(env.REPLY_RULES_PATH).toBe('C:\\custom\\reply-rules.md');
   });
 });

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     使用 PyInstaller 将 Python 后端打包为独立可执行的 backend.exe（--onedir，启动快、无每次解压开销）。
 .DESCRIPTION
@@ -12,12 +12,12 @@ $ErrorActionPreference = 'Stop'
 $serviceDir = Split-Path -Parent $PSScriptRoot
 Push-Location $serviceDir
 try {
-    Write-Host '[build-backend] 同步 build 依赖组与 xianyu 通道依赖…'
-    uv sync --group build --extra xianyu
+    Write-Host '[build-backend] 同步 build 依赖组、xianyu 与 dashboard（P3 看板抓取）依赖…'
+    uv sync --group build --extra xianyu --extra dashboard
     if ($LASTEXITCODE -ne 0) { throw 'uv sync 失败' }
 
     Write-Host '[build-backend] 运行 PyInstaller 打包 backend.exe…'
-    uv run --group build --extra xianyu pyinstaller `
+    uv run --group build --extra xianyu --extra dashboard pyinstaller `
         --noconfirm `
         --clean `
         --onedir `
@@ -25,6 +25,7 @@ try {
         --name backend `
         --paths . `
         --collect-submodules pyxianyu `
+        --collect-all playwright `
         --hidden-import main `
         --hidden-import uvicorn.logging `
         --hidden-import uvicorn.loops `

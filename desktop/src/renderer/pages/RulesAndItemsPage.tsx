@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type {
+  DashboardResponse,
   HealthResponse,
   ItemView,
   MonitorQuestionsResponse,
   RulesReloadResponse,
 } from '../../shared/api';
 import { ApiError, toUserMessage } from '../api/errors';
-import { getHealth, getItemInfo, getMonitorQuestions, reloadRules } from '../api/rules';
+import {
+  getDashboard,
+  getHealth,
+  getItemInfo,
+  getMonitorQuestions,
+  reloadRules,
+} from '../api/rules';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ItemKnowledgeBoard from '../components/ItemKnowledgeBoard';
 import { toast } from '../stores/toastStore';
@@ -34,6 +41,8 @@ export default function RulesAndItemsPage() {
   const [loadingMonitor, setLoadingMonitor] = useState(false);
   const [monitorDisabled, setMonitorDisabled] = useState(false);
   const [monitorReport, setMonitorReport] = useState<MonitorQuestionsResponse | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   const loadHealth = useCallback(async (signal?: AbortSignal): Promise<void> => {
     setLoadingHealth(true);
@@ -111,6 +120,18 @@ export default function RulesAndItemsPage() {
       }
     } finally {
       setLoadingMonitor(false);
+    }
+  };
+
+  const handleLoadDashboard = async (): Promise<void> => {
+    setLoadingDashboard(true);
+    try {
+      setDashboard(await getDashboard());
+    } catch (error) {
+      setDashboard(null);
+      toast.error(toUserMessage(error));
+    } finally {
+      setLoadingDashboard(false);
     }
   };
 
@@ -373,6 +394,66 @@ export default function RulesAndItemsPage() {
               </div>
             ) : (
               <p className="text-xs text-slate-400">该时间窗口内暂无高频提问记录。</p>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-800">
+              鱼小铺看板（P3 · 只读抓取，@experimental）
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              独立进程抓取看板页面，数值为抓取值，不是闲鱼官方 API 数据，也不驱动任何自动决策。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            disabled={loadingDashboard}
+            onClick={() => void handleLoadDashboard()}
+          >
+            {loadingDashboard ? '抓取中…' : '读取看板'}
+          </button>
+        </div>
+
+        {dashboard && !dashboard.ok && (
+          <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            未获取到看板数据：{dashboard.error || '未知原因'}（{dashboard.note}）
+          </p>
+        )}
+
+        {dashboard && dashboard.ok && (
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap gap-4 text-xs text-slate-500">
+              <span>标题：{dashboard.title || '—'}</span>
+              <span>抓取时间：{formatTime(dashboard.fetched_at)}</span>
+              <span>{dashboard.note}</span>
+            </div>
+            {dashboard.metrics.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {dashboard.metrics.map((metric) => (
+                  <div
+                    key={metric.label}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5"
+                  >
+                    <div className="text-[11px] text-slate-500">{metric.label}</div>
+                    <div className="font-mono text-sm text-slate-900">{metric.value}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {dashboard.metrics.length === 0 && (
+              <p className="text-xs text-slate-400">
+                未在页面文本中识别到常见指标名，以下为页面摘要。
+              </p>
+            )}
+            {dashboard.text_excerpt && (
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs text-slate-600">
+                {dashboard.text_excerpt}
+              </pre>
             )}
           </div>
         )}

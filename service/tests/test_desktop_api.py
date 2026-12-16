@@ -142,7 +142,16 @@ def test_xianyu_login_then_status(settings_factory: Callable[..., Settings]) -> 
         after = client.get("/api/xianyu/status").json()
         assert after["cookie_configured"] is True
         assert after["unb_masked"] == "1234***"
+        assert after["saved_at"] is not None
+        assert after["expires_at"] is not None
         assert validator_calls == [GOOD_COOKIE]
+
+        out = client.post("/api/xianyu/logout")
+        assert out.status_code == 200
+        assert out.json()["ok"] is True
+        cleared = client.get("/api/xianyu/status").json()
+        assert cleared["cookie_configured"] is False
+        assert store.get(XIANYU_COOKIE_SECRET) is None
 
 
 def test_login_requires_non_empty_cookie(settings_factory: Callable[..., Settings]) -> None:

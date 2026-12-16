@@ -29,11 +29,53 @@ describe('LoginPage', () => {
     });
   });
 
-  it('展示通道状态与待实现项标注', async () => {
+  it('展示通道状态、保存时间与预计过期时间，未配置时登出按钮禁用', async () => {
     renderPage();
     expect(await screen.findByText('mock')).toBeInTheDocument();
     expect(screen.getByText('未配置')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '主动登出（后端待实现）' })).toBeDisabled();
+    expect(screen.getByText(/Cookie 保存时间/)).toHaveTextContent('未记录');
+    expect(screen.getByText(/预计过期时间/)).toHaveTextContent('未记录');
+    expect(screen.getByRole('button', { name: '主动登出' })).toBeDisabled();
+  });
+
+  it('已配置时展示保存/过期时间，主动登出需二次确认后调用接口并刷新', async () => {
+    vi.mocked(xianyuApi.getXianyuStatus)
+      .mockResolvedValueOnce({
+        backend: 'pyxianyu',
+        connected: true,
+        cookie_configured: true,
+        unb_masked: '123***89',
+        auth_detail: '已配置',
+        saved_at: '2026-12-15T10:00:00+00:00',
+        expires_at: '2026-12-16T10:00:00+00:00',
+      })
+      .mockResolvedValueOnce({
+        backend: 'pyxianyu',
+        connected: false,
+        cookie_configured: false,
+        unb_masked: null,
+        auth_detail: '尚未配置闲鱼 Cookie',
+      });
+    vi.mocked(xianyuApi.logoutXianyu).mockResolvedValue({
+      ok: true,
+      message: '已登出并删除本机保存的 Cookie',
+      disconnected: true,
+    });
+
+    renderPage();
+    const button = await screen.findByRole('button', { name: '主动登出' });
+    expect(button).toBeEnabled();
+    expect(screen.getByText(/Cookie 保存时间/)).not.toHaveTextContent('未记录');
+    expect(screen.getByText(/预计过期时间/)).not.toHaveTextContent('未记录');
+
+    await userEvent.click(button);
+    expect(xianyuApi.logoutXianyu).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认登出' }));
+
+    expect(xianyuApi.logoutXianyu).toHaveBeenCalledTimes(1);
+    expect((await screen.findAllByText(/已登出并删除本机保存的 Cookie/)).length).toBeGreaterThan(0);
+    expect(xianyuApi.getXianyuStatus).toHaveBeenCalledTimes(2);
   });
 
   it('提交 Cookie 需二次确认，提交后立即清空输入框并刷新状态', async () => {

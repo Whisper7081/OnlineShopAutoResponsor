@@ -7,12 +7,12 @@
 | 模块 | 状态 |
 |---|---|
 | 后端：闲鱼管线、会话状态机、审计、回复护栏、多供应商 LLM | ✅ 可用（`XIANYU_BACKEND=mock` 即可跑通） |
-| QQ 官方 Bot：WebSocket/webhook 接入、6 条指令、三类通知、被动回复 | ✅ 已实现（真实群接入只需配置 `group_openid` 与白名单） |
+| QQ 官方 Bot：WebSocket/webhook 接入、6 条指令、三类通知、被动回复 | ✅ 已实现（真实群接入只需配置 `group_openid` 与白名单；webhook 已支持 Ed25519 回调校验与验签） |
 | 拟人化打字节奏、定制固定话术、`copysend` 文字+图片原样转发 | ✅ 已实现 |
 | 群内 LLM 答疑（可选带买家上下文） | ✅ 已实现，默认关闭 |
-| 桌面端（Electron UI） | ✅ 已实现（全部 7 个页面 + 密码门 / `safeStorage` 全量配置 + 扫码自动抓 Cookie + 商品资料看板 + 独立打包；88 passed） |
+| 桌面端（Electron UI） | ✅ 已实现（全部 7 个页面 + 密码门 / `safeStorage` 全量配置 + 扫码自动抓 Cookie + 商品资料看板 + 独立打包；91 passed） |
 | 每日总结 / 话术学习 / 客户档案（`service/learning/`） | ✅ 已实现（数据只落本地 `service/data/learning/`；每天 `DAILY_SUMMARY_AT` 自动总结，话术过护栏后**直接生效**） |
-| 异常识别 / 议价频率 / 高频问题聚合（`service/monitor/`） | ✅ 已实现（仅告警 / 只读；看板抓取仍属 P3） |
+| 异常识别 / 议价频率 / 高频问题聚合（`service/monitor/`） | ✅ 已实现（仅告警 / 只读；看板抓取 P3 已实现为可选依赖，只读抓取值） |
 | 闲鱼图 → QQ 群真图（富媒体） | 🟡 QQ 侧已实现（原图直发、**不限文件大小**）；闲鱼推送里的图片 URL 已做尽力提取，真实报文字段待样本校验 |
 
 ## 它能做什么
@@ -51,7 +51,7 @@
 | 会话状态 | Redis（auto / paused / closed + paused 期间消息缓冲） |
 | LLM | OpenAI 兼容 API（DeepSeek / OpenAI） |
 | QQ 通知 | QQ 官方 Bot API（主动消息 + 被动回复；事件接入用 WebSocket 网关，无需公网回调） |
-| 看板抓取（二期） | Playwright（鱼小铺数据看板，`@experimental`） |
+| 看板抓取（P3，`@experimental`） | Playwright（鱼小铺数据看板页面，可选依赖 `dashboard`，独立进程只读） |
 | 包管理 | pnpm（桌面端）、uv（后端） |
 
 ## 快速开始
@@ -102,7 +102,7 @@ pnpm run package:win
 
 ### 4. 首次登录闲鱼
 
-桌面端启动后，进入左侧「登录态管理」按提示提交闲鱼网页版 Cookie；后端会先在线校验有效性，通过后才写入系统钥匙串，服务重启后自动复用。
+桌面端启动后，进入左侧「登录态管理」按提示提交闲鱼网页版 Cookie（或点「打开闲鱼扫码登录（自动抓取）」）；后端会先在线校验有效性，通过后才写入系统钥匙串，服务重启后自动复用。页面展示保存时间与「按保存时间估算」的预计过期时间（非平台权威值），并提供「主动登出」删除本机钥匙串中的 Cookie。
 
 ## 配置项
 
@@ -126,8 +126,11 @@ pnpm run package:win
 | `QQ_CHAT_CONTEXT_ENABLED` | `true` = 群答疑附带买家会话上下文（只读、脱敏）；默认 `false` |
 | `LEARNING_ENABLED` | `true` = 每日总结 + 话术学习 + 客户档案（数据只落 `service/data/learning/`）；默认 `true` |
 | `DAILY_SUMMARY_AT` | 每日总结时间（本地 `HH:MM`），默认 `23:30` |
+| `AUTO_REPLY_RATE_LIMIT_PER_MINUTE` | 自动回复频率上限（条/分钟，默认 `0` = 不限制）；超限只记录并审计 `reply.skipped`，不发送 |
 | `HUMANLIKE_TYPING_ENABLED` | `true` = 自动回复前按字数模拟打字时间（默认 `true`） |
 | `HUMANLIKE_MS_PER_CHAR` | 每字毫秒数，默认 `40`；配合 `HUMANLIKE_MIN/MAX_DELAY_MS`（默认 400 / 4000）钳制 |
+| `XIANYU_COOKIE_TTL_HOURS` | 闲鱼登录态预计有效期（小时，默认 `24`）；仅按保存时间估算界面提示，非平台权威值 |
+| `DASHBOARD_ENABLED` / `DASHBOARD_URL` | 鱼小铺看板只读抓取（P3，`@experimental`，默认关闭；需 `uv sync --extra dashboard`） |
 | `REDIS_URL` | Redis 连接地址 |
 
 Cookie 和登录态不放在 `.env`，由桌面端写入系统钥匙串（本地 CLI 调试时可跑 `scripts/xianyu_login.py`）。
@@ -178,7 +181,7 @@ QQ Bot 的完整配置项（发送重试、WS 订阅位、NL/群答疑限频等�
 
 - **推荐 WebSocket**：`QQ_WS_ENABLED=true` 后后端主动连 `wss://api.sgroup.qq.com/websocket`，
   Hello → Identify → 心跳 → Resume 自动重连，无需公网回调地址；
-- **备用 webhook**：`POST /api/qq/events`，但 op=13 回调校验需要 Ed25519 签名（暂未实现，返回 501）；
+- **备用 webhook**：`POST /api/qq/events`，已实现 Ed25519 回调校验（op=13 返回 `{plain_token, signature}`）与事件推送验签（`X-Signature-Ed25519` / `X-Signature-Timestamp`，失败 401）；需要公网 HTTPS 回调地址，本地仍推荐 WebSocket；
 - 连接状态可查：`curl http://127.0.0.1:8000/api/qq/status`（`ws_enabled` / `ws_connected` / `last_ws_event_at` / `last_ws_error`）。
 
 ## 拟人化与定制话术
@@ -195,18 +198,18 @@ xianyu-custom-agent/
 ├── 日志.md                # 交付与问题解决日志
 ├── agent/
 │   └── reply-rules.md     # 客服运行时回复规则（含定制固定话术）
-├── service/               # Python 后端（当前 546 passed / 1 skipped）
+├── service/               # Python 后端（当前 566 passed / 1 skipped）
 │   ├── xianyu/            # 闲鱼消息与商品信息适配层（mock / pyxianyu）
 │   ├── agent/             # LLM 调用/切换、规则加载、回复护栏、意图解析、群答疑、买家上下文
 │   ├── core/              # 跨层协议：审计、通知、群答疑、意图、上下文
 │   ├── session/           # 会话状态机（memory / Redis）
 │   ├── qq/                # QQ Bot：token、发送、指令、WS 网关、通知、事件接入
 │   ├── learning/          # 每日总结、话术库、客户档案（本地文件，不进仓库）
-│   ├── monitor/           # 经营侧监控：异常识别、议价频率、高频问题聚合（P2；看板抓取 P3）
+│   ├── monitor/           # 经营侧监控：异常识别、议价频率、高频问题聚合、看板抓取（P3）
 │   ├── scripts/           # 自检/登录/打包脚本（qq_check / xianyu_login / xianyu_probe / llm_check / build_backend.ps1）
 │   ├── desktop_entry.py   # 独立打包版后端入口（PyInstaller）
 │   └── main.py
-├── desktop/               # Electron 33 + React 18 + TS strict + Vite + Tailwind + Zustand（88 passed）
+├── desktop/               # Electron 33 + React 18 + TS strict + Vite + Tailwind + Zustand（91 passed）
 ├── scripts/               # 本地工具脚本（沙箱推送等）
 └── docs/                  # qq-bot.md / learning.md / development-plan.md / xianyu-setup.md / llm-providers.md
 ```
@@ -223,7 +226,7 @@ xianyu-custom-agent/
 ## 已知风险
 
 - **闲鱼消息通道依赖社区逆向方案**：闲鱼官方未开放 IM 消息接口，收发消息依赖 pyxianyu，存在账号风控风险。建议先用小号验证，并保持人工接管开关可用。
-- **流量/销量看板为二期功能**：闲鱼无公开卖家侧数据 API，二期计划用 Playwright 抓取鱼小铺看板页面，标记为 `@experimental`，核心链路不依赖。订单/售后告警优先走消息通道。
+- **流量/销量看板为二期功能**：闲鱼无公开卖家侧数据 API，二期计划用 Playwright 抓取鱼小铺看板页面，标记为 `@experimental`，核心链路不依赖。订单/售后告警优先走消息通道。当前已实现只读抓取（`uv sync --extra dashboard` + `DASHBOARD_ENABLED=true` + `DASHBOARD_URL`），数值均标注为抓取值，失败不影响主链路。
 - **QQ 主动消息有条数限制**：指令与问答回复已走被动回复（不占额度），但**捞人/定制/告警通知**没有群侧触发消息，只能主动推送，高频场景需提前确认额度；额度不足时看审计 `qq.send.failed`。
 - **copysend 的图片有时效风险**：QQ 图片链接带签名/过期时间，闲鱼侧拉取可能失败；失败时文字照发并在群里提示，审计 `qq.copysend` 记录成功/失败张数。
 - **闲鱼图 → QQ 群真图**：QQ 侧上传+发送已实现且**不限图片大小**（原图直发，超大图由平台判定）；闲鱼推送里的图片 URL 已做尽力提取（`image.pics` / 图片容器 / base64 `custom.data`），但尚未用真实定制图推送验证，字段不对时补样本即可，QQ 侧不用改。

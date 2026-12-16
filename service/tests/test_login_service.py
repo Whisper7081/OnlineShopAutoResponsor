@@ -9,12 +9,18 @@ from typing import Any
 import pytest
 
 from xianyu.cookie_tools import cookie_string_for_pyxianyu, parse_cookie_string
-from xianyu.credentials import XIANYU_COOKIE_SECRET, CredentialStoreError, InMemorySecretStore
+from xianyu.credentials import (
+    XIANYU_COOKIE_META_SECRET,
+    XIANYU_COOKIE_SECRET,
+    CredentialStoreError,
+    InMemorySecretStore,
+)
 from xianyu.login_service import (
     LoginOutcome,
     LoginServiceError,
     default_validator,
     login_with_cookie,
+    logout_cookie,
     mask_unb,
     read_auth_status,
 )
@@ -74,6 +80,64 @@ async def test_success_stores_normalized_cookie() -> None:
     assert seen == [GOOD_COOKIE]
     expected = cookie_string_for_pyxianyu(parse_cookie_string(GOOD_COOKIE))
     assert store.get(XIANYU_COOKIE_SECRET) == expected
+    # 同时写入登录态元数据：保存时间 + 预计过期时间
+    assert outcome.saved_at is not None
+    assert outcome.expires_at is not None
+    assert store.get(XIANYU_COOKIE_META_SECRET) is not None
+
+
+async def test_status_reports_estimated_expiry() -> None:
+    store = InMemorySecretStore()
+    await login_with_cookie(
+        GOOD_COOKIE, store=store, validator=lambda raw: "87654321", cookie_ttl_hours=2
+    )
+
+    status = read_auth_status(store)
+    assert status.cookie_configured is True
+    assert status.saved_at is not None
+    assert status.expires_at is not None
+    assert status.detail == "已配置"
+
+
+async def test_status_flags_expired_estimate() -> None:
+    store = InMemorySecretStore()
+    await login_with_cookie(
+        GOOD_COOKIE, store=store, validator=lambda raw: "87654321", cookie_ttl_hours=1
+    )
+    # 把预计过期时间改到过去，模拟已过期
+    store.set(
+        XIANYU_COOKIE_META_SECRET,
+        '{"saved_at": "2020-01-01T00:00:00+00:00", "expires_at": "2020-01-01T01:00:00+00:00"}',
+    )
+
+    status = read_auth_status(store)
+    assert status.cookie_configured is True
+    assert "预计已过期" in status.detail
+
+
+def test_logout_removes_cookie_and_meta() -> None:
+    store = InMemorySecretStore(
+        {XIANYU_COOKIE_SECRET: GOOD_COOKIE, XIANYU_COOKIE_META_SECRET: "{}"}
+    )
+
+    logout_cookie(store)
+
+    assert store.get(XIANYU_COOKIE_SECRET) is None
+    assert store.get(XIANYU_COOKIE_META_SECRET) is None
+    # 不存在时静默成功
+    logout_cookie(store)
+
+
+def test_read_auth_status_tolerates_broken_meta() -> None:
+    store = InMemorySecretStore(
+        {XIANYU_COOKIE_SECRET: GOOD_COOKIE, XIANYU_COOKIE_META_SECRET: "not-json"}
+    )
+
+    status = read_auth_status(store)
+
+    assert status.cookie_configured is True
+    assert status.saved_at is None
+    assert status.expires_at is None
 
 
 async def test_invalid_cookie_does_not_touch_store() -> None:

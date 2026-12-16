@@ -28,6 +28,7 @@ from agent.context import ItemTracker, SessionContextProvider
 from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
+from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, load_reply_rules
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
@@ -46,6 +47,7 @@ from learning import (
     Playbook,
 )
 from learning.models import BuyerProfile
+from monitor.dashboard import DashboardSnapshot, scrape_dashboard
 from monitor.questions import (
     MAX_DAYS as MONITOR_MAX_DAYS,
 )
@@ -63,17 +65,24 @@ from qq.gateway import QQGateway
 from qq.ingest import handle_event
 from qq.models import QQEventResponse, QQStatusView, QQWebhookEvent
 from qq.runtime import QQRuntime, build_qq_runtime
+from qq.signature import sign_validation, verify_event_signature
 from qq.ws_worker import QQWebSocketWorker
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
 from worker import InboundWorker
-from xianyu.credentials import CredentialStoreError, SecretStore, default_secret_store
+from xianyu.credentials import (
+    XIANYU_COOKIE_SECRET,
+    CredentialStoreError,
+    SecretStore,
+    default_secret_store,
+)
 from xianyu.login_service import (
     AuthStatus,
     CookieValidator,
     LoginOutcome,
     login_with_cookie,
+    logout_cookie,
     read_auth_status,
 )
 from xianyu.mock import MockXianyuChannel
@@ -108,6 +117,9 @@ class ChannelStatus(BaseModel):
     cookie_configured: bool = False
     unb_masked: str | None = None
     auth_detail: str = ""
+    # 本地记录的保存时间与「按保存时间估算」的预计过期时间（ISO8601 UTC）；不是平台权威值
+    saved_at: str | None = None
+    expires_at: str | None = None
 
 
 class AlertItemView(BaseModel):
@@ -154,6 +166,25 @@ class MonitorQuestionsResponse(BaseModel):
     item_id: str | None = None
     item_found: bool | None = None
     generated_at: str
+
+
+class DashboardMetricView(BaseModel):
+    label: str
+    value: str
+
+
+class DashboardResponse(BaseModel):
+    """看板抓取结果（P3，@experimental）：数值为抓取值，非闲鱼官方 API 数据。"""
+
+    ok: bool
+    source: str = "scraped"
+    url: str = ""
+    title: str = ""
+    fetched_at: str = ""
+    metrics: list[DashboardMetricView] = Field(default_factory=list)
+    text_excerpt: str = ""
+    note: str = ""
+    error: str | None = None
 
 
 class ItemView(BaseModel):
@@ -229,6 +260,13 @@ class RulesReloadResponse(BaseModel):
     path: str
 
 
+class QQValidationResponse(BaseModel):
+    """op=13 回调地址校验的响应体：原样返回 plain_token 并附 Ed25519 签名。"""
+
+    plain_token: str
+    signature: str
+
+
 class XianyuLoginRequest(BaseModel):
     # 浏览器 DevTools 里复制的完整 Cookie 串；仅用于校验与写入钥匙串，不落盘不入库
     cookie: str = Field(min_length=1, max_length=8192)
@@ -239,6 +277,14 @@ class XianyuLoginResponse(BaseModel):
     unb_masked: str | None = None
     message: str = ""
     channel_reconnected: bool = False
+    saved_at: str | None = None
+    expires_at: str | None = None
+
+
+class XianyuLogoutResponse(BaseModel):
+    ok: bool
+    message: str = ""
+    disconnected: bool = False
 
 
 class ProviderStatusView(BaseModel):
@@ -616,6 +662,9 @@ def create_app(
         app.state.summary_job = summary_job
         items_kb = ItemKnowledgeStore(resolved.items_data_dir)
         app.state.items_kb = items_kb
+        rate_limiter = SlidingWindowLimiter(
+            resolved.auto_reply_rate_limit_per_minute, window_seconds=60.0
+        )
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -630,6 +679,7 @@ def create_app(
             playbook=playbook,
             journal=recorder,
             monitor=monitor_service,
+            rate_limiter=rate_limiter,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(
@@ -761,13 +811,17 @@ def create_app(
             last_ws_error=gateway.last_error if gateway is not None else None,
         )
 
-    @app.post("/api/qq/events")
-    async def qq_events(request: Request, payload: QQWebhookEvent) -> QQEventResponse:
-        """QQ 事件回调（webhook 接入方式）。
+    @app.post("/api/qq/events", response_model=None)
+    async def qq_events(
+        request: Request, payload: QQWebhookEvent
+    ) -> QQEventResponse | QQValidationResponse:
+        """QQ 事件回调（webhook 接入方式）.
 
-        不做签名校验（官方 Ed25519 验证需额外依赖，见 docs/qq-bot.md），
-        因此只接受**配置的目标群**、且发送者必须在 QQ_ADMIN_USER_IDS 白名单内。
-        没有公网回调地址时改用 `QQ_WS_ENABLED=true` 的 WebSocket 接入。
+        - op=13 回调地址校验：用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token`
+          签名后返回 `{plain_token, signature}`；
+        - 事件推送：校验 `X-Signature-Ed25519`（十六进制签名）与
+          `X-Signature-Timestamp`（签名体 = timestamp + 原始 body），校验失败返回 401 并审计；
+        - 通过后才进入白名单 / 目标群等业务约束。
         """
         runtime = _qq(request)
         if runtime is None:
@@ -777,19 +831,52 @@ def create_app(
             )
 
         audit = cast(AuditSink, request.app.state.audit)
+        secret = resolved.qq_bot_secret.get_secret_value()
         if payload.op == VALIDATION_OP:
+            data = payload.d or {}
+            plain_token = data.get("plain_token")
+            event_ts = data.get("event_ts")
+            if not isinstance(plain_token, str) or not isinstance(event_ts, str) or not plain_token:
+                audit.write(
+                    AuditEntry(
+                        event="qq.webhook.validation",
+                        actor="qq",
+                        summary="回调地址校验事件缺少 plain_token / event_ts",
+                        result="invalid",
+                    )
+                )
+                raise HTTPException(status_code=400, detail="回调校验参数缺失")
+            try:
+                signature = sign_validation(
+                    secret, plain_token=plain_token, event_ts=event_ts
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=500, detail="QQ Bot Secret 配置无效") from exc
             audit.write(
                 AuditEntry(
                     event="qq.webhook.validation",
                     actor="qq",
-                    summary="收到回调地址校验事件（op=13），当前未实现 Ed25519 签名",
-                    result="unsupported",
+                    summary="已响应回调地址校验（op=13）",
+                    result="ok",
                 )
             )
-            raise HTTPException(
-                status_code=501,
-                detail="回调地址校验需要 Ed25519 签名，当前版本未实现（见 docs/qq-bot.md）",
+            return QQValidationResponse(plain_token=plain_token, signature=signature)
+
+        signature_hex = request.headers.get("X-Signature-Ed25519", "")
+        timestamp = request.headers.get("X-Signature-Timestamp", "")
+        raw_body = await request.body()
+        if not verify_event_signature(
+            secret, body=raw_body, signature_hex=signature_hex, timestamp=timestamp
+        ):
+            audit.write(
+                AuditEntry(
+                    event="qq.webhook.signature_denied",
+                    actor="qq",
+                    summary="webhook 签名校验失败，已拒绝",
+                    result="denied",
+                )
             )
+            raise HTTPException(status_code=401, detail="webhook 签名校验失败")
 
         return await handle_event(runtime=runtime, audit=audit, payload=payload)
 
@@ -1055,7 +1142,10 @@ def create_app(
         except CredentialStoreError as exc:
             return XianyuLoginResponse(ok=False, message=f"无法访问系统钥匙串：{exc}")
         outcome: LoginOutcome = await login_with_cookie(
-            payload.cookie, store=store, validator=xianyu_validator
+            payload.cookie,
+            store=store,
+            validator=xianyu_validator,
+            cookie_ttl_hours=resolved.xianyu_cookie_ttl_hours,
         )
         reconnected = False
         if outcome.ok and resolved.xianyu_backend == "pyxianyu":
@@ -1071,13 +1161,54 @@ def create_app(
             unb_masked=outcome.unb_masked,
             message=outcome.message,
             channel_reconnected=reconnected,
+            saved_at=outcome.saved_at,
+            expires_at=outcome.expires_at,
+        )
+
+    @app.post("/api/xianyu/logout")
+    async def xianyu_logout(request: Request) -> XianyuLogoutResponse:
+        """删除系统钥匙串中的闲鱼 Cookie（桌面端页面 1「主动登出」）.
+
+        只删除本机保存的登录态；不触达闲鱼服务端。真实通道会断开连接，
+        需要重新登录后才能再次连接。
+        """
+        try:
+            store = _secret_store(request)
+        except CredentialStoreError as exc:
+            raise HTTPException(status_code=503, detail=f"无法访问系统钥匙串：{exc}") from exc
+        try:
+            logout_cookie(store)
+        except CredentialStoreError as exc:
+            raise HTTPException(status_code=503, detail=f"删除钥匙串凭据失败：{exc}") from exc
+        channel_now = request.app.state.channel
+        disconnected = False
+        if resolved.xianyu_backend == "pyxianyu":
+            try:
+                await channel_now.close()
+                disconnected = True
+            except Exception as exc:  # 断开失败不影响已删除的登录态
+                logger.warning("登出后断开闲鱼通道失败：%s", type(exc).__name__)
+        audit = cast(AuditSink, request.app.state.audit)
+        audit.write(
+            AuditEntry(
+                event="xianyu.logout",
+                actor="desktop",
+                target="xianyu",
+                summary="已删除本机保存的闲鱼 Cookie",
+                result="ok",
+            )
+        )
+        return XianyuLogoutResponse(
+            ok=True, message="已登出并删除本机保存的 Cookie", disconnected=disconnected
         )
 
     @app.get("/api/xianyu/status")
     async def xianyu_status(request: Request) -> ChannelStatus:
         channel_now = request.app.state.channel
         try:
-            auth = read_auth_status(_secret_store(request))
+            auth = read_auth_status(
+                _secret_store(request), ttl_hours=resolved.xianyu_cookie_ttl_hours
+            )
         except CredentialStoreError as exc:
             auth = AuthStatus(False, None, f"无法访问系统钥匙串：{exc}")
         return ChannelStatus(
@@ -1086,6 +1217,8 @@ def create_app(
             cookie_configured=auth.cookie_configured,
             unb_masked=auth.unb_masked,
             auth_detail=auth.detail,
+            saved_at=auth.saved_at,
+            expires_at=auth.expires_at,
         )
 
     @app.post("/api/simulate/inbound")
@@ -1211,6 +1344,48 @@ def create_app(
         )
 
     # ------------------------------------------------------- 学习 / 每日总结
+    @app.get("/api/monitor/dashboard")
+    async def monitor_dashboard(request: Request) -> DashboardResponse:
+        """鱼小铺看板只读抓取（P3，@experimental）：独立进程运行，失败不影响主链路.
+
+        未配置 `DASHBOARD_URL` 或 `DASHBOARD_ENABLED=false` 时返回 ok=False 与可读原因；
+        返回的数值全部为「抓取值」，不声称来自闲鱼官方 API，也不驱动任何自动决策。
+        """
+        if not resolved.dashboard_enabled:
+            return DashboardResponse(
+                ok=False, note="看板抓取未启用（DASHBOARD_ENABLED=false）", error="未启用"
+            )
+        if not resolved.dashboard_url.strip():
+            return DashboardResponse(
+                ok=False, note="未配置看板地址（DASHBOARD_URL）", error="未配置看板地址"
+            )
+        cookie_header = ""
+        try:
+            raw_cookie = _secret_store(request).get(XIANYU_COOKIE_SECRET)
+            cookie_header = raw_cookie or ""
+        except CredentialStoreError:
+            cookie_header = ""
+        snapshot: DashboardSnapshot = await scrape_dashboard(
+            resolved.dashboard_url,
+            cookie_header=cookie_header,
+            timeout_seconds=resolved.dashboard_timeout_seconds,
+            headless=resolved.dashboard_headless,
+        )
+        return DashboardResponse(
+            ok=snapshot.ok,
+            source=snapshot.source,
+            url=snapshot.url,
+            title=snapshot.title,
+            fetched_at=snapshot.fetched_at,
+            metrics=[
+                DashboardMetricView(label=item.label, value=item.value)
+                for item in snapshot.metrics
+            ],
+            text_excerpt=snapshot.text_excerpt,
+            note=snapshot.note,
+            error=snapshot.error,
+        )
+
     @app.get("/api/learning/profiles")
     async def list_profiles(request: Request) -> ProfilesResponse:
         """客户档案列表；`deletable` 表示已确认收货满 7 天（删除由前端人工触发）。"""

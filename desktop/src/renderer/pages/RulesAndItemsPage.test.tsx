@@ -109,4 +109,42 @@ describe('RulesAndItemsPage', () => {
     expect(await screen.findByText('支持来图定制吗')).toBeInTheDocument();
     expect(screen.getByText(/规则未覆盖/)).toBeInTheDocument();
   });
+
+  it('读取看板：展示抓取指标并明确标注抓取值', async () => {
+    vi.mocked(rulesApi.getDashboard).mockResolvedValue({
+      ok: true,
+      source: 'scraped',
+      url: 'https://example.com/dashboard',
+      title: '鱼小铺看板',
+      fetched_at: '2026-12-15T12:00:00+00:00',
+      metrics: [{ label: '销售额', value: '100' }],
+      text_excerpt: '销售额 100',
+      note: '抓取值（只读，非闲鱼官方 API 数据）',
+      error: null,
+    });
+
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: '读取看板' }));
+    expect(await screen.findByText('标题：鱼小铺看板')).toBeInTheDocument();
+    expect(screen.getByText('销售额')).toBeInTheDocument();
+    expect(screen.getAllByText(/抓取值/).length).toBeGreaterThan(0);
+  });
+
+  it('看板未启用时展示可读原因', async () => {
+    vi.mocked(rulesApi.getDashboard).mockResolvedValue({
+      ok: false,
+      source: 'scraped',
+      url: '',
+      title: '',
+      fetched_at: '',
+      metrics: [],
+      text_excerpt: '',
+      note: '看板抓取未启用（DASHBOARD_ENABLED=false）',
+      error: '未启用',
+    });
+
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: '读取看板' }));
+    expect(await screen.findByText(/未获取到看板数据/)).toHaveTextContent('未启用');
+  });
 });

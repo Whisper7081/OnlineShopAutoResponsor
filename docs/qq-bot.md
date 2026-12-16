@@ -19,7 +19,7 @@
 | 定制订单：QQ 群通知 + 买家固定话术（来自 `reply-rules.md`） | ✅ 已实现（`## 定制订单话术`，缺省回退内置话术） |
 | 群消息发送失败重试（≤3 次）并落审计 | ✅ 已实现（`qq.send.*`） |
 | **WebSocket 事件接入**（无需公网回调，`QQ_WS_ENABLED=true`） | ✅ 已实现：Hello/Identify/心跳/Resume 重连/token 失效重取 |
-| webhook 回调接入（`POST /api/qq/events`） | ⚠️ 报文解析与指令执行已实现；**回调地址校验（op=13）需要 Ed25519 签名，暂未实现** |
+| webhook 回调接入（`POST /api/qq/events`） | ✅ 已实现：Ed25519 回调校验（op=13）与事件请求验签；需要公网 HTTPS 回调地址 |
 | 主动消息额度 / 被动回复（`msg_id`） | ✅ 指令与问答回复已走**被动回复**（带触发消息 `msg_id` + `msg_seq`，不消耗主动额度）；捞人/定制等**主动推送**仍受额度限制 |
 | 发送图片消息 | ✅ **已实现**：下载 → `POST /v2/groups/{openid}/files` 上传素材 → `msg_type=7` 发送；**不在本地限制大小**（原图直发，超过平台上限时以平台报错为准并审计），只校验 MIME（jpg/png/gif/webp）。定制通知自动发图（最多 3 张）。闲鱼入站图片 URL 做了**尽力提取**（识别 `image.pics` / 图片容器 / `custom.data` 里的 base64 JSON，见 §9 说明），字段是否完全准确待真实推送样本校验 |
 
@@ -227,8 +227,8 @@ buyer_id：123456789
 **现状与安全边界**
 
 1. 需要把 `/api/qq/events` 暴露到公网（官方要求 HTTPS 回调地址），本机开发需内网穿透。
-2. 官方配置回调地址时会发 `op=13` 校验事件，需要对 `plain_token` 做 **Ed25519 签名**回包。当前未实现（需新增加密依赖，按 AGENTS.md §5.8 需先确认），接口返回 **HTTP 501** 并写审计 `qq.webhook.validation`，**不会假装成功** → 因此**目前 webhook 模式还接不通平台**，请用 WebSocket 模式。
-3. 在签名校验补齐之前，webhook 的安全性由两道业务约束兜底：只接受 `QQ_TARGET_GROUP_OPENID` 群的事件、只执行 `QQ_ADMIN_USER_IDS` 白名单成员的指令；其余忽略并审计。**不要**在没有签名校验时把该接口暴露给非受信网络并配置宽松白名单。
+2. 官方配置回调地址时会发 `op=13` 校验事件：后端用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token` 签名并返回 `{plain_token, signature}`。事件推送必须带 `X-Signature-Ed25519` 与 `X-Signature-Timestamp`（签名体 = 时间戳 + 原始 body），验签失败返回 **HTTP 401** 并审计 `qq.webhook.signature_denied`。
+3. 验签通过后仍有两道业务约束兜底：只接受 `QQ_TARGET_GROUP_OPENID` 群的事件、只执行 `QQ_ADMIN_USER_IDS` 白名单成员的指令；其余忽略并审计。仍建议优先使用 WebSocket 模式。
 4. 本地联调（无公网、无凭据）可直接 POST 模拟报文，见 §7。
 
 ## 6. 审计事件一览
@@ -249,7 +249,8 @@ buyer_id：123456789
 | `qq.command.failed` | 状态机拒绝（如对 auto 会话 resume） | `summary` |
 | `qq.command.duplicate` | 重复事件被去重 | `summary=event_id` |
 | `qq.event.ignored` | 非目标群 / 不支持的事件类型 | `summary` |
-| `qq.webhook.validation` | 收到 op=13 回调校验 | `result=unsupported` |
+| `qq.webhook.validation` | 收到 op=13 回调校验 | `result=ok/invalid` |
+| `qq.webhook.signature_denied` | 事件推送验签失败 | `result=denied`（HTTP 401） |
 | `qq.ws.connected` / `qq.ws.identified` / `qq.ws.ready` | WebSocket 连接、鉴权、READY | `op`（2=Identify / 6=Resume） |
 | `qq.ws.closed` / `qq.ws.reconnect` | 正常关闭重连 / 服务端要求重连(op=7) | — |
 | `qq.ws.token_failed` / `qq.ws.error` / `qq.ws.event_error` | 取 token 失败 / 连接异常 / 单条事件处理失败 | `close_code`、`summary` |
@@ -304,7 +305,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 | `test_qq_events.py` | 群消息 `attachments` 解析：只收图片、字符串宽高、缺 url 跳过、数量上限 |
 | `test_qq_notify.py` | 三类模板必含要素、截断、发送失败/异常落审计；定制通知先发图再发文字、图片失败不影响文字、发图张数上限 |
 | `test_qq_pipeline.py` | 定制转发、捞人报告、通知故障隔离、真人回复口径基准注入 |
-| `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 → 501、非目标群/未知事件忽略、WS 启停生命周期 |
+| `test_qq_webhook.py` | 未配置 409、半配置 / WS 未配置启动失败、指令执行、非白名单、op=13 返回签名、无签名/篡改签名 → 401、非目标群/未知事件忽略、WS 启停生命周期 |
 | `test_qq_gateway.py` | 本地假网关下的 Hello/Identify/心跳、事件产出、断线 Resume、4006 换 token、token 失败重试、网关→worker 端到端 |
 | `test_qq_ws_worker.py` | 事件过滤（READY/进群通知跳过）、非目标群忽略、单条事件失败不影响后续 |
 | `test_intent.py` | 意图解析严格 JSON、代码块容错、非法/未知/缺 buyer_id/缺内容 → 一律 NONE、内容截断、LLM 错误外抛 |
@@ -316,7 +317,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
 
 ## 9. 遗留 / 下一步
 
-1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：只有走 webhook 模式时需要，需要新增加密依赖（`cryptography` 或 `PyNaCl`），按 AGENTS.md §5.8 先确认后再加；在那之前请用 WebSocket 模式。
+1. **Ed25519 回调签名**（`op=13` 校验 + 请求签名校验）：已实现（`cryptography` 依赖），只有走 webhook 模式时需要；仍需公网 HTTPS 回调地址，没有公网时请用 WebSocket 模式。
 2. **主动推送额度**：捞人/定制/告警没有群侧触发消息，只能主动推送，受官方条数额度限制；指令与问答已改被动回复，不再占用额度。额度不足时看审计 `qq.send.failed`，必要时改用「按需查询」（群里 `/status`）替代高频推送。
 3. **闲鱼 → QQ 群真图**：QQ 侧**已完成**（下载→上传素材→`msg_type=7`，定制通知自动发图，**不限制文件大小**）；
    闲鱼入站图片 URL 已做**尽力提取**（`pyxianyu_channel._extract_image_urls`：递归识别 `image.pics`、

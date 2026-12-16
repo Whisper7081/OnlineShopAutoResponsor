@@ -11,11 +11,29 @@ from fastapi.testclient import TestClient
 from config import ConfigError, Settings
 from main import create_app
 from pipeline import CUSTOMIZATION_REPLY
+from qq.signature import derive_seed, sign_event_body
 from tests.fakes import FakeLLM, RecordingQQBotClient
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import ItemInfo
 
 GROUP = "group-1"
+SECRET = "sekret"
+SIGNATURE_TIMESTAMP = "1700000000"
+
+
+def post_event(client: TestClient, payload: dict[str, object]) -> object:
+    """带 Ed25519 签名提交 webhook 事件（与官方签名体 timestamp + 原始 body 一致）。"""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    signature = sign_event_body(SECRET, body=body, timestamp=SIGNATURE_TIMESTAMP)
+    return client.post(
+        "/api/qq/events",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Signature-Ed25519": signature,
+            "X-Signature-Timestamp": SIGNATURE_TIMESTAMP,
+        },
+    )
 
 
 def qq_settings(settings_factory: Callable[..., Settings], **extra: object) -> Settings:
@@ -91,7 +109,7 @@ def test_webhook_rejects_when_unconfigured(
     )
 
     with TestClient(app) as client:
-        response = client.post("/api/qq/events", json=event_payload("/pause buyer-1"))
+        response = post_event(client, event_payload("/pause buyer-1"))
 
     assert response.status_code == 409
 
@@ -183,7 +201,7 @@ def test_admin_pause_command_pauses_and_replies(
     )
 
     with TestClient(app) as client:
-        response = client.post("/api/qq/events", json=event_payload("/pause buyer-1"))
+        response = post_event(client, event_payload("/pause buyer-1"))
         session = client.get("/api/sessions/buyer-1").json()
 
         assert response.status_code == 200
@@ -209,7 +227,7 @@ def test_admin_resume_command_restores_session(
 
     with TestClient(app) as client:
         client.post("/api/sessions/buyer-1/pause", json={"actor": "desktop"})
-        response = client.post("/api/qq/events", json=event_payload("resume buyer-1"))
+        response = post_event(client, event_payload("resume buyer-1"))
         session = client.get("/api/sessions/buyer-1").json()
 
     assert response.json()["handled"] is True
@@ -229,9 +247,7 @@ def test_non_admin_command_is_ignored(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events", json=event_payload("pause buyer-1", member="stranger")
-        )
+        response = post_event(client, event_payload("pause buyer-1", member="stranger"))
         session = client.get("/api/sessions/buyer-1").json()
 
     body = response.json()
@@ -241,7 +257,7 @@ def test_non_admin_command_is_ignored(
     assert any("被拒绝" in text for text in qq_client.sent_texts)
 
 
-def test_callback_validation_is_explicitly_unsupported(
+def test_callback_validation_returns_signed_plain_token(
     settings_factory: Callable[..., Settings],
 ) -> None:
     app = create_app(
@@ -257,8 +273,63 @@ def test_callback_validation_is_explicitly_unsupported(
             json={"op": 13, "d": {"plain_token": "abc", "event_ts": "123"}},
         )
 
-    assert response.status_code == 501
-    assert "Ed25519" in response.json()["detail"]
+    assert response.status_code == 200
+    body = response.json()
+    assert body["plain_token"] == "abc"
+    assert len(body["signature"]) == 128
+    # 用同一 Secret 派生公钥验签：签名体为 event_ts + plain_token
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    public_key = Ed25519PrivateKey.from_private_bytes(derive_seed(SECRET)).public_key()
+    public_key.verify(bytes.fromhex(body["signature"]), b"123abc")
+
+
+def test_event_without_signature_is_rejected(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/qq/events",
+            json=event_payload("/pause buyer-1"),
+        )
+        events = [entry.event for entry in client.app.state.audit.read_all()]
+
+    assert response.status_code == 401
+    assert "qq.webhook.signature_denied" in events
+
+
+def test_event_with_tampered_signature_is_rejected(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+    body = json.dumps(event_payload("/pause buyer-1"), ensure_ascii=False).encode("utf-8")
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/qq/events",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-Ed25519": "0" * 128,
+                "X-Signature-Timestamp": SIGNATURE_TIMESTAMP,
+            },
+        )
+        state = client.get("/api/sessions/buyer-1").json()["state"]
+
+    assert response.status_code == 401
+    assert state == "auto"
 
 
 def test_unsupported_event_is_ignored(
@@ -272,9 +343,8 @@ def test_unsupported_event_is_ignored(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events",
-            json=event_payload("pause buyer-1", event_type="C2C_MESSAGE_CREATE"),
+        response = post_event(
+            client, event_payload("pause buyer-1", event_type="C2C_MESSAGE_CREATE")
         )
 
     assert response.status_code == 200
@@ -294,9 +364,7 @@ def test_other_group_is_ignored(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events", json=event_payload("/pause buyer-1", group="other-group")
-        )
+        response = post_event(client, event_payload("/pause buyer-1", group="other-group"))
         session = client.get("/api/sessions/buyer-1").json()
 
     assert response.json()["handled"] is False
@@ -318,9 +386,7 @@ def test_reply_command_sends_to_xianyu_buyer(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events", json=event_payload("reply buyer-1 亲，可以定制刻字，稍等")
-        )
+        response = post_event(client, event_payload("reply buyer-1 亲，可以定制刻字，稍等"))
         session = client.get("/api/sessions/buyer-1").json()
 
     assert response.json()["handled"] is True
@@ -343,17 +409,11 @@ def test_note_then_resume_feeds_human_reply_to_agent(
     )
 
     with TestClient(app) as client:
-        noted = client.post(
-            "/api/qq/events",
-            json=event_payload("/note buyer-1 已和买家说好明天发货"),
-        )
+        noted = post_event(client, event_payload("/note buyer-1 已和买家说好明天发货"))
         assert noted.json()["handled"] is True
         assert client.get("/api/sessions/buyer-1").json()["state"] == "paused"
 
-        resumed = client.post(
-            "/api/qq/events",
-            json=event_payload("resume buyer-1", event_id="evt-2"),
-        )
+        resumed = post_event(client, event_payload("resume buyer-1", event_id="evt-2"))
         assert resumed.json()["handled"] is True
 
         replied = client.post(
@@ -396,16 +456,12 @@ def test_natural_language_requires_confirmation(
     )
 
     with TestClient(app) as client:
-        proposed = client.post(
-            "/api/qq/events", json=event_payload("帮我把 buyer-1 暂停一下", event_id="nl-1")
-        )
+        proposed = post_event(client, event_payload("帮我把 buyer-1 暂停一下", event_id="nl-1"))
         assert proposed.json()["reason"] == "nl_proposed"
         # 提议阶段不执行任何状态变更
         assert client.get("/api/sessions/buyer-1").json()["state"] == "auto"
 
-        confirmed = client.post(
-            "/api/qq/events", json=event_payload("yes", event_id="nl-2")
-        )
+        confirmed = post_event(client, event_payload("yes", event_id="nl-2"))
         assert confirmed.json()["handled"] is True
         assert client.get("/api/sessions/buyer-1").json()["state"] == "paused"
 
@@ -425,9 +481,7 @@ def test_natural_language_disabled_ignores_chat(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events", json=event_payload("帮我把 buyer-1 暂停一下")
-        )
+        response = post_event(client, event_payload("帮我把 buyer-1 暂停一下"))
         state = client.get("/api/sessions/buyer-1").json()["state"]
 
     assert response.json()["handled"] is False
@@ -449,9 +503,7 @@ def test_chat_answers_in_group(
     )
 
     with TestClient(app) as client:
-        response = client.post(
-            "/api/qq/events", json=event_payload("这个商品能定制吗")
-        )
+        response = post_event(client, event_payload("这个商品能定制吗"))
         session = client.get("/api/sessions/buyer-1").json()
         audit_events = [entry.event for entry in client.app.state.audit.read_all()]
 
@@ -495,10 +547,7 @@ def test_chat_with_buyer_context_injects_session_and_item(
         )
         assert inbound.json()["status"] == "replied"
 
-        response = client.post(
-            "/api/qq/events",
-            json=event_payload(f"{buyer_id} 现在什么情况", event_id="ctx-1"),
-        )
+        response = post_event(client, event_payload(f"{buyer_id} 现在什么情况", event_id="ctx-1"))
 
     assert response.json()["reason"] == "chat"
     assert any("可以继续自动回复" in text for text in qq_client.sent_texts)
@@ -540,7 +589,7 @@ def test_copysend_forwards_text_and_images_to_xianyu(
     )
 
     with TestClient(app) as client:
-        response = client.post("/api/qq/events", json=payload)
+        response = post_event(client, payload)
         session = client.get("/api/sessions/buyer-1").json()
         events = [entry.event for entry in client.app.state.audit.read_all()]
 

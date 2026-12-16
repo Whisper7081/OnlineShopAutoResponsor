@@ -155,7 +155,7 @@ describe('SettingsPage & PasswordGate', () => {
     expect(keyInput).toHaveValue('');
   });
 
-  it('QQ 配置页支持主进程直连测试连接，通用页频率上限禁用标注后端待实现', async () => {
+  it('QQ 配置页支持主进程直连测试连接，通用页频率上限可填写并保存', async () => {
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
     await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
@@ -167,7 +167,19 @@ describe('SettingsPage & PasswordGate', () => {
     expect((await screen.findAllByText('连接正常')).length).toBeGreaterThan(0);
 
     await userEvent.click(screen.getByRole('tab', { name: '通用配置' }));
-    expect(screen.getByLabelText(/自动回复频率上限/)).toBeDisabled();
+    const rateInput = screen.getByLabelText(/自动回复频率上限/);
+    expect(rateInput).toBeEnabled();
+    await userEvent.clear(rateInput);
+    await userEvent.type(rateInput, '10');
+    await userEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认保存' }));
+    expect(api.config.save).toHaveBeenCalledWith(
+      'tok-verify',
+      expect.objectContaining({
+        config: expect.objectContaining({ autoReplyRateLimitPerMinute: 10 }),
+      }),
+    );
   });
 
   it('保存并重启后端在确认后依次保存并触发重启', async () => {

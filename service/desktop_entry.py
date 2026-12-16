@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import sys
 
 import uvicorn
@@ -16,6 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run(argv: list[str] | None = None) -> int:
+    # PyInstaller 冻结后，看板抓取的独立子进程（spawn）需要 freeze_support 才能正常启动
+    multiprocessing.freeze_support()
     args = build_parser().parse_args(argv)
     # 延迟导入 main，避免模块导入期触发 Settings / 规则加载，便于测试与打包分析
     from main import create_app

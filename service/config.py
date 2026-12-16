@@ -114,6 +114,8 @@ class Settings(BaseSettings):
 
     # ---- 回复护栏 ----
     max_reply_chars: int = 200
+    # 自动回复频率上限（条/分钟）；0 = 不限制。超过上限时暂停该会话并转人工接管
+    auto_reply_rate_limit_per_minute: int = 0
 
     # ---- 拟人化节奏 ----
     # 发送前按字符数模拟“打字时间”，避免秒回被识别为机器人；关闭即不等待。
@@ -121,6 +123,17 @@ class Settings(BaseSettings):
     humanlike_ms_per_char: int = 40
     humanlike_min_delay_ms: int = 400
     humanlike_max_delay_ms: int = 4000
+
+    # ---- 闲鱼登录态 ----
+    # 仅用于按保存时间估算「预计过期时间」，不是平台权威值；0 = 不估算。
+    xianyu_cookie_ttl_hours: float = 24.0
+
+    # ---- 看板抓取（P3，@experimental，只读，独立进程）----
+    dashboard_enabled: bool = False
+    # 鱼小铺/卖家看板页面地址；留空表示未配置
+    dashboard_url: str = ""
+    dashboard_timeout_seconds: float = 45.0
+    dashboard_headless: bool = True
 
     @field_validator(
         "reply_rules_path", "audit_log_path", "learning_data_dir", "items_data_dir", mode="before"

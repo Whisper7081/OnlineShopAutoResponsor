@@ -22,6 +22,7 @@ from enum import StrEnum
 from agent.context import ItemTracker
 from agent.guard import check_reply
 from agent.llm import ChatTurn, LLMClient, LLMError
+from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
 from core.audit import AuditEntry, AuditSink
@@ -53,6 +54,7 @@ class OutcomeStatus(StrEnum):
     PAUSED_SKIPPED = "paused_skipped"
     CLOSED_SKIPPED = "closed_skipped"
     DUPLICATE = "duplicate"
+    RATE_LIMITED = "rate_limited"
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +149,7 @@ class SupportAgent:
         playbook: Playbook | None = None,
         journal: JournalSink | None = None,
         monitor: MonitorService | None = None,
+        rate_limiter: SlidingWindowLimiter | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -162,6 +165,9 @@ class SupportAgent:
         self._playbook = playbook
         self._journal = journal
         self._monitor = monitor
+        self._rate_limiter = rate_limiter or SlidingWindowLimiter(
+            settings.auto_reply_rate_limit_per_minute, window_seconds=60.0
+        )
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -210,8 +216,14 @@ class SupportAgent:
 
         session = await self._machine.record_inbound(inbound)
 
+        # 先只读判断是否已达上限：超限时不调用 LLM、不转发通知，避免浪费与副作用
+        if self._rate_limiter.is_limited():
+            return self._rate_limited(inbound)
+
         if inbound.wants_customization:
             # 定制订单：固定话术（不承诺价格/交期）+ 转发人工群；通知失败不影响对买家的回复
+            if not self._allow_auto_reply():
+                return self._rate_limited(inbound)
             outcome = await self._send(
                 inbound, self._customization_reply, OutcomeStatus.CUSTOMIZATION_FORWARDED
             )
@@ -229,10 +241,26 @@ class SupportAgent:
             reason = "guard:" + ",".join(violation.value for violation in guard.violations)
             return await self._escalate(inbound, reason=reason)
 
+        # 自动回复频率上限：护栏降级话术不占额度；超限只记录消息并审计（窗口滚动后恢复）
+        if not self._allow_auto_reply():
+            return self._rate_limited(inbound)
         outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED)
         if requested_images and resolved_item_id:
             await self._send_item_images(inbound, resolved_item_id, requested_images)
         return outcome
+
+    def _allow_auto_reply(self) -> bool:
+        """尝试占用一次自动回复额度；超过上限返回 False（由调用方走 _rate_limited）。"""
+        return self._rate_limiter.try_acquire()
+
+    def _rate_limited(self, inbound: InboundMessage) -> PipelineOutcome:
+        self._log(
+            "reply.skipped",
+            inbound,
+            result="rate_limited",
+            summary=f"自动回复频率超过上限（{self._rate_limiter.limit} 条/分钟），本条不回复",
+        )
+        return PipelineOutcome(OutcomeStatus.RATE_LIMITED, reason="rate_limited")
 
     # ------------------------------------------------------------------ 生成
     def _resolve_item_id(self, inbound: InboundMessage) -> str | None:

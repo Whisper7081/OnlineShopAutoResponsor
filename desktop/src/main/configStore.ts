@@ -53,6 +53,7 @@ const STRING_LIMITS = {
   replyRulesPath: 512,
   auditLogPath: 512,
   learningDataDir: 512,
+  dashboardUrl: 1024,
 } as const;
 
 type StringConfigKey = keyof typeof STRING_LIMITS;
@@ -65,6 +66,8 @@ const BOOL_KEYS = [
   'qqChatContextEnabled',
   'learningEnabled',
   'humanlikeTypingEnabled',
+  'dashboardEnabled',
+  'dashboardHeadless',
 ] as const;
 
 const NUMBER_RULES = {
@@ -81,9 +84,12 @@ const NUMBER_RULES = {
   playbookMaxEntries: { min: 1, max: 500, integer: true },
   playbookInjectChars: { min: 100, max: 5000, integer: true },
   maxReplyChars: { min: 20, max: 2000, integer: true },
+  autoReplyRateLimitPerMinute: { min: 0, max: 600, integer: true },
   humanlikeMsPerChar: { min: 0, max: 500, integer: true },
   humanlikeMinDelayMs: { min: 0, max: 10000, integer: true },
   humanlikeMaxDelayMs: { min: 0, max: 30000, integer: true },
+  xianyuCookieTtlHours: { min: 0, max: 720, integer: false },
+  dashboardTimeoutSeconds: { min: 5, max: 300, integer: false },
 } as const;
 
 type NumberConfigKey = keyof typeof NUMBER_RULES;
@@ -195,11 +201,17 @@ export class ConfigStore {
       PLAYBOOK_MAX_ENTRIES: String(cfg.playbookMaxEntries),
       PLAYBOOK_INJECT_CHARS: String(cfg.playbookInjectChars),
       MAX_REPLY_CHARS: String(cfg.maxReplyChars),
+      AUTO_REPLY_RATE_LIMIT_PER_MINUTE: String(cfg.autoReplyRateLimitPerMinute),
       HUMANLIKE_TYPING_ENABLED: String(cfg.humanlikeTypingEnabled),
       HUMANLIKE_MS_PER_CHAR: String(cfg.humanlikeMsPerChar),
       HUMANLIKE_MIN_DELAY_MS: String(cfg.humanlikeMinDelayMs),
       HUMANLIKE_MAX_DELAY_MS: String(cfg.humanlikeMaxDelayMs),
+      XIANYU_COOKIE_TTL_HOURS: String(cfg.xianyuCookieTtlHours),
+      DASHBOARD_ENABLED: String(cfg.dashboardEnabled),
+      DASHBOARD_TIMEOUT_SECONDS: String(cfg.dashboardTimeoutSeconds),
+      DASHBOARD_HEADLESS: String(cfg.dashboardHeadless),
     };
+    if (cfg.dashboardUrl) env.DASHBOARD_URL = cfg.dashboardUrl;
     if (cfg.llmBaseUrl) env.LLM_BASE_URL = cfg.llmBaseUrl;
     if (cfg.llmProvidersJson) env.LLM_PROVIDERS_JSON = cfg.llmProvidersJson;
     if (cfg.llmProvider) env.LLM_PROVIDER = cfg.llmProvider;
