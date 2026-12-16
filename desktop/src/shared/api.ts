@@ -19,9 +19,21 @@ export interface HealthResponse {
   learning_enabled: boolean;
 }
 
+export interface ChatMessageView {
+  role: string;
+  text: string;
+  ts: string;
+  msg_id: string | null;
+  item_id: string | null;
+  image_urls: string[];
+}
+
 /** GET /api/sessions 的列表项 */
 export interface SessionListItem {
   buyer_id: string;
+  buyer_nick?: string;
+  item_ids?: string[];
+  image_count?: number;
   state: SessionState;
   pause_reason: string | null;
   updated_at: string;
@@ -29,7 +41,7 @@ export interface SessionListItem {
   last_message: string | null;
 }
 
-/** GET /api/sessions?state=&limit= */
+/** GET /api/sessions?state=&q=&limit= */
 export interface SessionsResponse {
   /** 过滤后的总数；sessions 可能被 limit 截断 */
   count: number;
@@ -39,9 +51,12 @@ export interface SessionsResponse {
 /** GET /api/sessions/{buyer_id}、POST .../pause */
 export interface SessionView {
   buyer_id: string;
+  buyer_nick?: string;
+  item_ids?: string[];
   state: SessionState;
   pause_reason: string | null;
   messages: string[];
+  rich_messages?: ChatMessageView[];
 }
 
 /** POST /api/sessions/{buyer_id}/resume */
@@ -191,6 +206,45 @@ export interface ProfileView {
   received_at: string | null;
   days_since_received: number | null;
   deletable: boolean;
+  item_ids?: string[];
+  order_count?: number;
+  image_count?: number;
+}
+
+export interface BuyerItemSummaryView {
+  item_id: string;
+  title: string;
+  price: string;
+  has_notes: boolean;
+  image_url: string | null;
+}
+
+export interface BuyerOrderView {
+  order_id: string;
+  ts: string;
+  kind: string;
+  item_id: string | null;
+  summary: string;
+  status: string;
+  image_urls: string[];
+}
+
+export interface BuyerImageView {
+  media_id: string;
+  ts: string;
+  role: string;
+  url: string;
+  item_id: string | null;
+  caption: string;
+}
+
+export interface BuyerRecordView {
+  profile: ProfileView;
+  session_state: string | null;
+  items: BuyerItemSummaryView[];
+  orders: BuyerOrderView[];
+  images: BuyerImageView[];
+  messages: ChatMessageView[];
 }
 
 export interface ProfilesResponse {

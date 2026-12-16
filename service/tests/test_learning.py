@@ -338,3 +338,55 @@ def test_learning_api_flow(settings_factory) -> None:
     assert playbook["count"] == 1
     assert deleted["deleted"] is True
     assert missing.status_code == 404
+
+
+def test_recorder_persists_items_orders_images_and_chat_and_api_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LEARNING_DATA_DIR", str(tmp_path / "learning"))
+    monkeypatch.setenv("ITEMS_DATA_DIR", str(tmp_path / "items"))
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    rules_path = Path(__file__).resolve().parents[2] / "agent" / "reply-rules.md"
+    monkeypatch.setenv("REPLY_RULES_PATH", str(rules_path))
+    from config import Settings
+
+    settings = Settings()
+    channel = MockXianyuChannel()
+    llm = FakeLLM(["好的，已经帮您记下。"])
+    app = create_app(settings=settings, channel=channel, llm=llm)
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/simulate/inbound",
+            json={
+                "msg_id": "m-rich-1",
+                "buyer_id": "u-888",
+                "buyer_nick": "李四",
+                "text": "我已经下单付款了，请看定制图",
+                "item_id": "item-88",
+                "image_urls": ["https://img.example/custom1.jpg"],
+            },
+        )
+        # 完整档案搜索（按昵称、商品 ID 均可命中）
+        by_nick = client.get("/api/learning/profiles", params={"q": "李四"}).json()
+        by_item = client.get("/api/learning/profiles", params={"q": "item-88"}).json()
+        no_match = client.get("/api/learning/profiles", params={"q": "不存在"}).json()
+        assert by_nick["count"] == 1
+        assert by_item["count"] == 1
+        assert no_match["count"] == 0
+        assert by_nick["profiles"][0]["nick"] == "李四"
+        assert by_nick["profiles"][0]["item_ids"] == ["item-88"]
+        assert by_nick["profiles"][0]["order_count"] >= 1
+        assert by_nick["profiles"][0]["image_count"] == 1
+
+        record = client.get("/api/learning/profiles/u-888/record").json()
+        assert record["profile"]["nick"] == "李四"
+        assert record["items"][0]["item_id"] == "item-88"
+        assert len(record["orders"]) >= 1
+        assert record["images"][0]["url"] == "https://img.example/custom1.jpg"
+        assert any("我已经下单付款了" in m["text"] for m in record["messages"])
+
+        # 删除档案后，404 且 chats 文件同步清理
+        assert client.delete("/api/learning/profiles/u-888").status_code == 200
+        assert not (tmp_path / "learning" / "chats" / "u-888.jsonl").exists()

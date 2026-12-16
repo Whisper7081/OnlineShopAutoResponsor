@@ -192,3 +192,38 @@ def test_alerts_limit_edges(
 
     with TestClient(app) as client:
         assert client.get(f"/api/alerts?limit={limit}").status_code == 200
+
+
+def test_sessions_search_and_rich_messages(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    channel = MockXianyuChannel()
+    app = create_app(
+        settings=settings_factory(),
+        channel=channel,
+        llm=FakeLLM(["好的，收到。"]),
+    )
+    with TestClient(app) as client:
+        client.post(
+            "/api/simulate/inbound",
+            json={
+                "msg_id": "m-s1",
+                "buyer_id": "u-s1",
+                "buyer_nick": "王五",
+                "text": "想看下蓝色款细节",
+                "item_id": "item-blue",
+                "image_urls": ["https://img.example/blue.jpg"],
+            },
+        )
+        res = client.get("/api/sessions", params={"q": "王五"}).json()
+        assert res["count"] == 1
+        assert res["sessions"][0]["buyer_nick"] == "王五"
+        assert res["sessions"][0]["item_ids"] == ["item-blue"]
+        assert res["sessions"][0]["image_count"] == 1
+
+        by_msg = client.get("/api/sessions", params={"q": "蓝色款"}).json()
+        assert by_msg["count"] == 1
+
+        detail = client.get("/api/sessions/u-s1").json()
+        assert detail["buyer_nick"] == "王五"
+        assert detail["rich_messages"][0]["image_urls"] == ["https://img.example/blue.jpg"]

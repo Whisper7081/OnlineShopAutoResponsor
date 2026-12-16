@@ -145,4 +145,40 @@ describe('SessionsPage', () => {
     renderPage();
     expect(await screen.findByRole('alert')).toHaveTextContent('无法连接本地服务');
   });
+
+  it('支持按昵称/关键词搜索并展示富消息图片预览', async () => {
+    vi.mocked(sessionsApi.getSession).mockResolvedValue({
+      buyer_id: 'buyer-1',
+      buyer_nick: '张三',
+      item_ids: ['item-10'],
+      state: 'auto',
+      pause_reason: null,
+      messages: ['buyer:看下实物'],
+      rich_messages: [
+        {
+          role: 'buyer',
+          text: '看下实物',
+          ts: '2026-12-16T10:00:00+00:00',
+          msg_id: 'm1',
+          item_id: 'item-10',
+          image_urls: ['https://img.example/p1.jpg'],
+        },
+      ],
+    });
+    renderPage();
+    await screen.findByText('buyer-1');
+
+    await userEvent.type(screen.getByRole('searchbox', { name: '搜索会话' }), '张三');
+    await waitFor(() =>
+      expect(sessionsApi.listSessions).toHaveBeenLastCalledWith(
+        { state: undefined, q: '张三', limit: 100 },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    await userEvent.click(screen.getByText('buyer-1'));
+    expect(await screen.findByText('商品 item-10')).toBeInTheDocument();
+    await userEvent.click(screen.getByAltText('消息图片 1'));
+    expect(await screen.findByRole('dialog', { name: '图片预览' })).toBeInTheDocument();
+  });
 });

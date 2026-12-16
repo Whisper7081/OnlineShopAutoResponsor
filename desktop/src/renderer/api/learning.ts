@@ -1,4 +1,5 @@
 import type {
+  BuyerRecordView,
   DeleteProfileResponse,
   PlaybookResponse,
   ProfilesResponse,
@@ -8,8 +9,19 @@ import type {
 } from '../../shared/api';
 import { request } from './client';
 
-export function listProfiles(signal?: AbortSignal): Promise<ProfilesResponse> {
-  return request<ProfilesResponse>('/api/learning/profiles', { signal });
+export function listProfiles(q?: string, signal?: AbortSignal): Promise<ProfilesResponse> {
+  const keyword = q?.trim();
+  return request<ProfilesResponse>('/api/learning/profiles', {
+    query: keyword ? { q: keyword } : undefined,
+    signal,
+  });
+}
+
+export function getBuyerRecord(buyerId: string, signal?: AbortSignal): Promise<BuyerRecordView> {
+  return request<BuyerRecordView>(
+    `/api/learning/profiles/${encodeURIComponent(buyerId)}/record`,
+    { signal },
+  );
 }
 
 export function markProfileReceived(buyerId: string): Promise<ProfileView> {

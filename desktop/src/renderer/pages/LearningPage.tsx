@@ -9,6 +9,7 @@ import {
   markProfileReceived,
   triggerSummarize,
 } from '../api/learning';
+import BuyerRecordPanel from '../components/BuyerRecordPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { toast } from '../stores/toastStore';
 import { cn, formatTime } from '../utils/format';
@@ -39,6 +40,8 @@ export default function LearningPage() {
   const [loading, setLoading] = useState(false);
 
   const [profiles, setProfiles] = useState<ProfileView[]>([]);
+  const [search, setSearch] = useState('');
+  const [selectedBuyerId, setSelectedBuyerId] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<SummaryFileView[]>([]);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [summarizeDay, setSummarizeDay] = useState('');
@@ -47,13 +50,15 @@ export default function LearningPage() {
   const [pending, setPending] = useState<PendingProfileAction>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const trimmedSearch = search.trim();
+
   const loadTab = useCallback(
     async (target: LearningTab, signal?: AbortSignal): Promise<void> => {
       setLoading(true);
       setDisabledHint(false);
       try {
         if (target === 'profiles') {
-          const res = await listProfiles(signal);
+          const res = await listProfiles(trimmedSearch || undefined, signal);
           setProfiles(res.profiles);
         } else if (target === 'summaries') {
           const res = await listSummaries(30, signal);
@@ -78,7 +83,7 @@ export default function LearningPage() {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [],
+    [trimmedSearch],
   );
 
   useEffect(() => {
@@ -100,6 +105,9 @@ export default function LearningPage() {
       } else if (pending.kind === 'delete') {
         await deleteProfile(pending.profile.buyer_id);
         setProfiles((prev) => prev.filter((item) => item.buyer_id !== pending.profile.buyer_id));
+        if (selectedBuyerId === pending.profile.buyer_id) {
+          setSelectedBuyerId(null);
+        }
         toast.success('客户档案已删除');
       } else {
         const res = await triggerSummarize(summarizeDay || undefined);
@@ -163,93 +171,144 @@ export default function LearningPage() {
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">
           {tab === 'profiles' && (
-            <div className="rounded-lg border border-slate-200 bg-white">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2">买家</th>
-                    <th className="px-3 py-2">互动统计</th>
-                    <th className="px-3 py-2">要点</th>
-                    <th className="px-3 py-2">收货状态</th>
-                    <th className="px-3 py-2">最近活跃</th>
-                    <th className="px-3 py-2">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {profiles.map((profile) => (
-                    <tr key={profile.buyer_id} className="border-t border-slate-100 align-top">
-                      <td className="px-3 py-2">
-                        <div className="font-mono text-xs">{profile.buyer_id}</div>
-                        {profile.nick && <div className="text-xs text-slate-500">{profile.nick}</div>}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
-                        消息 {profile.message_count} · 定制 {profile.customizations} · 真人{' '}
-                        {profile.human_replies}
-                      </td>
-                      <td className="max-w-xs px-3 py-2">
-                        {profile.key_points.length > 0 ? (
-                          <div className="flex flex-wrap gap-1">
-                            {profile.key_points.map((point, idx) => (
-                              <span
-                                key={`${point}-${idx}`}
-                                className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700"
-                              >
-                                {point}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-slate-400">—</span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-xs">
-                        {profile.received_at ? (
-                          <div className="space-y-1">
-                            <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">
-                              已收货 {profile.days_since_received ?? 0} 天
-                            </span>
-                            {profile.deletable && (
-                              <div className="text-amber-700">满 7 天 · 可人工清理</div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">未标记收货</span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">
-                        {profile.last_seen ? formatTime(profile.last_seen) : '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <div className="flex gap-1.5">
-                          {!profile.received_at && (
-                            <button
-                              type="button"
-                              className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
-                              onClick={() => setPending({ kind: 'received', profile })}
-                            >
-                              标记已收货
-                            </button>
+            <div className="flex h-full gap-4">
+              <div className="flex min-w-0 flex-1 flex-col">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <input
+                    type="search"
+                    aria-label="搜索客户档案"
+                    placeholder="搜索买家昵称、ID、商品或订单关键词…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="w-72 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                  <span className="text-xs text-slate-500">
+                    共 {profiles.length} 位客户 · 点击行查看商品、订单、图片与聊天
+                  </span>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200 bg-white">
+                  <table className="w-full text-left text-sm">
+                    <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2">买家</th>
+                        <th className="px-3 py-2">互动统计</th>
+                        <th className="px-3 py-2">商品 / 订单 / 图片</th>
+                        <th className="px-3 py-2">要点</th>
+                        <th className="px-3 py-2">收货状态</th>
+                        <th className="px-3 py-2">最近活跃</th>
+                        <th className="px-3 py-2">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {profiles.map((profile) => (
+                        <tr
+                          key={profile.buyer_id}
+                          className={cn(
+                            'cursor-pointer border-t border-slate-100 align-top hover:bg-slate-50',
+                            selectedBuyerId === profile.buyer_id && 'bg-sky-50',
                           )}
-                          <button
-                            type="button"
-                            className="rounded border border-rose-200 px-2 py-0.5 text-xs text-rose-700 hover:bg-rose-50"
-                            onClick={() => setPending({ kind: 'delete', profile })}
+                          onClick={() => setSelectedBuyerId(profile.buyer_id)}
+                        >
+                          <td className="px-3 py-2">
+                            <div className="text-sm font-medium text-slate-900">
+                              {profile.nick || profile.buyer_id}
+                            </div>
+                            <div className="font-mono text-xs text-slate-400">
+                              {profile.buyer_id}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
+                            消息 {profile.message_count} · 定制 {profile.customizations} · 真人{' '}
+                            {profile.human_replies}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
+                            商品 {profile.item_ids?.length ?? 0} · 订单 {profile.order_count ?? 0} ·
+                            图片 {profile.image_count ?? 0}
+                          </td>
+                          <td className="max-w-xs px-3 py-2">
+                            {profile.key_points.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {profile.key_points.map((point, idx) => (
+                                  <span
+                                    key={`${point}-${idx}`}
+                                    className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700"
+                                  >
+                                    {point}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-xs">
+                            {profile.received_at ? (
+                              <div className="space-y-1">
+                                <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">
+                                  已收货 {profile.days_since_received ?? 0} 天
+                                </span>
+                                {profile.deletable && (
+                                  <div className="text-amber-700">满 7 天 · 可人工清理</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">未标记收货</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">
+                            {profile.last_seen ? formatTime(profile.last_seen) : '—'}
+                          </td>
+                          <td
+                            className="whitespace-nowrap px-3 py-2"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            删除档案
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {!loading && profiles.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
-                        暂无客户档案
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                className="rounded border border-sky-200 px-2 py-0.5 text-xs text-sky-700 hover:bg-sky-50"
+                                onClick={() => setSelectedBuyerId(profile.buyer_id)}
+                              >
+                                查看记录
+                              </button>
+                              {!profile.received_at && (
+                                <button
+                                  type="button"
+                                  className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
+                                  onClick={() => setPending({ kind: 'received', profile })}
+                                >
+                                  标记已收货
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="rounded border border-rose-200 px-2 py-0.5 text-xs text-rose-700 hover:bg-rose-50"
+                                onClick={() => setPending({ kind: 'delete', profile })}
+                              >
+                                删除档案
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {!loading && profiles.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
+                            暂无客户档案
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {selectedBuyerId && (
+                <aside className="w-[420px] shrink-0">
+                  <BuyerRecordPanel
+                    buyerId={selectedBuyerId}
+                    onClose={() => setSelectedBuyerId(null)}
+                  />
+                </aside>
+              )}
             </div>
           )}
 

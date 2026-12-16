@@ -55,7 +55,7 @@ def test_tolerates_code_fence() -> None:
         json.dumps(["pause"]),
         json.dumps({"kind": "drop_table", "buyer_id": "1"}),
         json.dumps({"kind": "pause", "buyer_id": ""}),
-        json.dumps({"kind": "pause", "buyer_id": "buyer 1"}),
+        json.dumps({"kind": "pause", "buyer_id": "buyer/1"}),
         json.dumps({"kind": "reply", "buyer_id": "buyer-1", "content": "  "}),
         json.dumps({"kind": "note", "buyer_id": "buyer-1"}),
     ],

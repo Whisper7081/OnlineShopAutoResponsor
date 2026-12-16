@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { SESSIONS_MAX_LIMIT } from '../../shared/api';
 import { toUserMessage, ApiError } from '../api/errors';
 import { listSessions } from '../api/sessions';
@@ -20,6 +20,7 @@ const FILTERS: Array<{ value: SessionFilter; label: string }> = [
 ];
 
 export default function SessionsPage() {
+  const [search, setSearch] = useState('');
   const filter = useSessionsStore((state) => state.filter);
   const items = useSessionsStore((state) => state.items);
   const total = useSessionsStore((state) => state.total);
@@ -29,30 +30,43 @@ export default function SessionsPage() {
   const select = useSessionsStore((state) => state.select);
   const applySnapshot = useSessionsStore((state) => state.applySnapshot);
 
+  const trimmedQuery = search.trim();
+
   const refresh = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       try {
-        const snapshot = await listSessions(
-          { state: filter === 'all' ? undefined : filter, limit: Math.min(PAGE_LIMIT, SESSIONS_MAX_LIMIT) },
-          signal,
-        );
+        const params: { state?: 'auto' | 'paused' | 'closed'; q?: string; limit?: number } = {
+          state: filter === 'all' ? undefined : filter,
+          limit: Math.min(PAGE_LIMIT, SESSIONS_MAX_LIMIT),
+        };
+        if (trimmedQuery) params.q = trimmedQuery;
+        const snapshot = await listSessions(params, signal);
         applySnapshot(snapshot);
       } catch (error) {
         if (error instanceof ApiError && error.kind === 'aborted') return;
         toast.error(toUserMessage(error));
       }
     },
-    [filter, applySnapshot],
+    [filter, trimmedQuery, applySnapshot],
   );
 
-  usePolling(refresh, SESSIONS_POLL_MS, filter);
+  usePolling(refresh, SESSIONS_POLL_MS, `${filter}:${trimmedQuery}`);
 
   return (
     <div className="flex h-full gap-4">
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="mb-3 flex items-center justify-between">
+        <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-semibold">会话监控</h1>
-          <div className="flex gap-1" role="tablist" aria-label="会话状态筛选">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="搜索会话"
+              placeholder="搜索买家昵称、ID、商品或消息…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-56 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-sm text-slate-900 placeholder:text-slate-400"
+            />
+            <div className="flex gap-1" role="tablist" aria-label="会话状态筛选">
             {FILTERS.map((item) => (
               <button
                 key={item.value}
@@ -70,6 +84,7 @@ export default function SessionsPage() {
                 {item.label}
               </button>
             ))}
+            </div>
           </div>
         </header>
         <p className="mb-2 text-xs text-slate-500">
@@ -98,7 +113,24 @@ export default function SessionsPage() {
                   )}
                   onClick={() => select(item.buyer_id)}
                 >
-                  <td className="px-3 py-2 font-mono text-xs">{item.buyer_id}</td>
+                  <td className="px-3 py-2">
+                    <div className="text-sm font-medium text-slate-900">
+                      {item.buyer_nick || item.buyer_id}
+                    </div>
+                    {item.buyer_nick && (
+                      <div className="font-mono text-[11px] text-slate-400">{item.buyer_id}</div>
+                    )}
+                    {(Boolean(item.item_ids?.length) || Boolean(item.image_count)) && (
+                      <div className="mt-0.5 flex gap-1.5 text-[10px] text-slate-500">
+                        {item.item_ids && item.item_ids.length > 0 && (
+                          <span>商品 {item.item_ids.length}</span>
+                        )}
+                        {item.image_count !== undefined && item.image_count > 0 && (
+                          <span>图 {item.image_count}</span>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-2">
                     <StateBadge state={item.state} />
                   </td>

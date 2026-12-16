@@ -17,8 +17,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-#: buyer_id 允许的字符集与长度（与 QQ 指令解析共用同一份定义）。
+#: buyer_id 允许的传统 ASCII 字符集与长度。
 BUYER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
+
+#: QQ 指令目标（买家昵称或 buyer_id）允许的非空白字符集与长度（禁止斜杠与控制字符）。
+BUYER_TARGET_PATTERN = re.compile(r"^[^\s/\\\x00-\x1f\x7f]{1,64}$")
+
+#: 引号包裹的买家昵称允许的字符集与长度（允许空格，禁止斜杠与控制字符）。
+QUOTED_BUYER_TARGET_PATTERN = re.compile(r"^[^/\\\x00-\x1f\x7f]{1,64}$")
 
 #: reply/note 内容上限（QQ 群消息与闲鱼消息都不适合过长）。
 MAX_CONTENT_CHARS = 500

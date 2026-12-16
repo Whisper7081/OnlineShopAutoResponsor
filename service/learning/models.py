@@ -7,8 +7,143 @@ from datetime import datetime
 
 
 @dataclass(frozen=True, slots=True)
+class BuyerOrderRecord:
+    """买家关联订单/定制记录（仅来自闲鱼消息与人工标记，不虚构官方订单 API）。"""
+
+    order_id: str
+    ts: str
+    kind: str
+    item_id: str | None = None
+    summary: str = ""
+    status: str = "recorded"
+    image_urls: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "order_id": self.order_id,
+            "ts": self.ts,
+            "kind": self.kind,
+            "item_id": self.item_id,
+            "summary": self.summary,
+            "status": self.status,
+            "image_urls": list(self.image_urls),
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> BuyerOrderRecord | None:
+        if not isinstance(data, dict):
+            return None
+        order_id = str(data.get("order_id") or "").strip()
+        if not order_id:
+            return None
+        item_raw = data.get("item_id")
+        images_raw = data.get("image_urls")
+        return cls(
+            order_id=order_id,
+            ts=str(data.get("ts") or ""),
+            kind=str(data.get("kind") or "order_message"),
+            item_id=str(item_raw) if isinstance(item_raw, str) and item_raw else None,
+            summary=str(data.get("summary") or ""),
+            status=str(data.get("status") or "recorded"),
+            image_urls=(
+                tuple(u for u in images_raw if isinstance(u, str) and u)
+                if isinstance(images_raw, list)
+                else ()
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BuyerMediaRecord:
+    """买家往来图片记录（买家发送的图片或客服发送的商品图/转发图）。"""
+
+    media_id: str
+    ts: str
+    role: str
+    url: str
+    item_id: str | None = None
+    caption: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "media_id": self.media_id,
+            "ts": self.ts,
+            "role": self.role,
+            "url": self.url,
+            "item_id": self.item_id,
+            "caption": self.caption,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> BuyerMediaRecord | None:
+        if not isinstance(data, dict):
+            return None
+        url = str(data.get("url") or "").strip()
+        if not url:
+            return None
+        media_id = str(data.get("media_id") or "").strip() or url[-24:]
+        item_raw = data.get("item_id")
+        return cls(
+            media_id=media_id,
+            ts=str(data.get("ts") or ""),
+            role=str(data.get("role") or "buyer"),
+            url=url,
+            item_id=str(item_raw) if isinstance(item_raw, str) and item_raw else None,
+            caption=str(data.get("caption") or ""),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BuyerChatEntry:
+    """持久化的一条完整对话记录（用于看板查看完整聊天、关联商品与图片）。"""
+
+    ts: str
+    role: str
+    text: str
+    kind: str
+    msg_id: str | None = None
+    item_id: str | None = None
+    image_urls: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ts": self.ts,
+            "role": self.role,
+            "text": self.text,
+            "kind": self.kind,
+            "msg_id": self.msg_id,
+            "item_id": self.item_id,
+            "image_urls": list(self.image_urls),
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> BuyerChatEntry | None:
+        if not isinstance(data, dict):
+            return None
+        role = str(data.get("role") or "").strip()
+        if not role:
+            return None
+        msg_raw = data.get("msg_id")
+        item_raw = data.get("item_id")
+        images_raw = data.get("image_urls")
+        return cls(
+            ts=str(data.get("ts") or ""),
+            role=role,
+            text=str(data.get("text") or ""),
+            kind=str(data.get("kind") or "message"),
+            msg_id=str(msg_raw) if isinstance(msg_raw, str) and msg_raw else None,
+            item_id=str(item_raw) if isinstance(item_raw, str) and item_raw else None,
+            image_urls=(
+                tuple(u for u in images_raw if isinstance(u, str) and u)
+                if isinstance(images_raw, list)
+                else ()
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class BuyerProfile:
-    """客户档案：只存**业务要点**，不存手机号/地址/身份证等隐私原文。"""
+    """客户档案：存业务要点及关联商品/订单/图片索引，不存手机号/地址/身份证等隐私原文。"""
 
     buyer_id: str
     nick: str = ""
@@ -19,6 +154,9 @@ class BuyerProfile:
     human_replies: int = 0
     key_points: tuple[str, ...] = ()
     received_at: str | None = None
+    item_ids: tuple[str, ...] = ()
+    orders: tuple[BuyerOrderRecord, ...] = ()
+    images: tuple[BuyerMediaRecord, ...] = ()
 
     def days_since_received(self, now: datetime) -> int | None:
         if not self.received_at:
@@ -40,6 +178,9 @@ class BuyerProfile:
             "human_replies": self.human_replies,
             "key_points": list(self.key_points),
             "received_at": self.received_at,
+            "item_ids": list(self.item_ids),
+            "orders": [order.to_dict() for order in self.orders],
+            "images": [img.to_dict() for img in self.images],
         }
 
     @classmethod
@@ -50,6 +191,27 @@ class BuyerProfile:
         if not isinstance(buyer_id, str) or not buyer_id:
             return None
         points = data.get("key_points")
+        item_ids_raw = data.get("item_ids")
+        orders_raw = data.get("orders")
+        images_raw = data.get("images")
+        orders = (
+            tuple(
+                parsed_order
+                for item in orders_raw
+                if (parsed_order := BuyerOrderRecord.from_dict(item)) is not None
+            )
+            if isinstance(orders_raw, list)
+            else ()
+        )
+        images = (
+            tuple(
+                parsed_media
+                for item in images_raw
+                if (parsed_media := BuyerMediaRecord.from_dict(item)) is not None
+            )
+            if isinstance(images_raw, list)
+            else ()
+        )
         return cls(
             buyer_id=buyer_id,
             nick=str(data.get("nick") or ""),
@@ -64,6 +226,13 @@ class BuyerProfile:
                 else ()
             ),
             received_at=str(data["received_at"]) if data.get("received_at") else None,
+            item_ids=(
+                tuple(i for i in item_ids_raw if isinstance(i, str) and i.strip())
+                if isinstance(item_ids_raw, list)
+                else ()
+            ),
+            orders=orders,
+            images=images,
         )
 
 

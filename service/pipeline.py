@@ -199,6 +199,10 @@ class SupportAgent:
             self._log("message.duplicate", inbound, result="duplicate", summary="重复消息已忽略")
             return PipelineOutcome(OutcomeStatus.DUPLICATE)
 
+        resolved_item_id = self._resolve_item_id(inbound)
+        if resolved_item_id:
+            session.remember_item(resolved_item_id)
+
         # 经营侧监控：只告警、不改会话状态；异常不得影响自动回复主链路
         await self._observe_monitor(inbound)
 
@@ -207,6 +211,9 @@ class SupportAgent:
             role="buyer",
             text=inbound.text or ("[图片]" if inbound.image_urls else "") or "[附件]",
             kind="customization" if inbound.wants_customization else "message",
+            item_id=resolved_item_id,
+            image_urls=inbound.image_urls,
+            msg_id=inbound.msg_id,
         )
 
         if session.state is SessionState.PAUSED:
@@ -225,16 +232,20 @@ class SupportAgent:
             if not self._allow_auto_reply():
                 return self._rate_limited(inbound)
             outcome = await self._send(
-                inbound, self._customization_reply, OutcomeStatus.CUSTOMIZATION_FORWARDED
+                inbound,
+                self._customization_reply,
+                OutcomeStatus.CUSTOMIZATION_FORWARDED,
+                item_id=resolved_item_id,
             )
             await self._notify_customization(inbound)
             return outcome
 
         try:
-            raw_reply, resolved_item_id = await self._generate(inbound, session)
+            raw_reply, gen_item_id = await self._generate(inbound, session)
         except LLMError as exc:
             return await self._escalate(inbound, reason=f"llm_error:{exc}")
 
+        final_item_id = gen_item_id or resolved_item_id
         reply, requested_images = extract_image_directives(raw_reply)
         guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
         if not guard.ok:
@@ -244,9 +255,9 @@ class SupportAgent:
         # 自动回复频率上限：护栏降级话术不占额度；超限只记录消息并审计（窗口滚动后恢复）
         if not self._allow_auto_reply():
             return self._rate_limited(inbound)
-        outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED)
-        if requested_images and resolved_item_id:
-            await self._send_item_images(inbound, resolved_item_id, requested_images)
+        outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED, item_id=final_item_id)
+        if requested_images and final_item_id:
+            await self._send_item_images(inbound, final_item_id, requested_images)
         return outcome
 
     def _allow_auto_reply(self) -> bool:
@@ -344,6 +355,24 @@ class SupportAgent:
                 remote_id = await send_fn(
                     inbound.buyer_id, image_path, public_url=image_rec.public_url
                 )
+                preview_url = image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
+                img_summary = f"[商品图片] {image_rec.send_note or image_id}"
+                await self._append(
+                    inbound.buyer_id,
+                    img_summary,
+                    str(remote_id),
+                    item_id=item_id,
+                    image_urls=(preview_url,),
+                )
+                self._record_journal(
+                    inbound,
+                    role="agent",
+                    text=img_summary,
+                    kind="image",
+                    item_id=item_id,
+                    image_urls=(preview_url,),
+                    msg_id=str(remote_id),
+                )
                 self._log(
                     "reply.image.sent",
                     inbound,
@@ -387,14 +416,27 @@ class SupportAgent:
 
     # ------------------------------------------------------------------ 发送
     async def _send(
-        self, inbound: InboundMessage, text: str, status: OutcomeStatus
+        self,
+        inbound: InboundMessage,
+        text: str,
+        status: OutcomeStatus,
+        *,
+        item_id: str | None = None,
     ) -> PipelineOutcome:
         delay = self._typing_delay(text)
         if delay > 0:
             await self._sleep(delay)
         remote_id = await self._channel.send_reply(inbound, text)
-        await self._append(inbound.buyer_id, text, remote_id)
-        self._record_journal(inbound, role="agent", text=text, kind="reply")
+        target_item_id = item_id if item_id is not None else inbound.item_id
+        await self._append(inbound.buyer_id, text, remote_id, item_id=target_item_id)
+        self._record_journal(
+            inbound,
+            role="agent",
+            text=text,
+            kind="reply",
+            item_id=target_item_id,
+            msg_id=remote_id,
+        )
         self._log(
             "reply.sent",
             inbound,
@@ -421,8 +463,17 @@ class SupportAgent:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
-        await self._append(inbound.buyer_id, ESCALATION_REPLY, remote_id)
-        self._record_journal(inbound, role="agent", text=ESCALATION_REPLY, kind="escalation")
+        await self._append(
+            inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id
+        )
+        self._record_journal(
+            inbound,
+            role="agent",
+            text=ESCALATION_REPLY,
+            kind="escalation",
+            item_id=inbound.item_id,
+            msg_id=remote_id,
+        )
         self._log(
             "agent.escalated",
             inbound,
@@ -479,11 +530,30 @@ class SupportAgent:
             )
 
     # ------------------------------------------------------------------ 工具
-    def _record_journal(self, inbound: InboundMessage, *, role: str, text: str, kind: str) -> None:
+    def _record_journal(
+        self,
+        inbound: InboundMessage,
+        *,
+        role: str,
+        text: str,
+        kind: str,
+        item_id: str | None = None,
+        image_urls: tuple[str, ...] = (),
+        msg_id: str | None = None,
+    ) -> None:
         if self._journal is None:
             return
         try:
-            self._journal.record(buyer_id=inbound.buyer_id, role=role, text=text, kind=kind)
+            self._journal.record(
+                buyer_id=inbound.buyer_id,
+                role=role,
+                text=text,
+                kind=kind,
+                buyer_nick=inbound.buyer_nick,
+                item_id=item_id if item_id is not None else inbound.item_id,
+                image_urls=image_urls,
+                msg_id=msg_id,
+            )
         except Exception as exc:  # 学习落盘失败不得打断主链路
             self._log(
                 "learning.error",
@@ -492,9 +562,27 @@ class SupportAgent:
                 summary=f"{type(exc).__name__}: {exc}"[:SUMMARY_LIMIT],
             )
 
-    async def _append(self, buyer_id: str, text: str, remote_id: str) -> None:
+    async def _append(
+        self,
+        buyer_id: str,
+        text: str,
+        remote_id: str,
+        *,
+        item_id: str | None = None,
+        image_urls: tuple[str, ...] = (),
+    ) -> None:
         session = await self._machine.get(buyer_id)
-        session.append(ChatMessage(role=ChatRole.AGENT, text=text, msg_id=remote_id))
+        if item_id:
+            session.remember_item(item_id)
+        session.append(
+            ChatMessage(
+                role=ChatRole.AGENT,
+                text=text,
+                msg_id=remote_id,
+                item_id=item_id,
+                image_urls=image_urls,
+            )
+        )
         await self._store.save(session)
 
     def _log(

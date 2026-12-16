@@ -146,7 +146,7 @@
 - 每日总结由 `service/learning/` 从本地互动流水（买家消息/自动回复/真人回复/捞人/定制）聚合；流水里没有的销售额、订单数、物流等数据一律**不得编造**。
 
 ### 5.7 QQ 群指令
-- 支持指令：`pause {buyer_id}`、`resume {buyer_id}`、`status {buyer_id}`、`reply {buyer_id} {内容}`（代发买家并记真人回复）、`note {buyer_id} {内容}`（只登记真人口径）、`copysend {buyer_id} {内容}`（把指令文字与随消息附带的图片原样转发给买家，不经 LLM 改写，自动暂停）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。
+- 支持指令：`pause {买家昵称或buyer_id}`、`resume {买家昵称或buyer_id}`、`status {买家昵称或buyer_id}`、`reply {买家昵称或buyer_id} {内容}`（代发买家并记真人回复）、`note {买家昵称或buyer_id} {内容}`（只登记真人口径）、`copysend {买家昵称或buyer_id} {内容}`（把指令文字与随消息附带的图片原样转发给买家，不经 LLM 改写，自动暂停）、`help`；允许 `/`、`／` 前缀与 `@机器人` 标记，大小写不敏感。买家参数支持闲鱼昵称精确匹配（含空格时用双引号包裹，重名时拒绝执行并列出候选 `buyer_id`，查无此昵称不新建会话）。
 - 指令发送者默认须在 `QQ_ADMIN_USER_IDS`（**群成员 openid**）白名单中，否则忽略并告警（审计 `qq.command.denied`）；若配置 `QQ_ALLOW_ALL_GROUP_MEMBERS=true`（或白名单填 `*`），则群内任意成员 `@机器人` 均可使用（仅建议用于内部群，仍受限流保护）。
 - `resume` 后 Agent 回复必须引用最近一条真人回复的内容作为口径基准（提示词注入「[口径基准]」）。
 - 群消息发送失败必须记录审计日志，不自动重试超过 3 次。
@@ -386,15 +386,16 @@ desktop/
 | POST | `/api/rules/reload` | 重新加载 `agent/reply-rules.md` 并返回 `sha256`/`loaded_at`（下一次生成即生效） | 规则管理页 |
 | POST | `/api/simulate/inbound` | 直接处理一条假消息（仅 mock） | 仅开发联调 |
 | POST | `/api/simulate/push` | 入队假消息，走后台 worker（仅 mock） | 仅开发联调 |
-| GET | `/api/sessions?state=&limit=` | 会话列表（`state` 过滤；`count` 为总数、`sessions` 按 `updated_at` 倒序并受 `limit` 截断，含最近一条摘要） | 会话监控列表 |
-| GET | `/api/sessions/{buyer_id}` | 单会话详情（状态、暂停原因、最近消息） | 会话详情 |
+| GET | `/api/sessions?state=&q=&limit=` | 会话列表（`state` 过滤、`q` 关键词搜索昵称/ID/商品/消息；`count` 为总数、`sessions` 按 `updated_at` 倒序并受 `limit` 截断，含最近一条摘要） | 会话监控列表与搜索 |
+| GET | `/api/sessions/{buyer_id}` | 单会话详情（状态、暂停原因、昵称、关联商品、最近消息及 `rich_messages` 富消息） | 会话详情与图片预览 |
 | POST | `/api/sessions/{buyer_id}/pause` | 暂停自动回复（409 = 状态冲突） | 一键暂停 |
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复并返回最近历史（409 = 非 paused） | 一键恢复 |
 | GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询（时间倒序；`event` 精确匹配，`buyer_id` 匹配 `target`/`actor`；`count` 为总数） | 告警 / 审计页 |
 | GET | `/api/alerts?limit=&kind=&include_system=` | 捞人/告警记录（从审计派生：`escalation`/`customization`/`alert`/`system`；`monitor.alert` 归入 `alert`；时间倒序；`count` 为过滤后总数，默认不含 `system`） | 告警与捞人页 |
 | GET | `/api/monitor/questions?days=&limit=&item_id=` | 高频问题只读聚合：从本地互动流水统计 buyer 提问，按主题检查 `reply-rules.md` 与（可选）商品详情覆盖缺口；`days` ≤ 30、`limit` ≤ 100；`item_found=false` 表示通道拿不到商品详情 | 经营分析 / 规则缺口排查（只读，不写数据、不触发处置） |
 | GET | `/api/monitor/dashboard` | 鱼小铺看板只读抓取（P3，`@experimental`）：独立进程运行；未启用/未配置/失败返回 `ok=false` 与可读原因；数值为抓取值，非官方 API | 商品与规则页「读取看板」 |
-| GET | `/api/learning/profiles` | 客户档案列表（`received_at`、`days_since_received`、`deletable`） | 客户档案 / 清理提示 |
+| GET | `/api/learning/profiles?q=` | 客户档案列表（支持 `q` 搜索昵称/ID/商品/要点/订单；含 `received_at`、`days_since_received`、`deletable`、关联商品/订单/图片计数） | 客户档案 / 搜索与清理提示 |
+| GET | `/api/learning/profiles/{buyer_id}/record` | 单个客户完整看板记录（聚合档案、完整聊天记录 `chats/*.jsonl`、关联商品、订单/定制记录与全部图片） | 客户完整记录看板 |
 | POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记「已确认收货」 | 客户档案 |
 | DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案（404 = 不存在；**删除由人工触发**） | 客户档案清理 |
 | GET | `/api/learning/summaries` | 历史每日总结（`limit`） | 总结查看 |

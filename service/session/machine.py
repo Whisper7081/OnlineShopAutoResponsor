@@ -50,6 +50,8 @@ def _to_chat_message(inbound: InboundMessage) -> ChatMessage:
         text=inbound.text,
         msg_id=inbound.msg_id,
         ts=received_at.astimezone(UTC).isoformat(timespec="seconds"),
+        image_urls=inbound.image_urls,
+        item_id=inbound.item_id,
     )
 
 
@@ -114,6 +116,10 @@ class SessionMachine:
             )
             return session
 
+        if inbound.buyer_nick.strip():
+            session.buyer_nick = inbound.buyer_nick.strip()
+        if inbound.item_id:
+            session.remember_item(inbound.item_id)
         session.append(_to_chat_message(inbound), limit=MESSAGE_HISTORY_LIMIT)
         session.updated_at = _now_iso()
         await self._store.save(session)
@@ -127,10 +133,20 @@ class SessionMachine:
         )
         return session
 
-    async def record_human_reply(self, buyer_id: str, text: str, *, actor: str) -> BuyerSession:
+    async def record_human_reply(
+        self,
+        buyer_id: str,
+        text: str,
+        *,
+        actor: str,
+        image_urls: tuple[str, ...] = (),
+    ) -> BuyerSession:
         """记录一条真人回复 (paused 期间由人工在闲鱼侧发出)."""
         session = await self.get(buyer_id)
-        session.append(ChatMessage(role=ChatRole.HUMAN, text=text), limit=MESSAGE_HISTORY_LIMIT)
+        session.append(
+            ChatMessage(role=ChatRole.HUMAN, text=text, image_urls=image_urls),
+            limit=MESSAGE_HISTORY_LIMIT,
+        )
         session.updated_at = _now_iso()
         await self._store.save(session)
         self._write(

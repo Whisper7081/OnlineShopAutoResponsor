@@ -329,11 +329,23 @@ class ResumeRequest(BaseModel):
     actor: str = Field(default="desktop", min_length=1)
 
 
+class ChatMessageView(BaseModel):
+    role: str
+    text: str
+    ts: str = ""
+    msg_id: str | None = None
+    item_id: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
+
+
 class SessionView(BaseModel):
     buyer_id: str
+    buyer_nick: str = ""
+    item_ids: list[str] = Field(default_factory=list)
     state: str
     pause_reason: str | None = None
     messages: list[str] = Field(default_factory=list)
+    rich_messages: list[ChatMessageView] = Field(default_factory=list)
 
 
 class ResumeResponse(SessionView):
@@ -344,6 +356,9 @@ class SessionListItem(BaseModel):
     """会话列表项：列表页需要的字段，不含完整历史."""
 
     buyer_id: str
+    buyer_nick: str = ""
+    item_ids: list[str] = Field(default_factory=list)
+    image_count: int = 0
     state: str
     pause_reason: str | None = None
     updated_at: str
@@ -386,6 +401,45 @@ class ProfileView(BaseModel):
     days_since_received: int | None = None
     # 已确认收货满 7 天：前端可提示「可以删除档案」，删除动作由人工触发
     deletable: bool = False
+    item_ids: list[str] = Field(default_factory=list)
+    order_count: int = 0
+    image_count: int = 0
+
+
+class BuyerItemSummaryView(BaseModel):
+    item_id: str
+    title: str = ""
+    price: str = ""
+    has_notes: bool = False
+    image_url: str | None = None
+
+
+class BuyerOrderView(BaseModel):
+    order_id: str
+    ts: str = ""
+    kind: str = "order_message"
+    item_id: str | None = None
+    summary: str = ""
+    status: str = "recorded"
+    image_urls: list[str] = Field(default_factory=list)
+
+
+class BuyerImageView(BaseModel):
+    media_id: str
+    ts: str = ""
+    role: str = "buyer"
+    url: str
+    item_id: str | None = None
+    caption: str = ""
+
+
+class BuyerRecordView(BaseModel):
+    profile: ProfileView
+    session_state: str | None = None
+    items: list[BuyerItemSummaryView] = Field(default_factory=list)
+    orders: list[BuyerOrderView] = Field(default_factory=list)
+    images: list[BuyerImageView] = Field(default_factory=list)
+    messages: list[ChatMessageView] = Field(default_factory=list)
 
 
 class ProfilesResponse(BaseModel):
@@ -430,11 +484,25 @@ class DeleteProfileResponse(BaseModel):
 
 
 def _view(session: BuyerSession) -> SessionView:
+    recent = session.recent(VIEW_MESSAGE_LIMIT)
     return SessionView(
         buyer_id=session.buyer_id,
+        buyer_nick=session.buyer_nick,
+        item_ids=list(session.item_ids),
         state=session.state.value,
         pause_reason=session.pause_reason,
-        messages=[f"{m.role.value}:{m.text}" for m in session.recent(VIEW_MESSAGE_LIMIT)],
+        messages=[f"{m.role.value}:{m.text}" for m in recent],
+        rich_messages=[
+            ChatMessageView(
+                role=m.role.value,
+                text=m.text,
+                ts=m.ts,
+                msg_id=m.msg_id,
+                item_id=m.item_id,
+                image_urls=list(m.image_urls),
+            )
+            for m in recent
+        ],
     )
 
 
@@ -450,8 +518,12 @@ def _last_message_summary(session: BuyerSession) -> str | None:
 
 
 def _list_item(session: BuyerSession) -> SessionListItem:
+    image_count = sum(len(m.image_urls) for m in session.messages)
     return SessionListItem(
         buyer_id=session.buyer_id,
+        buyer_nick=session.buyer_nick,
+        item_ids=list(session.item_ids),
+        image_count=image_count,
         state=session.state.value,
         pause_reason=session.pause_reason,
         updated_at=session.updated_at,
@@ -759,6 +831,9 @@ def create_app(
             received_at=profile.received_at,
             days_since_received=days,
             deletable=days is not None and days >= 7,
+            item_ids=list(profile.item_ids),
+            order_count=len(profile.orders),
+            image_count=len(profile.images),
         )
 
     # ------------------------------------------------------------- 路由
@@ -1259,9 +1334,10 @@ def create_app(
     async def list_sessions(
         request: Request,
         state: Literal["auto", "paused", "closed"] | None = None,
+        q: str | None = None,
         limit: int = 50,
     ) -> SessionsResponse:
-        """会话列表（桌面端「会话监控」页）：按最近更新时间倒序，可按状态过滤.
+        """会话列表（桌面端「会话监控」页）：按最近更新时间倒序，可按状态与关键词过滤.
 
         `count` 为过滤后的总数；`sessions` 最多返回 `limit` 条（上限 200）。
         列表只读，不会像 `GET /api/sessions/{buyer_id}` 那样为未知买家创建会话。
@@ -1269,6 +1345,16 @@ def create_app(
         sessions = await _machine(request).list_sessions()
         if state is not None:
             sessions = [item for item in sessions if item.state.value == state]
+        keyword = (q or "").strip().lower()
+        if keyword:
+            sessions = [
+                item
+                for item in sessions
+                if keyword in item.buyer_id.lower()
+                or keyword in item.buyer_nick.lower()
+                or any(keyword in iid.lower() for iid in item.item_ids)
+                or any(keyword in m.text.lower() for m in item.messages)
+            ]
         sessions.sort(key=lambda item: item.updated_at, reverse=True)
         capped = sessions[: max(1, min(limit, 200))]
         return SessionsResponse(count=len(sessions), sessions=[_list_item(item) for item in capped])
@@ -1298,9 +1384,12 @@ def create_app(
         view = _view(session)
         return ResumeResponse(
             buyer_id=view.buyer_id,
+            buyer_nick=view.buyer_nick,
+            item_ids=view.item_ids,
             state=view.state,
             pause_reason=view.pause_reason,
             messages=view.messages,
+            rich_messages=view.rich_messages,
             history=[f"{m.role.value}:{m.text}" for m in history],
         )
 
@@ -1387,15 +1476,144 @@ def create_app(
         )
 
     @app.get("/api/learning/profiles")
-    async def list_profiles(request: Request) -> ProfilesResponse:
+    async def list_profiles(request: Request, q: str | None = None) -> ProfilesResponse:
         """客户档案列表；`deletable` 表示已确认收货满 7 天（删除由前端人工触发）。"""
         store = _learning_store(request)
         now = datetime.now()
         profiles = sorted(
             store.load_profiles().values(), key=lambda item: item.last_seen, reverse=True
         )
+        keyword = (q or "").strip().lower()
+        if keyword:
+            profiles = [
+                item
+                for item in profiles
+                if keyword in item.buyer_id.lower()
+                or keyword in item.nick.lower()
+                or any(keyword in iid.lower() for iid in item.item_ids)
+                or any(keyword in kp.lower() for kp in item.key_points)
+                or any(
+                    keyword in o.summary.lower() or keyword in (o.item_id or "").lower()
+                    for o in item.orders
+                )
+            ]
         return ProfilesResponse(
             count=len(profiles), profiles=[_profile_view(item, now) for item in profiles]
+        )
+
+    @app.get("/api/learning/profiles/{buyer_id}/record")
+    async def get_buyer_record(request: Request, buyer_id: str) -> BuyerRecordView:
+        """读取单个买家的完整看板记录：档案、关联商品、订单/定制、全部图片与聊天记录."""
+        store = _learning_store(request)
+        profiles = store.load_profiles()
+        profile = profiles.get(buyer_id)
+        sessions = await _machine(request).list_sessions()
+        session = next((item for item in sessions if item.buyer_id == buyer_id), None)
+        if profile is None and session is None:
+            raise HTTPException(status_code=404, detail="没有该客户的记录")
+
+        now = datetime.now()
+        if profile is None and session is not None:
+            from learning.models import BuyerProfile
+
+            profile = BuyerProfile(
+                buyer_id=session.buyer_id,
+                nick=session.buyer_nick,
+                last_seen=session.updated_at,
+                item_ids=tuple(session.item_ids),
+            )
+        assert profile is not None
+
+        chat_entries = store.read_chat(buyer_id, limit=200)
+        messages = [
+            ChatMessageView(
+                role=entry.role,
+                text=entry.text,
+                ts=entry.ts,
+                msg_id=entry.msg_id,
+                item_id=entry.item_id,
+                image_urls=list(entry.image_urls),
+            )
+            for entry in chat_entries
+        ]
+        if session is not None and session.messages:
+            seen_keys = {
+                (m.msg_id or "", m.role, m.text) for m in messages
+            }
+            for msg in session.messages:
+                key = (msg.msg_id or "", msg.role.value, msg.text)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                messages.append(
+                    ChatMessageView(
+                        role=msg.role.value,
+                        text=msg.text,
+                        ts=msg.ts,
+                        msg_id=msg.msg_id,
+                        item_id=msg.item_id,
+                        image_urls=list(msg.image_urls),
+                    )
+                )
+
+        all_item_ids: list[str] = []
+        for iid in [*profile.item_ids, *(session.item_ids if session is not None else [])]:
+            if iid and iid not in all_item_ids:
+                all_item_ids.append(iid)
+
+        kb = _items_kb(request)
+        items_out: list[BuyerItemSummaryView] = []
+        for iid in all_item_ids:
+            kb_rec = kb.get_item(iid)
+            if kb_rec is None:
+                items_out.append(BuyerItemSummaryView(item_id=iid))
+            else:
+                first_img: str | None = None
+                if kb_rec.images:
+                    first_img = (
+                        kb_rec.images[0].public_url
+                        or f"/api/items/{iid}/images/{kb_rec.images[0].image_id}"
+                    )
+                elif kb_rec.source_image_urls:
+                    first_img = kb_rec.source_image_urls[0]
+                items_out.append(
+                    BuyerItemSummaryView(
+                        item_id=iid,
+                        title=kb_rec.title,
+                        price=kb_rec.price,
+                        has_notes=bool(kb_rec.notes.strip()),
+                        image_url=first_img,
+                    )
+                )
+
+        return BuyerRecordView(
+            profile=_profile_view(profile, now),
+            session_state=session.state.value if session is not None else None,
+            items=items_out,
+            orders=[
+                BuyerOrderView(
+                    order_id=order.order_id,
+                    ts=order.ts,
+                    kind=order.kind,
+                    item_id=order.item_id,
+                    summary=order.summary,
+                    status=order.status,
+                    image_urls=list(order.image_urls),
+                )
+                for order in reversed(profile.orders)
+            ],
+            images=[
+                BuyerImageView(
+                    media_id=img.media_id,
+                    ts=img.ts,
+                    role=img.role,
+                    url=img.url,
+                    item_id=img.item_id,
+                    caption=img.caption,
+                )
+                for img in reversed(profile.images)
+            ],
+            messages=messages,
         )
 
     @app.post("/api/learning/profiles/{buyer_id}/received")

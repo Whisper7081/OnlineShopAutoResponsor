@@ -46,6 +46,8 @@ class ChatMessage:
     text: str
     msg_id: str | None = None
     ts: str = field(default_factory=_now_iso)
+    image_urls: tuple[str, ...] = ()
+    item_id: str | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -53,16 +55,27 @@ class ChatMessage:
             "text": self.text,
             "msg_id": self.msg_id,
             "ts": self.ts,
+            "image_urls": list(self.image_urls),
+            "item_id": self.item_id,
         }
 
     @classmethod
     def from_json_dict(cls, raw: Mapping[str, Any]) -> ChatMessage:
         msg_id_raw = raw.get("msg_id")
+        item_id_raw = raw.get("item_id")
+        images_raw = raw.get("image_urls")
+        image_urls = (
+            tuple(str(item) for item in images_raw if isinstance(item, str) and item)
+            if isinstance(images_raw, list)
+            else ()
+        )
         return cls(
             role=ChatRole(str(raw["role"])),
             text=str(raw["text"]),
             msg_id=str(msg_id_raw) if msg_id_raw is not None else None,
             ts=str(raw.get("ts") or "") or _now_iso(),
+            image_urls=image_urls,
+            item_id=str(item_id_raw) if item_id_raw is not None else None,
         )
 
 
@@ -76,6 +89,19 @@ class BuyerSession:
     pause_reason: str | None = None
     paused_by: str | None = None
     updated_at: str = field(default_factory=_now_iso)
+    buyer_nick: str = ""
+    item_ids: list[str] = field(default_factory=list)
+
+    def remember_item(self, item_id: str | None, *, limit: int = 20) -> None:
+        """记录关联商品 ID（去重保序，最多保留最近 N 个）."""
+        cleaned = (item_id or "").strip()
+        if not cleaned:
+            return
+        if cleaned in self.item_ids:
+            self.item_ids.remove(cleaned)
+        self.item_ids.append(cleaned)
+        if len(self.item_ids) > limit:
+            del self.item_ids[: len(self.item_ids) - limit]
 
     def append(self, message: ChatMessage, *, limit: int = 50) -> None:
         """追加消息并按 `limit` 丢弃最旧的, 避免历史无限增长."""
@@ -105,6 +131,8 @@ class BuyerSession:
         """Redis 存储用; 字段与 `from_json_dict` 严格对称."""
         return {
             "buyer_id": self.buyer_id,
+            "buyer_nick": self.buyer_nick,
+            "item_ids": list(self.item_ids),
             "state": str(self.state),
             "messages": [message.to_json_dict() for message in self.messages],
             "pause_reason": self.pause_reason,
@@ -117,8 +145,16 @@ class BuyerSession:
         pause_reason_raw = raw.get("pause_reason")
         paused_by_raw = raw.get("paused_by")
         messages_raw = raw.get("messages") or []
+        item_ids_raw = raw.get("item_ids")
+        item_ids = (
+            [str(item) for item in item_ids_raw if isinstance(item, str) and item.strip()]
+            if isinstance(item_ids_raw, list)
+            else []
+        )
         return cls(
             buyer_id=str(raw["buyer_id"]),
+            buyer_nick=str(raw.get("buyer_nick") or ""),
+            item_ids=item_ids,
             state=SessionState(str(raw.get("state") or SessionState.AUTO)),
             messages=[ChatMessage.from_json_dict(item) for item in messages_raw],
             pause_reason=str(pause_reason_raw) if pause_reason_raw is not None else None,

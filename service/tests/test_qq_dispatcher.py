@@ -921,3 +921,56 @@ async def test_copysend_on_closed_session_fails(
     assert outcome.reason == "failed"
     assert "会话已关闭" in (outcome.reply or "")
     assert sender.texts == []
+
+
+async def test_exact_nickname_resolution_and_duplicate_guard(
+    machine: SessionMachine, audit: InMemoryAuditLog
+) -> None:
+    await machine.record_inbound(
+        InboundMessage(
+            msg_id="m-nick-1",
+            buyer_id="u-1001",
+            buyer_nick="张三",
+            text="你好在吗",
+            item_id="item-1",
+        )
+    )
+    sender = RecordingSender()
+    dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
+
+    # 精确匹配昵称暂停并代发
+    paused = await dispatcher.handle(event("pause 张三", event_id="evt-n1"))
+    assert paused.handled is True
+    assert "张三（u-1001）" in (paused.reply or "")
+    assert (await machine.get("u-1001")).state is SessionState.PAUSED
+
+    replied = await dispatcher.handle(event("reply 张三 可以定制的", event_id="evt-n2"))
+    assert replied.handled is True
+    assert sender.texts == [("u-1001", "可以定制的")]
+    assert "resume 张三" in (replied.reply or "")
+
+    # 未知中文昵称不建幽灵会话
+    unknown = await dispatcher.handle(event("pause 不存在的人", event_id="evt-n3"))
+    assert unknown.reason == "failed"
+    assert "未找到闲鱼昵称为「不存在的人」" in (unknown.reply or "")
+    assert all(s.buyer_id != "不存在的人" for s in await machine.list_sessions())
+
+    # 出现重名买家时拒绝并列出候选 buyer_id
+    await machine.record_inbound(
+        InboundMessage(
+            msg_id="m-nick-2",
+            buyer_id="u-1002",
+            buyer_nick="张三",
+            text="另一个张三的消息",
+        )
+    )
+    dup = await dispatcher.handle(event("status 张三", event_id="evt-n4"))
+    assert dup.reason == "failed"
+    assert "存在 2 个名为「张三」的买家" in (dup.reply or "")
+    assert "u-1001" in (dup.reply or "")
+    assert "u-1002" in (dup.reply or "")
+
+    # 按具体 buyer_id 仍可精确操作
+    ok = await dispatcher.handle(event("status u-1002", event_id="evt-n5"))
+    assert ok.handled is True
+    assert "张三（u-1002）" in (ok.reply or "")

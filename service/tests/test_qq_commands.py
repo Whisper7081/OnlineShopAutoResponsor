@@ -144,3 +144,41 @@ def test_copysend_accepts_mention_prefix() -> None:
 def test_copysend_content_limit() -> None:
     command = parse_command("copysend buyer-1 " + "长" * 501)
     assert command.kind is CommandKind.INVALID
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "target", "content", "quoted"),
+    [
+        ("pause 张三", CommandKind.PAUSE, "张三", None, False),
+        ("resume 小王同学", CommandKind.RESUME, "小王同学", None, False),
+        ("reply 张三 明天帮您发出", CommandKind.REPLY, "张三", "明天帮您发出", False),
+        ('pause "小 明"', CommandKind.PAUSE, "小 明", None, True),
+        ('reply “小 明” 好的没问题', CommandKind.REPLY, "小 明", "好的没问题", True),
+        ('copysend "张 三" 看下这张图', CommandKind.COPY_SEND, "张 三", "看下这张图", True),
+    ],
+)
+def test_parses_chinese_and_quoted_nicknames(
+    text: str,
+    kind: CommandKind,
+    target: str,
+    content: str | None,
+    quoted: bool,
+) -> None:
+    command = parse_command(text)
+    assert command.kind is kind
+    assert command.buyer_id == target
+    assert command.content == content
+    assert command.target_is_quoted is quoted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'pause "未闭合',
+        'pause ""',
+        "pause 张/三",
+        "pause 张\\三",
+    ],
+)
+def test_rejects_unclosed_quote_or_slash(text: str) -> None:
+    assert parse_command(text).kind is CommandKind.INVALID

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SessionView } from '../../shared/api';
+import { resolveMediaUrl } from '../api/client';
 import { ApiError, toUserMessage } from '../api/errors';
 import { getSession, pauseSession, resumeSession } from '../api/sessions';
 import { toast } from '../stores/toastStore';
+import { formatTime } from '../utils/format';
 import ConfirmDialog from './ConfirmDialog';
 import StateBadge from './StateBadge';
 
@@ -26,6 +28,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
   const [pending, setPending] = useState<PendingAction>(null);
   const [pauseReason, setPauseReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const load = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
@@ -75,12 +78,26 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
   return (
     <div className="flex h-full flex-col rounded-lg border border-slate-200 bg-white">
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-        <div>
-          <div className="font-mono text-sm">{buyerId}</div>
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-slate-900">
+            {session?.buyer_nick || buyerId}
+          </div>
+          {session?.buyer_nick && (
+            <div className="truncate font-mono text-xs text-slate-400">{buyerId}</div>
+          )}
           {session && (
-            <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <StateBadge state={session.state} />
               {session.pause_reason && <span>暂停原因：{session.pause_reason}</span>}
+              {session.item_ids &&
+                session.item_ids.map((iid) => (
+                  <span
+                    key={iid}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                  >
+                    商品 {iid}
+                  </span>
+                ))}
             </div>
           )}
         </div>
@@ -116,23 +133,101 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
         {session && session.messages.length === 0 && (
           <p className="text-sm text-slate-400">暂无消息</p>
         )}
-        <ul className="space-y-2">
-          {session?.messages.map((message, index) => {
-            const isHuman = message.startsWith('human:');
-            const isAgent = message.startsWith('agent:');
-            const rowClass = isHuman
-              ? 'border border-amber-200 bg-amber-50 text-amber-950'
-              : isAgent
-                ? 'border border-sky-100 bg-sky-50 text-slate-800'
-                : 'bg-slate-50 text-slate-800';
-            return (
-              <li key={`${index}-${message}`} className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}>
-                {message}
-              </li>
-            );
-          })}
-        </ul>
+        {session?.rich_messages && session.rich_messages.length > 0 ? (
+          <ul className="space-y-2">
+            {session.rich_messages.map((msg, index) => {
+              const isHuman = msg.role === 'human';
+              const isAgent = msg.role === 'agent';
+              const rowClass = isHuman
+                ? 'border border-amber-200 bg-amber-50 text-amber-950'
+                : isAgent
+                  ? 'border border-sky-100 bg-sky-50 text-slate-800'
+                  : 'bg-slate-50 text-slate-800';
+              return (
+                <li
+                  key={`${msg.msg_id ?? index}-${index}`}
+                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                >
+                  <div className="mb-0.5 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>{msg.role}</span>
+                    <span>{msg.ts ? formatTime(msg.ts) : ''}</span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+                  {msg.image_urls.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {msg.image_urls.map((url, idx) => {
+                        const resolved = resolveMediaUrl(url);
+                        return (
+                          <button
+                            key={`${url}-${idx}`}
+                            type="button"
+                            className="overflow-hidden rounded border border-slate-200 bg-white"
+                            onClick={() => setPreviewUrl(resolved)}
+                          >
+                            <img
+                              src={resolved}
+                              alt={`消息图片 ${idx + 1}`}
+                              className="h-14 w-14 object-cover"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <ul className="space-y-2">
+            {session?.messages.map((message, index) => {
+              const isHuman = message.startsWith('human:');
+              const isAgent = message.startsWith('agent:');
+              const rowClass = isHuman
+                ? 'border border-amber-200 bg-amber-50 text-amber-950'
+                : isAgent
+                  ? 'border border-sky-100 bg-sky-50 text-slate-800'
+                  : 'bg-slate-50 text-slate-800';
+              return (
+                <li
+                  key={`${index}-${message}`}
+                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                >
+                  {message}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
+      {previewUrl && (
+        <div
+          role="dialog"
+          aria-label="图片预览"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+          onClick={() => setPreviewUrl(null)}
+        >
+          <div
+            className="max-h-full max-w-2xl rounded-lg bg-white p-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={previewUrl}
+              alt="消息大图"
+              className="max-h-[70vh] max-w-full rounded object-contain"
+            />
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                className="rounded bg-slate-900 px-3 py-1 text-xs text-white"
+                onClick={() => setPreviewUrl(null)}
+              >
+                关闭预览
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <ConfirmDialog
         open={pending !== null}
         title={pending === 'pause' ? '暂停自动回复？' : '恢复自动回复？'}

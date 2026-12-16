@@ -31,7 +31,7 @@ from typing import Protocol
 
 from core.audit import AuditEntry, AuditSink
 from core.chat import ChatResponder
-from core.intent import IntentKind, IntentParser, ProposedAction
+from core.intent import BUYER_ID_PATTERN, IntentKind, IntentParser, ProposedAction
 from core.learning import JournalSink
 from core.notify import AlertNotice, Notifier
 from qq.commands import USAGE_TEXT, Command, CommandKind, parse_command
@@ -93,6 +93,10 @@ class HumanReplyError(RuntimeError):
     """真人回复代发失败（通道不可用 / 没有该买家会话 / 会话已关闭）。"""
 
 
+class BuyerResolutionError(HumanReplyError):
+    """按昵称/ID 解析买家会话失败（未找到或存在重名买家）。"""
+
+
 @dataclass(frozen=True, slots=True)
 class CommandOutcome:
     """指令处理结果；`reply` 为 None 表示不需要往群里回话。"""
@@ -130,9 +134,23 @@ def _format_messages(messages: list[ChatMessage]) -> str:
     return "\n".join(lines) if lines else "- （无消息记录）"
 
 
+def _format_buyer_label(buyer_nick: str, buyer_id: str) -> str:
+    nick = buyer_nick.strip()
+    return f"{nick}（{buyer_id}）" if nick else buyer_id
+
+
+def _resume_hint(buyer_nick: str, buyer_id: str) -> str:
+    nick = buyer_nick.strip()
+    if nick:
+        target = f'"{nick}"' if " " in nick else nick
+        return f"resume {target}（或 resume {buyer_id}）"
+    return f"resume {buyer_id}"
+
+
 def format_status(session: BuyerSession) -> str:
+    label = _format_buyer_label(session.buyer_nick, session.buyer_id)
     lines = [
-        f"ℹ️ 会话 {session.buyer_id}：{session.state.value}",
+        f"ℹ️ 会话 {label}：{session.state.value}",
         f"暂停原因：{session.pause_reason or '—'}",
         f"最近消息：\n{_format_messages(session.messages[-STATUS_MESSAGE_LIMIT:])}",
     ]
@@ -140,6 +158,7 @@ def format_status(session: BuyerSession) -> str:
 
 
 def format_resume(session: BuyerSession, history: list[ChatMessage]) -> str:
+    label = _format_buyer_label(session.buyer_nick, session.buyer_id)
     last_human = session.last_human_reply
     baseline = (
         f"最近真人回复「{_clip(last_human.text, SNIPPET_LIMIT)}」"
@@ -147,7 +166,7 @@ def format_resume(session: BuyerSession, history: list[ChatMessage]) -> str:
         else "（无真人回复，按默认回复规则继续）"
     )
     return (
-        f"✅ 已恢复 {session.buyer_id} 的自动回复\n"
+        f"✅ 已恢复 {label} 的自动回复\n"
         f"历史：{len(history)} 条（含 paused 期间消息）\n"
         f"口径基准：{baseline}"
     )
@@ -341,8 +360,10 @@ class CommandDispatcher:
             summary=f"{action.kind.value} {action.buyer_id}",
             result="ok",
         )
+        raw_target = (action.buyer_id or "").strip()
+        target_arg = f'"{raw_target}"' if " " in raw_target else raw_target
         command = parse_command(
-            f"{action.kind.value} {action.buyer_id} {action.content or ''}".strip()
+            f"{action.kind.value} {target_arg} {action.content or ''}".strip()
         )
         if command.kind is CommandKind.INVALID:
             return CommandOutcome(
@@ -426,45 +447,82 @@ class CommandDispatcher:
         return CommandOutcome(handled=False, reply=answer, reason="chat")
 
     # ------------------------------------------------------------------ 执行
+    async def _resolve_target(self, raw_target: str, *, is_quoted: bool = False) -> str:
+        """把用户输入的昵称或 buyer_id 精确解析为底层 buyer_id。"""
+        sessions = await self._machine.list_sessions()
+        for session in sessions:
+            if session.buyer_id == raw_target:
+                return session.buyer_id
+
+        normalized = raw_target.strip().lower()
+        nick_matches = [
+            session
+            for session in sessions
+            if session.buyer_nick.strip() and session.buyer_nick.strip().lower() == normalized
+        ]
+        if len(nick_matches) == 1:
+            return nick_matches[0].buyer_id
+        if len(nick_matches) > 1:
+            candidates: list[str] = []
+            for session in nick_matches[:5]:
+                last = session.messages[-1].text if session.messages else "（无消息）"
+                candidates.append(
+                    f"- {session.buyer_nick}（{session.buyer_id}）｜{_clip(last, 24)}"
+                )
+            raise BuyerResolutionError(
+                f"存在 {len(nick_matches)} 个名为「{raw_target}」的买家，"
+                "请改用对应 buyer_id 执行：\n" + "\n".join(candidates)
+            )
+
+        if not is_quoted and BUYER_ID_PATTERN.match(raw_target):
+            return raw_target
+        raise BuyerResolutionError(
+            f"未找到闲鱼昵称为「{raw_target}」的买家会话，请核对用户名或使用 buyer_id"
+        )
+
     async def _run_command(
         self, event: QQCommandEvent, command: Command, *, source: str
     ) -> CommandOutcome:
-        buyer_id = command.buyer_id or ""
+        raw_target = command.buyer_id or ""
         kind = command.kind
+        resolved_buyer_id = raw_target
         try:
+            resolved_buyer_id = await self._resolve_target(
+                raw_target, is_quoted=command.target_is_quoted
+            )
             if kind is CommandKind.PAUSE:
-                reply = await self._pause(event, buyer_id)
+                reply = await self._pause(event, resolved_buyer_id)
             elif kind is CommandKind.RESUME:
-                reply = await self._resume(event, buyer_id)
+                reply = await self._resume(event, resolved_buyer_id)
             elif kind is CommandKind.REPLY:
-                reply = await self._reply(event, buyer_id, command.content or "")
+                reply = await self._reply(event, resolved_buyer_id, command.content or "")
             elif kind is CommandKind.NOTE:
-                reply = await self._note(event, buyer_id, command.content or "")
+                reply = await self._note(event, resolved_buyer_id, command.content or "")
             elif kind is CommandKind.COPY_SEND:
-                reply = await self._copy_send(event, buyer_id, command.content or "")
+                reply = await self._copy_send(event, resolved_buyer_id, command.content or "")
             else:
-                reply = await self._status(buyer_id)
+                reply = await self._status(resolved_buyer_id)
         except (SessionTransitionError, HumanReplyError) as exc:
             message = str(exc)
             self._write(
                 event="qq.command.failed",
                 actor=f"qq:{event.sender_id}",
-                target=buyer_id,
+                target=resolved_buyer_id,
                 summary=message,
                 result="failed",
-                extra={"source": source},
+                extra={"source": source, "raw_target": raw_target},
             )
             return CommandOutcome(
                 handled=True,
-                reply=f"❌ {kind.value} {buyer_id} 失败：{message}",
+                reply=f"❌ {kind.value} {raw_target} 失败：{message}",
                 reason="failed",
             )
 
         self._write(
             event="qq.command",
             actor=f"qq:{event.sender_id}",
-            target=buyer_id,
-            summary=f"{kind.value} {buyer_id}",
+            target=resolved_buyer_id,
+            summary=f"{kind.value} {resolved_buyer_id}",
             result="ok",
             extra={"command": kind.value, "source": source},
         )
@@ -475,7 +533,8 @@ class CommandDispatcher:
         session = await self._machine.pause(
             buyer_id, reason="qq_command", actor=f"qq:{event.sender_id}"
         )
-        return f"✅ 已暂停 {session.buyer_id} 的自动回复（原因：qq_command）"
+        label = _format_buyer_label(session.buyer_nick, session.buyer_id)
+        return f"✅ 已暂停 {label} 的自动回复（原因：qq_command）"
 
     async def _resume(self, event: QQCommandEvent, buyer_id: str) -> str:
         session, history = await self._machine.resume(
@@ -501,12 +560,13 @@ class CommandDispatcher:
             raise HumanReplyError(f"发送到闲鱼失败：{exc}") from exc
 
         await self._machine.record_human_reply(buyer_id, content, actor=actor)
-        await self._machine.pause(buyer_id, reason="qq_human_reply", actor=actor)
-        self._journal_human(buyer_id, content, "human_reply")
+        session = await self._machine.pause(buyer_id, reason="qq_human_reply", actor=actor)
+        self._journal_human(buyer_id, content, "human_reply", buyer_nick=session.buyer_nick)
+        label = _format_buyer_label(session.buyer_nick, buyer_id)
         return (
-            f"✅ 已代发给 {buyer_id}（消息ID：{remote_id}）并暂停自动回复\n"
+            f"✅ 已代发给 {label}（消息ID：{remote_id}）并暂停自动回复\n"
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
-            f"处理完继续自动回复：resume {buyer_id}"
+            f"处理完继续自动回复：{_resume_hint(session.buyer_nick, buyer_id)}"
         )
 
     async def _note(self, event: QQCommandEvent, buyer_id: str, content: str) -> str:
@@ -516,12 +576,13 @@ class CommandDispatcher:
         if session.state is SessionState.CLOSED:
             raise HumanReplyError("会话已关闭，不再登记口径")
         await self._machine.record_human_reply(buyer_id, content, actor=actor)
-        await self._machine.pause(buyer_id, reason="qq_human_note", actor=actor)
-        self._journal_human(buyer_id, content, "human_note")
+        session = await self._machine.pause(buyer_id, reason="qq_human_note", actor=actor)
+        self._journal_human(buyer_id, content, "human_note", buyer_nick=session.buyer_nick)
+        label = _format_buyer_label(session.buyer_nick, buyer_id)
         return (
-            f"✅ 已登记真人口径（{buyer_id}）并暂停自动回复\n"
+            f"✅ 已登记真人口径（{label}）并暂停自动回复\n"
             f"内容：{_clip(content, SNIPPET_LIMIT)}\n"
-            f"Agent 恢复后将按这段内容保持口径：resume {buyer_id}"
+            f"Agent 恢复后将按这段内容保持口径：{_resume_hint(session.buyer_nick, buyer_id)}"
         )
 
     async def _copy_send(self, event: QQCommandEvent, buyer_id: str, content: str) -> str:
@@ -547,7 +608,7 @@ class CommandDispatcher:
             except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
                 raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
 
-        sent_images = 0
+        sent_image_urls: list[str] = []
         image_errors: list[str] = []
         for image in images:
             try:
@@ -557,12 +618,21 @@ class CommandDispatcher:
             except Exception as exc:  # 单张失败继续发下一张
                 image_errors.append(str(exc))
                 continue
-            sent_images += 1
+            sent_image_urls.append(image.url)
 
+        sent_images = len(sent_image_urls)
         summary = text if text else f"[图片 x{len(images)}]"
-        await self._machine.record_human_reply(buyer_id, summary, actor=actor)
-        await self._machine.pause(buyer_id, reason="qq_human_copy", actor=actor)
-        self._journal_human(buyer_id, summary, "copysend")
+        await self._machine.record_human_reply(
+            buyer_id, summary, actor=actor, image_urls=tuple(sent_image_urls)
+        )
+        session = await self._machine.pause(buyer_id, reason="qq_human_copy", actor=actor)
+        self._journal_human(
+            buyer_id,
+            summary,
+            "copysend",
+            buyer_nick=session.buyer_nick,
+            image_urls=tuple(sent_image_urls),
+        )
         self._write(
             event="qq.copysend",
             actor=actor,
@@ -575,7 +645,8 @@ class CommandDispatcher:
                 "has_text": "1" if text else "0",
             },
         )
-        lines = [f"✅ 已原样转发给 {buyer_id}，并暂停自动回复"]
+        label = _format_buyer_label(session.buyer_nick, buyer_id)
+        lines = [f"✅ 已原样转发给 {label}，并暂停自动回复"]
         if text:
             lines.append(f"文字：{_clip(text, SNIPPET_LIMIT)}")
         if images:
@@ -585,7 +656,7 @@ class CommandDispatcher:
                 "⚠️ 部分图片发送失败（QQ 图片链接可能已过期）："
                 + _clip("；".join(image_errors), SNIPPET_LIMIT)
             )
-        lines.append(f"处理完继续自动回复：resume {buyer_id}")
+        lines.append(f"处理完继续自动回复：{_resume_hint(session.buyer_nick, buyer_id)}")
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ 待确认提议
@@ -635,12 +706,27 @@ class CommandDispatcher:
         )
 
     # ------------------------------------------------------------------ 工具
-    def _journal_human(self, buyer_id: str, text: str, kind: str) -> None:
+    def _journal_human(
+        self,
+        buyer_id: str,
+        text: str,
+        kind: str,
+        *,
+        buyer_nick: str = "",
+        image_urls: tuple[str, ...] = (),
+    ) -> None:
         """把真人回复写进学习流水；失败只记审计，不影响指令结果。"""
         if self._journal is None:
             return
         try:
-            self._journal.record(buyer_id=buyer_id, role="human", text=text, kind=kind)
+            self._journal.record(
+                buyer_id=buyer_id,
+                role="human",
+                text=text,
+                kind=kind,
+                buyer_nick=buyer_nick,
+                image_urls=image_urls,
+            )
         except Exception as exc:  # 学习落盘失败不得影响已完成的指令
             self._write(
                 event="qq.command.failed",

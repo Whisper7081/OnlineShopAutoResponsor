@@ -9,11 +9,11 @@ import type {
 import { request } from './client';
 
 export function listSessions(
-  params: { state?: SessionState; limit?: number },
+  params: { state?: SessionState; q?: string; limit?: number },
   signal?: AbortSignal,
 ): Promise<SessionsResponse> {
   return request<SessionsResponse>('/api/sessions', {
-    query: { state: params.state, limit: params.limit },
+    query: { state: params.state, q: params.q, limit: params.limit },
     signal,
   });
 }

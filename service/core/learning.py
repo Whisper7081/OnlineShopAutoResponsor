@@ -18,4 +18,15 @@ class JournalSink(Protocol):
     实现方负责脱敏与截断，调用方不要传密钥/隐私原文以外的内容。
     """
 
-    def record(self, *, buyer_id: str, role: str, text: str, kind: str) -> None: ...
+    def record(
+        self,
+        *,
+        buyer_id: str,
+        role: str,
+        text: str,
+        kind: str,
+        buyer_nick: str = "",
+        item_id: str | None = None,
+        image_urls: tuple[str, ...] = (),
+        msg_id: str | None = None,
+    ) -> None: ...

@@ -15,12 +15,19 @@ import contextlib
 import json
 import os
 import tempfile
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import cast
 
-from learning.models import BuyerProfile, DailySummary, PlaybookEntry
+from learning.models import (
+    BuyerChatEntry,
+    BuyerOrderRecord,
+    BuyerProfile,
+    DailySummary,
+    PlaybookEntry,
+)
 
 
 class LearningStore:
@@ -28,7 +35,8 @@ class LearningStore:
         self._root = Path(root)
         self._journal_dir = self._root / "journal"
         self._summary_dir = self._root / "summaries"
-        for directory in (self._root, self._journal_dir, self._summary_dir):
+        self._chats_dir = self._root / "chats"
+        for directory in (self._root, self._journal_dir, self._summary_dir, self._chats_dir):
             directory.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -64,6 +72,8 @@ class LearningStore:
             return False
         del profiles[buyer_id]
         self.save_profiles(profiles)
+        with contextlib.suppress(OSError):
+            self.chat_path(buyer_id).unlink(missing_ok=True)
         return True
 
     def mark_received(
@@ -74,6 +84,19 @@ class LearningStore:
         profile = profiles.get(buyer_id)
         if profile is None:
             return None
+        stamp = received_at or datetime.now().isoformat(timespec="seconds")
+        orders = list(profile.orders)
+        if not any(order.kind == "received" for order in orders):
+            orders.append(
+                BuyerOrderRecord(
+                    order_id=f"received-{stamp}",
+                    ts=stamp,
+                    kind="received",
+                    item_id=profile.item_ids[-1] if profile.item_ids else None,
+                    summary="人工标记已确认收货",
+                    status="received",
+                )
+            )
         updated = BuyerProfile(
             buyer_id=profile.buyer_id,
             nick=profile.nick,
@@ -83,11 +106,45 @@ class LearningStore:
             customizations=profile.customizations,
             human_replies=profile.human_replies,
             key_points=profile.key_points,
-            received_at=received_at or datetime.now().isoformat(timespec="seconds"),
+            received_at=stamp,
+            item_ids=profile.item_ids,
+            orders=tuple(orders[-50:]),
+            images=profile.images,
         )
         profiles[buyer_id] = updated
         self.save_profiles(profiles)
         return updated
+
+    # ------------------------------------------------------------------ 完整聊天记录
+    def chat_path(self, buyer_id: str) -> Path:
+        safe_name = urllib.parse.quote(buyer_id, safe="._-")
+        return self._chats_dir / f"{safe_name}.jsonl"
+
+    def append_chat(self, buyer_id: str, entry: BuyerChatEntry) -> None:
+        path = self.chat_path(buyer_id)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry.to_dict(), ensure_ascii=False) + "\n")
+
+    def read_chat(self, buyer_id: str, limit: int = 200) -> list[BuyerChatEntry]:
+        path = self.chat_path(buyer_id)
+        if not path.is_file():
+            return []
+        entries: list[BuyerChatEntry] = []
+        with path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                entry = BuyerChatEntry.from_dict(parsed)
+                if entry is not None:
+                    entries.append(entry)
+        if limit > 0 and len(entries) > limit:
+            return entries[-limit:]
+        return entries
 
     # ------------------------------------------------------------------ 话术库
     def load_playbook(self) -> list[PlaybookEntry]:

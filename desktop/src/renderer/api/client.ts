@@ -34,6 +34,11 @@ export function buildUrl(path: string, query?: Record<string, QueryValue>): stri
   return `${baseUrl}${path}${search ? `?${search}` : ''}`;
 }
 
+export function resolveMediaUrl(url: string): string {
+  if (url.startsWith('/api/')) return buildUrl(url);
+  return url;
+}
+
 /** 所有后端请求的唯一入口：统一超时、错误映射（AGENTS.md §5.2 / §11.4） */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', query, body, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = options;

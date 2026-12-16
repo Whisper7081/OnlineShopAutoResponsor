@@ -49,13 +49,19 @@ def format_customization(notice: CustomizationNotice, *, text_limit: int = 800) 
 
 def format_escalation(notice: EscalationNotice, *, text_limit: int = 800) -> str:
     """捞人报告模板：说清为什么需要人接管、怎么恢复。"""
+    nick = notice.buyer_nick.strip()
+    if nick:
+        target = f'"{nick}"' if " " in nick else nick
+        resume_line = f"恢复方式：群里发送 resume {target}（或 resume {notice.buyer_id}）"
+    else:
+        resume_line = f"恢复方式：群里发送 resume {notice.buyer_id}"
     lines = [
         "【捞人】自动回复已暂停，请人工接管",
         f"买家：{_nick(notice.buyer_nick)}（{notice.buyer_id}）",
         f"商品ID：{notice.item_id or '未提供'}",
         f"原因：{notice.reason}",
         f"最后一条：{notice.last_message.strip() or '（无）'}",
-        f"恢复方式：群里发送 resume {notice.buyer_id}",
+        resume_line,
     ]
     return _truncate("\n".join(lines), text_limit)
 

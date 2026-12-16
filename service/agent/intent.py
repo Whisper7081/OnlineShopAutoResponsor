@@ -13,7 +13,12 @@ from __future__ import annotations
 import json
 
 from agent.llm import ChatTurn, LLMClient
-from core.intent import BUYER_ID_PATTERN, MAX_CONTENT_CHARS, IntentKind, ProposedAction
+from core.intent import (
+    MAX_CONTENT_CHARS,
+    QUOTED_BUYER_TARGET_PATTERN,
+    IntentKind,
+    ProposedAction,
+)
 
 #: 模型给的理解说明截断长度。
 REASON_LIMIT = 120
@@ -32,8 +37,8 @@ INTENT_SYSTEM_PROMPT = """你是电商客服团队的「群消息意图解析器
 - none：这句话不是要对某个买家执行操作（闲聊、问机器人、信息不足、语义不清）
 
 硬性规则：
-1. buyer_id 必须从用户原话里**原样照抄**（通常是数字或字母数字串），**绝对不得编造**；
-   原话里没有可识别的 buyer_id 时，一律给 none。
+1. buyer_id 必须从用户原话里**原样照抄**（可以是买家闲鱼昵称或数字/字母 ID），**绝对不得编造**；
+   原话里没有可识别的买家昵称或 ID 时，一律给 none。
 2. reply / note 的 content 是准备发给买家的原话；原话里没给出明确内容时给 none。
 3. 否定的意愿（如「别暂停」「先不要恢复」）不要反向映射成该动作，给 none 或映射到正确的动作。
 4. 只输出下面格式的 JSON，字段齐全：
@@ -95,8 +100,8 @@ def parse_intent_response(
         return ProposedAction(kind, reason=reason or "没有识别出可执行的操作")
 
     buyer_id = str(payload.get("buyer_id") or "").strip()
-    if not BUYER_ID_PATTERN.match(buyer_id):
-        return ProposedAction(IntentKind.NONE, reason="缺少或非法的 buyer_id")
+    if not QUOTED_BUYER_TARGET_PATTERN.match(buyer_id):
+        return ProposedAction(IntentKind.NONE, reason="缺少或非法的买家昵称 / buyer_id")
 
     content: str | None = None
     if kind in (IntentKind.REPLY, IntentKind.NOTE):
