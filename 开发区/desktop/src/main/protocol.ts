@@ -1,0 +1,29 @@
+import path from 'node:path';
+
+/** app:// 协议下，需要转发到本地后端的路径 */
+export function isBackendPath(pathname: string): boolean {
+  return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/');
+}
+
+/**
+ * 把 app://desktop/<path> 映射到渲染进程构建产物里的文件；
+ * 路径穿越（解析后跑出 rootDir）返回 null。
+ */
+export function resolveRendererFile(rootDir: string, pathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const relative = decoded === '/' || decoded === '' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const root = path.resolve(rootDir);
+  const target = path.resolve(root, relative);
+  if (target !== root && !target.startsWith(root + path.sep)) return null;
+  return target;
+}
+
+/** 生产态 app:// 请求转发到后端的目标地址（只允许回环地址） */
+export function backendUrl(port: number, pathname: string, search: string): string {
+  return `http://127.0.0.1:${port}${pathname}${search}`;
+}
