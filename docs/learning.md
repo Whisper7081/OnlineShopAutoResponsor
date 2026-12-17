@@ -44,7 +44,7 @@ service/data/learning/            # 不进仓库
 
 `/healthz` 增加 `learning_enabled` 字段。
 
-> 这些接口属于新增契约，`AGENTS.md` §12/§13 的登记表尚未同步（改 AGENTS 需维护者确认）。
+> 这些接口已登记在 [`api-contracts.md`](api-contracts.md)；接口或字段以实际 `/docs` 为准。
 
 ## 5. 配置
 

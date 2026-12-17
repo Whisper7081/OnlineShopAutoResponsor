@@ -103,7 +103,7 @@
   - `learning/playbook.py` — 话术库（入护栏过滤、去重、总量上限、按关键词注入提示词）
   - `learning/summarizer.py` + `learning/job.py` — 每日总结（LLM 严格 JSON、坏输出降级）与 `DAILY_SUMMARY_AT` 定时任务
   - `main.py` — 6 个 `/api/learning/*` 接口（档案列表/收货标记/删除、总结列表/立即总结、话术库）
-- **桌面端依赖的后端接口（2026-12-04 补齐，见 `AGENTS.md` §11.5 / §13）**：
+- **桌面端依赖的后端接口（2026-12-04 补齐，见 [`desktop-development.md`](desktop-development.md) 与 [`api-contracts.md`](api-contracts.md)）**：
   - `session/store.py` + `session/machine.py` — `list_sessions()`（内存 / Redis 双实现；只读，不为未知 buyer 创建会话）
   - `core/audit.py` — `InMemoryAuditLog.read_all()`（与 `JsonlAuditLog` 同读取口径）
   - `main.py` — `GET /api/sessions?state=&limit=`（列表：状态过滤、更新时间倒序、最近一条摘要）与
@@ -132,7 +132,7 @@
 
 **未做（next）**：桌面端（P1 剩余，见 §8）；真实通道校准（`xianyu_login` / `xianyu_probe`，当前字段路径仍是依据库结构推断的假设）；
 真实 LLM key 跑一次 `scripts/llm_check.py`；真实 QQ Bot 凭据验证取 token + WebSocket 收事件 + 群发送（清单见 `docs/qq-bot.md` §10）；
-webhook 的 Ed25519 签名（2026-12-15 已实现，见 `docs/qq-bot.md` §5.2）；`GET /api/alerts` 与商品/规则补齐接口（`AGENTS.md` §13.2 剩余）；
+webhook 的 Ed25519 签名（2026-12-15 已实现，见 `docs/qq-bot.md` §5.2）；`GET /api/alerts` 与商品/规则补齐接口（接口现状见 [`api-contracts.md`](api-contracts.md)）；
 `service/monitor/`（异常识别、看板抓取，P2/P3）；生产 Redis（默认 `session_backend=memory`）；
 `AUTO_REPLY_RATE_LIMIT_PER_MINUTE`（2026-12-15 已实现，默认 0 = 不限制）。
 
@@ -166,7 +166,7 @@ webhook 的 Ed25519 签名（2026-12-15 已实现，见 `docs/qq-bot.md` §5.2�
    同时用真实 LLM key 跑 `scripts/llm_check.py`、用真实 QQ Bot 凭据验证取 token + WS 收事件 + 群发送。
 3. **收尾项**：桌面端多供应商每家的独立 key 注入（`api_key_env`）；真实 GUI 目视验收；如需分发再打 NSIS 安装包。
 4. 切生产存储：`SESSION_BACKEND=redis`（本地 Redis 联调）；P3 看板抓取已实现（`uv sync --extra dashboard` + `DASHBOARD_ENABLED=true` + `DASHBOARD_URL`，独立进程只读，失败不影响主链路）。
-   数据边界见 `AGENTS.md` §5.6（不得编造销售额/订单数/物流）。
+   数据边界见 [`AGENTS.md`](../AGENTS.md)（不得编造销售额/订单数/物流）。
 
 > 已知风险提醒：pyxianyu 依赖社区逆向的私信协议，存在账号风控风险；**务必先用小号验证**，
 > 并保持桌面端/接口的一键暂停可用。`pyxianyu` 是可选 extra，默认不安装。
