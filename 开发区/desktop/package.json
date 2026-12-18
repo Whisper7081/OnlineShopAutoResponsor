@@ -1,0 +1,52 @@
+{
+  "name": "xianyu-custom-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "xianyu-custom-agent 桌面端（Electron + React）",
+  "author": "xianyu-custom-agent",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "package:dir": "electron-vite build && electron-builder --config electron-builder.yml --win --dir",
+    "package:win": "electron-vite build && electron-builder --config electron-builder.yml --win nsis",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "tsc": "tsc",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\""
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.16.0",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@testing-library/user-event": "^14.5.2",
+    "@types/node": "^20.17.9",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^2.3.0",
+    "eslint": "^9.16.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "globals": "^15.13.0",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.4.49",
+    "prettier": "^3.4.2",
+    "tailwindcss": "^3.4.16",
+    "typescript": "~5.6.3",
+    "typescript-eslint": "^8.17.0",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

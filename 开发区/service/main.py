@@ -1,0 +1,1738 @@
+"""FastAPI 入口。
+
+启动即校验，缺一即失败（不允许静默降级）：
+- `agent/reply-rules.md` 必须存在且非空 → 否则抛 ReplyRulesError，服务起不来；
+- LLM 配置必须齐全。
+
+桌面端「暂停自动回复」开关与 QQ 群 `pause`/`resume` 指令共用
+`/api/sessions/{buyer_id}/pause|resume`，状态切换一律走 SessionMachine（带审计）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, Literal, cast
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from agent.chat import GroupChatResponder
+from agent.context import ItemTracker, SessionContextProvider
+from agent.intent import LLMIntentParser
+from agent.llm import HttpLLMClient, LLMClient
+from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
+from agent.ratelimit import SlidingWindowLimiter
+from agent.rules import ReplyRules, load_reply_rules
+from alerts import AlertItem, AlertKind, build_alerts
+from config import ConfigError, Settings, get_settings
+from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from core.notify import CompositeNotifier, Notifier
+from items_kb import (
+    ItemImageRecord,
+    ItemKnowledgeError,
+    ItemKnowledgeRecord,
+    ItemKnowledgeStore,
+)
+from learning import (
+    DailySummarizer,
+    DailySummaryJob,
+    LearningRecorder,
+    LearningStore,
+    Playbook,
+)
+from learning.models import BuyerProfile
+from monitor.dashboard import DashboardSnapshot, scrape_dashboard
+from monitor.questions import (
+    MAX_DAYS as MONITOR_MAX_DAYS,
+)
+from monitor.questions import (
+    MAX_LIMIT as MONITOR_MAX_LIMIT,
+)
+from monitor.questions import (
+    build_question_report,
+)
+from monitor.service import MonitorService
+from pipeline import OutcomeStatus, SupportAgent
+from qq.client import QQBotClient
+from qq.events import VALIDATION_OP
+from qq.gateway import QQGateway
+from qq.ingest import handle_event
+from qq.models import QQEventResponse, QQStatusView, QQWebhookEvent
+from qq.runtime import QQRuntime, build_qq_runtime
+from qq.signature import sign_validation, verify_event_signature
+from qq.ws_worker import QQWebSocketWorker
+from session.machine import SessionMachine
+from session.models import BuyerSession, SessionTransitionError
+from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
+from wecom.models import WecomStatusView
+from wecom.runtime import WecomRuntime, build_wecom_runtime
+from worker import InboundWorker
+from xianyu.credentials import (
+    XIANYU_COOKIE_SECRET,
+    CredentialStoreError,
+    SecretStore,
+    default_secret_store,
+)
+from xianyu.login_service import (
+    AuthStatus,
+    CookieValidator,
+    LoginOutcome,
+    login_with_cookie,
+    logout_cookie,
+    read_auth_status,
+)
+from xianyu.mock import MockXianyuChannel
+from xianyu.protocol import InboundMessage, XianyuChannel
+
+logger = logging.getLogger(__name__)
+
+VIEW_MESSAGE_LIMIT = 10
+
+#: 会话列表里「最近一条消息」的展示长度上限（不返回整段历史）
+LIST_MESSAGE_LIMIT = 120
+
+#: 审计查询单次最多返回条数（防止一次读入整个 JSONL）
+AUDIT_MAX_LIMIT = 500
+
+
+# --------------------------------------------------------------------- 模型
+class HealthResponse(BaseModel):
+    status: str
+    rules_sha256: str
+    session_backend: str
+    xianyu_backend: str
+    llm_active: str
+    qq_configured: bool
+    wecom_configured: bool = False
+    learning_enabled: bool = False
+
+
+class ChannelStatus(BaseModel):
+    backend: str
+    connected: bool
+    # 登录态（钥匙串）：桌面端页面 1 只展示「已配置/未配置」与脱敏账号，不回显 Cookie
+    cookie_configured: bool = False
+    unb_masked: str | None = None
+    auth_detail: str = ""
+    # 本地记录的保存时间与「按保存时间估算」的预计过期时间（ISO8601 UTC）；不是平台权威值
+    saved_at: str | None = None
+    expires_at: str | None = None
+
+
+class AlertItemView(BaseModel):
+    ts: str
+    kind: str
+    event: str
+    buyer_id: str
+    msg_id: str | None = None
+    summary: str = ""
+    result: str = "ok"
+    detail: dict[str, str] = Field(default_factory=dict)
+
+
+class AlertsResponse(BaseModel):
+    # count 为过滤后总条数；alerts 按时间倒序且受 limit 截断
+    count: int
+    alerts: list[AlertItemView] = Field(default_factory=list)
+
+
+class MonitorQuestionView(BaseModel):
+    question: str
+    count: int
+    buyer_count: int
+    last_seen: str = ""
+    topics: list[str] = Field(default_factory=list)
+
+
+class MonitorTopicView(BaseModel):
+    topic: str
+    question_count: int
+    rules_covered: bool
+    item_covered: bool | None = None
+    gap: bool = False
+
+
+class MonitorQuestionsResponse(BaseModel):
+    # 只读聚合：来源为本地互动流水；days/limit 已按后端上下限钳制
+    days: int
+    scanned_messages: int
+    question_messages: int
+    questions: list[MonitorQuestionView] = Field(default_factory=list)
+    topics: list[MonitorTopicView] = Field(default_factory=list)
+    gaps: list[MonitorTopicView] = Field(default_factory=list)
+    item_id: str | None = None
+    item_found: bool | None = None
+    generated_at: str
+
+
+class DashboardMetricView(BaseModel):
+    label: str
+    value: str
+
+
+class DashboardResponse(BaseModel):
+    """看板抓取结果（P3，@experimental）：数值为抓取值，非闲鱼官方 API 数据。"""
+
+    ok: bool
+    source: str = "scraped"
+    url: str = ""
+    title: str = ""
+    fetched_at: str = ""
+    metrics: list[DashboardMetricView] = Field(default_factory=list)
+    text_excerpt: str = ""
+    note: str = ""
+    error: str | None = None
+
+
+class ItemView(BaseModel):
+    item_id: str
+    title: str = ""
+    description: str = ""
+    price: str = ""
+    condition: str = ""
+    attributes: dict[str, str] = Field(default_factory=dict)
+    image_urls: list[str] = Field(default_factory=list)
+
+
+class ItemImageView(BaseModel):
+    image_id: str
+    filename: str
+    mime_type: str
+    send_note: str
+    public_url: str = ""
+    created_at: str = ""
+
+
+class ItemKnowledgeSummaryView(BaseModel):
+    item_id: str
+    title: str = ""
+    price: str = ""
+    has_notes: bool = False
+    aliases: list[str] = Field(default_factory=list)
+    image_count: int = 0
+    updated_at: str = ""
+
+
+class ItemKnowledgeListResponse(BaseModel):
+    count: int
+    items: list[ItemKnowledgeSummaryView] = Field(default_factory=list)
+
+
+class ItemKnowledgeDetailView(BaseModel):
+    item_id: str
+    title: str = ""
+    description: str = ""
+    price: str = ""
+    condition: str = ""
+    attributes: dict[str, str] = Field(default_factory=dict)
+    source_image_urls: list[str] = Field(default_factory=list)
+    notes: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    images: list[ItemImageView] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class SaveItemKnowledgeRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    notes: str = Field(default="", max_length=20000)
+    aliases: list[str] = Field(default_factory=list, max_length=30)
+
+
+class UploadItemImageRequest(BaseModel):
+    content_base64: str = Field(min_length=1, max_length=12_000_000)
+    mime_type: str = Field(min_length=1, max_length=64)
+    send_note: str = Field(min_length=1, max_length=300)
+    public_url: str = Field(default="", max_length=1000)
+
+
+class DeleteItemImageResponse(BaseModel):
+    item_id: str
+    image_id: str
+    deleted: bool
+
+
+class RulesReloadResponse(BaseModel):
+    sha256: str
+    loaded_at: str
+    path: str
+
+
+class QQValidationResponse(BaseModel):
+    """op=13 回调地址校验的响应体：原样返回 plain_token 并附 Ed25519 签名。"""
+
+    plain_token: str
+    signature: str
+
+
+class XianyuLoginRequest(BaseModel):
+    # 浏览器 DevTools 里复制的完整 Cookie 串；仅用于校验与写入钥匙串，不落盘不入库
+    cookie: str = Field(min_length=1, max_length=8192)
+
+
+class XianyuLoginResponse(BaseModel):
+    ok: bool
+    unb_masked: str | None = None
+    message: str = ""
+    channel_reconnected: bool = False
+    saved_at: str | None = None
+    expires_at: str | None = None
+
+
+class XianyuLogoutResponse(BaseModel):
+    ok: bool
+    message: str = ""
+    disconnected: bool = False
+
+
+class ProviderStatusView(BaseModel):
+    name: str
+    model: str
+    active: bool
+    failures: int
+    last_error: str | None = None
+
+
+class ProvidersResponse(BaseModel):
+    active: str
+    providers: list[ProviderStatusView] = Field(default_factory=list)
+
+
+class SwitchRequest(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class InboundRequest(BaseModel):
+    msg_id: str = Field(min_length=1)
+    buyer_id: str = Field(min_length=1)
+    buyer_nick: str = ""
+    text: str = ""
+    item_id: str | None = None
+    # 仅 mock 联调用：模拟买家发来的图片 URL（真实通道由适配层解析）
+    image_urls: tuple[str, ...] = ()
+
+
+class SimulateResponse(BaseModel):
+    status: OutcomeStatus
+    reply: str | None = None
+    reason: str | None = None
+
+
+class PauseRequest(BaseModel):
+    actor: str = Field(default="desktop", min_length=1)
+    reason: str = "manual"
+
+
+class ResumeRequest(BaseModel):
+    actor: str = Field(default="desktop", min_length=1)
+
+
+class ChatMessageView(BaseModel):
+    role: str
+    text: str
+    ts: str = ""
+    msg_id: str | None = None
+    item_id: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
+
+
+class SessionView(BaseModel):
+    buyer_id: str
+    buyer_nick: str = ""
+    item_ids: list[str] = Field(default_factory=list)
+    state: str
+    pause_reason: str | None = None
+    messages: list[str] = Field(default_factory=list)
+    rich_messages: list[ChatMessageView] = Field(default_factory=list)
+
+
+class ResumeResponse(SessionView):
+    history: list[str] = Field(default_factory=list)
+
+
+class SessionListItem(BaseModel):
+    """会话列表项：列表页需要的字段，不含完整历史."""
+
+    buyer_id: str
+    buyer_nick: str = ""
+    item_ids: list[str] = Field(default_factory=list)
+    image_count: int = 0
+    state: str
+    pause_reason: str | None = None
+    updated_at: str
+    message_count: int = 0
+    last_message: str | None = None
+
+
+class SessionsResponse(BaseModel):
+    # count 为过滤后的会话总数；sessions 受 limit 截断（前端据此提示是否只显示了一部分）
+    count: int
+    sessions: list[SessionListItem] = Field(default_factory=list)
+
+
+class AuditEntryView(BaseModel):
+    ts: str
+    event: str
+    actor: str
+    target: str = ""
+    msg_id: str | None = None
+    summary: str = ""
+    result: str = "ok"
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditResponse(BaseModel):
+    # count 为过滤后的总条数；entries 受 limit 截断且按时间倒序
+    count: int
+    entries: list[AuditEntryView] = Field(default_factory=list)
+
+
+class ProfileView(BaseModel):
+    buyer_id: str
+    nick: str = ""
+    message_count: int = 0
+    customizations: int = 0
+    human_replies: int = 0
+    key_points: list[str] = Field(default_factory=list)
+    last_seen: str = ""
+    received_at: str | None = None
+    days_since_received: int | None = None
+    # 已确认收货满 7 天：前端可提示「可以删除档案」，删除动作由人工触发
+    deletable: bool = False
+    item_ids: list[str] = Field(default_factory=list)
+    order_count: int = 0
+    image_count: int = 0
+
+
+class BuyerItemSummaryView(BaseModel):
+    item_id: str
+    title: str = ""
+    price: str = ""
+    has_notes: bool = False
+    image_url: str | None = None
+
+
+class BuyerOrderView(BaseModel):
+    order_id: str
+    ts: str = ""
+    kind: str = "order_message"
+    item_id: str | None = None
+    summary: str = ""
+    status: str = "recorded"
+    image_urls: list[str] = Field(default_factory=list)
+
+
+class BuyerImageView(BaseModel):
+    media_id: str
+    ts: str = ""
+    role: str = "buyer"
+    url: str
+    item_id: str | None = None
+    caption: str = ""
+
+
+class BuyerRecordView(BaseModel):
+    profile: ProfileView
+    session_state: str | None = None
+    items: list[BuyerItemSummaryView] = Field(default_factory=list)
+    orders: list[BuyerOrderView] = Field(default_factory=list)
+    images: list[BuyerImageView] = Field(default_factory=list)
+    messages: list[ChatMessageView] = Field(default_factory=list)
+
+
+class ProfilesResponse(BaseModel):
+    count: int
+    profiles: list[ProfileView]
+
+
+class SummaryView(BaseModel):
+    date: str
+    summary: str
+    counts: dict[str, int] = Field(default_factory=dict)
+    profile_count: int = 0
+    playbook_added: int = 0
+
+
+class SummaryFileView(BaseModel):
+    date: str
+    content: str
+
+
+class SummariesResponse(BaseModel):
+    summaries: list[SummaryFileView]
+
+
+class PlaybookEntryView(BaseModel):
+    entry_id: str
+    trigger: str
+    reply: str
+    source: str = ""
+    created_at: str = ""
+    hits: int = 0
+
+
+class PlaybookResponse(BaseModel):
+    count: int
+    entries: list[PlaybookEntryView]
+
+
+class DeleteProfileResponse(BaseModel):
+    buyer_id: str
+    deleted: bool
+
+
+def _view(session: BuyerSession) -> SessionView:
+    recent = session.recent(VIEW_MESSAGE_LIMIT)
+    return SessionView(
+        buyer_id=session.buyer_id,
+        buyer_nick=session.buyer_nick,
+        item_ids=list(session.item_ids),
+        state=session.state.value,
+        pause_reason=session.pause_reason,
+        messages=[f"{m.role.value}:{m.text}" for m in recent],
+        rich_messages=[
+            ChatMessageView(
+                role=m.role.value,
+                text=m.text,
+                ts=m.ts,
+                msg_id=m.msg_id,
+                item_id=m.item_id,
+                image_urls=list(m.image_urls),
+            )
+            for m in recent
+        ],
+    )
+
+
+def _last_message_summary(session: BuyerSession) -> str | None:
+    """列表页的「最近一条消息」：一条摘要，超长截断."""
+    if not session.messages:
+        return None
+    last = session.messages[-1]
+    text = f"{last.role.value}: {last.text}"
+    if len(text) <= LIST_MESSAGE_LIMIT:
+        return text
+    return text[: LIST_MESSAGE_LIMIT - 1] + "…"
+
+
+def _list_item(session: BuyerSession) -> SessionListItem:
+    image_count = sum(len(m.image_urls) for m in session.messages)
+    return SessionListItem(
+        buyer_id=session.buyer_id,
+        buyer_nick=session.buyer_nick,
+        item_ids=list(session.item_ids),
+        image_count=image_count,
+        state=session.state.value,
+        pause_reason=session.pause_reason,
+        updated_at=session.updated_at,
+        message_count=len(session.messages),
+        last_message=_last_message_summary(session),
+    )
+
+
+def _audit_entries(request: Request) -> list[AuditEntry]:
+    """读取审计记录；当前只支持 JSONL 与内存实现，其它实现明确 503."""
+    audit = request.app.state.audit
+    if isinstance(audit, (JsonlAuditLog, InMemoryAuditLog)):
+        return audit.read_all()
+    raise HTTPException(status_code=503, detail="当前审计实现不支持查询")
+
+
+def _build_store(settings: Settings) -> SessionStore:
+    if settings.session_backend == "redis":
+        return RedisSessionStore(settings.redis_url)
+    return InMemorySessionStore()
+
+
+def _build_channel(settings: Settings, secret_store: SecretStore | None = None) -> XianyuChannel:
+    """按配置选择通道：mock（默认）或 pyxianyu 真实通道。"""
+    if settings.xianyu_backend == "pyxianyu":
+        from xianyu.pyxianyu_channel import PyxianyuChannel
+
+        return PyxianyuChannel(secret_store=secret_store or default_secret_store())
+    return MockXianyuChannel()
+
+
+def _secret_store(request: Request) -> SecretStore:
+    """懒取钥匙串实现：非 Windows 平台缺省实现会抛 CredentialStoreError，由调用方兜住。"""
+    store = getattr(request.app.state, "secret_store", None)
+    if store is None:
+        store = default_secret_store()
+        request.app.state.secret_store = store
+    return cast(SecretStore, store)
+
+
+def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClient]:
+    """按供应商配置造 HTTP 客户端；超时与厂商私有字段都从配置来。"""
+
+    def build(spec: ProviderSpec) -> LLMClient:
+        return HttpLLMClient(
+            api_key=spec.api_key,
+            base_url=spec.base_url,
+            model=spec.model,
+            timeout=settings.llm_timeout_seconds,
+            extra_body=spec.extra_body,
+        )
+
+    return build
+
+
+def _registry(request: Request) -> ProviderRegistry | None:
+    return cast(ProviderRegistry | None, getattr(request.app.state, "llm_registry", None))
+
+
+def _alert_view(item: AlertItem) -> AlertItemView:
+    return AlertItemView(
+        ts=item.ts,
+        kind=item.kind.value,
+        event=item.event,
+        buyer_id=item.buyer_id,
+        msg_id=item.msg_id,
+        summary=item.summary,
+        result=item.result,
+        detail=dict(item.detail),
+    )
+
+
+def _providers_view(registry: ProviderRegistry) -> ProvidersResponse:
+    return ProvidersResponse(
+        active=registry.active_name,
+        providers=[
+            ProviderStatusView(
+                name=status.name,
+                model=status.model,
+                active=status.active,
+                failures=status.failures,
+                last_error=status.last_error,
+            )
+            for status in registry.status()
+        ],
+    )
+
+
+# --------------------------------------------------------------------- 工厂
+def create_app(
+    *,
+    settings: Settings | None = None,
+    channel: XianyuChannel | None = None,
+    store: SessionStore | None = None,
+    llm: LLMClient | None = None,
+    llm_factory: Callable[[ProviderSpec], LLMClient] | None = None,
+    qq_client: QQBotClient | None = None,
+    secret_store: SecretStore | None = None,
+    xianyu_validator: CookieValidator | None = None,
+) -> FastAPI:
+    resolved = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        rules: ReplyRules = load_reply_rules(resolved.reply_rules_path)
+        # 单供应商模式这里等价于 require_llm()；多供应商模式会校验每家的 key 是否就绪
+        provider_specs = load_provider_specs(resolved)
+
+        audit = JsonlAuditLog(resolved.audit_log_path)
+        session_store = store if store is not None else _build_store(resolved)
+        machine = SessionMachine(session_store, audit, history_limit=resolved.session_history_limit)
+        # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
+        chat_channel = channel if channel is not None else _build_channel(resolved, secret_store)
+
+        registry: ProviderRegistry | None = None
+        llm_client: LLMClient
+        if llm is not None:
+            # 测试/定制注入的单一客户端：不参与供应商切换
+            llm_client = llm
+        else:
+            registry = ProviderRegistry(
+                provider_specs,
+                factory=llm_factory or _default_llm_factory(resolved),
+                audit=audit,
+                active=resolved.llm_provider or None,
+            )
+            llm_client = registry
+
+        # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
+        intent_parser = (
+            LLMIntentParser(llm_client)
+            if resolved.qq_nl_enabled or resolved.wecom_nl_enabled
+            else None
+        )
+        # 群答疑的只读上下文（QQ_CHAT_CONTEXT_ENABLED=true 时启用；只读、脱敏）
+        item_tracker = ItemTracker()
+        context_provider = (
+            SessionContextProvider(
+                store=session_store,
+                tracker=item_tracker,
+                item_lookup=chat_channel.get_item_info,
+            )
+            if resolved.qq_chat_context_enabled or resolved.wecom_chat_context_enabled
+            else None
+        )
+        # 群内 LLM 问答（仅 QQ_CHAT_ENABLED=true 时构造；只回答，不碰买家会话）
+        chat_responder = (
+            GroupChatResponder(
+                llm=llm_client,
+                rules=rules,
+                max_chars=resolved.qq_chat_max_chars,
+                context_provider=context_provider,
+            )
+            if resolved.qq_chat_enabled or resolved.wecom_chat_enabled
+            else None
+        )
+
+        # 学习/记忆：客户档案、话术库、每日总结（数据只落本地，不进仓库）
+        learning_store = LearningStore(resolved.learning_data_dir)
+        playbook = Playbook(
+            learning_store,
+            max_entries=resolved.playbook_max_entries,
+            inject_chars=resolved.playbook_inject_chars,
+            max_reply_chars=resolved.max_reply_chars,
+        )
+        recorder = LearningRecorder(learning_store)
+        summarizer = DailySummarizer(
+            llm=llm_client,
+            store=learning_store,
+            playbook=playbook,
+            audit=audit,
+            max_reply_chars=resolved.max_reply_chars,
+        )
+        summary_job = (
+            DailySummaryJob(summarizer=summarizer, audit=audit, at=resolved.daily_summary_at)
+            if resolved.learning_enabled
+            else None
+        )
+
+        # QQ 是可选通知通道：三项全空则关闭；半配置在 build 内即抛 ConfigError。
+        # 放在连通道之前，配置失败时不会留下未关闭的通道连接。
+        qq_runtime = build_qq_runtime(
+            resolved,
+            machine=machine,
+            audit=audit,
+            client=qq_client,
+            human_sender=chat_channel,
+            intent_parser=intent_parser,
+            chat_responder=chat_responder,
+            journal=recorder,
+        )
+        wecom_runtime = build_wecom_runtime(
+            resolved,
+            machine=machine,
+            audit=audit,
+            human_sender=chat_channel,
+            intent_parser=intent_parser,
+            chat_responder=chat_responder,
+            journal=recorder,
+        )
+        notifiers: list[Notifier] = []
+        if qq_runtime is not None:
+            notifiers.append(qq_runtime.notifier)
+        if wecom_runtime is not None and wecom_runtime.notifier is not None:
+            notifiers.append(wecom_runtime.notifier)
+        combined_notifier: Notifier | None = (
+            CompositeNotifier(tuple(notifiers)) if notifiers else None
+        )
+        # 经营侧监控（异常识别 / 议价频率 / 高频问题）：只告警，不自动处置
+        monitor_service = MonitorService(
+            audit=audit,
+            notifier=combined_notifier,
+            journal_reader=learning_store,
+        )
+        await chat_channel.connect()
+
+        app.state.rules = rules
+        app.state.machine = machine
+        app.state.channel = chat_channel
+        app.state.session_store = session_store
+        app.state.llm_registry = registry
+        app.state.audit = audit
+        app.state.secret_store = secret_store
+        app.state.qq = qq_runtime
+        app.state.wecom = wecom_runtime
+        app.state.monitor = monitor_service
+        app.state.learning_store = learning_store
+        app.state.playbook = playbook
+        app.state.summarizer = summarizer
+        app.state.summary_job = summary_job
+        items_kb = ItemKnowledgeStore(resolved.items_data_dir)
+        app.state.items_kb = items_kb
+        rate_limiter = SlidingWindowLimiter(
+            resolved.auto_reply_rate_limit_per_minute, window_seconds=60.0
+        )
+        app.state.agent = SupportAgent(
+            settings=resolved,
+            channel=chat_channel,
+            store=session_store,
+            machine=machine,
+            rules=rules,
+            llm=llm_client,
+            audit=audit,
+            notifier=combined_notifier,
+            item_tracker=item_tracker,
+            items_kb=items_kb,
+            playbook=playbook,
+            journal=recorder,
+            monitor=monitor_service,
+            rate_limiter=rate_limiter,
+        )
+        # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
+        app.state.worker_task = InboundWorker(
+            channel=chat_channel, agent=app.state.agent, audit=audit
+        ).start()
+        # 每日总结任务：睡到下一个 DAILY_SUMMARY_AT 再跑；关闭学习开关则不启动
+        if summary_job is not None:
+            summary_job.start()
+        # WebSocket 事件接入（无公网回调地址时使用）；不开启则只用 webhook 路由
+        qq_ws_task: asyncio.Task[None] | None = None
+        qq_ws_worker: QQWebSocketWorker | None = None
+        if resolved.qq_ws_enabled:
+            if qq_runtime is None:
+                raise ConfigError(
+                    "QQ_WS_ENABLED=true 但 QQ Bot 未配置"
+                    "（需要 QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）"
+                )
+            qq_ws_worker = QQWebSocketWorker(
+                gateway=QQGateway(
+                    token_provider=qq_runtime.token_manager,
+                    url=resolved.qq_ws_url,
+                    intents=resolved.qq_ws_intents,
+                    audit=audit,
+                ),
+                runtime=qq_runtime,
+                audit=audit,
+            )
+            # 暴露连接状态给 /api/qq/status（只读观测字段）
+            qq_runtime.gateway = qq_ws_worker.gateway
+            qq_ws_task = qq_ws_worker.start()
+        if wecom_runtime is not None:
+            await wecom_runtime.start()
+        try:
+            yield
+        finally:
+            worker_task = getattr(app.state, "worker_task", None)
+            if isinstance(worker_task, asyncio.Task):
+                await InboundWorker.stop(worker_task)
+            job = getattr(app.state, "summary_job", None)
+            if isinstance(job, DailySummaryJob):
+                await job.stop()
+            await chat_channel.close()
+            if qq_ws_worker is not None and qq_ws_task is not None:
+                qq_ws_worker.stop()
+                await QQWebSocketWorker.stop_task(qq_ws_task)
+            if qq_runtime is not None:
+                await qq_runtime.aclose()
+            if wecom_runtime is not None:
+                await wecom_runtime.aclose()
+            aclose = getattr(llm_client, "aclose", None)
+            if callable(aclose):
+                await aclose()
+
+    app = FastAPI(title="xianyu-custom-agent", version="0.1.0", lifespan=lifespan)
+
+    def _agent(request: Request) -> SupportAgent:
+        return cast(SupportAgent, request.app.state.agent)
+
+    def _machine(request: Request) -> SessionMachine:
+        return cast(SessionMachine, request.app.state.machine)
+
+    def _qq(request: Request) -> QQRuntime | None:
+        return cast(QQRuntime | None, getattr(request.app.state, "qq", None))
+
+    def _wecom(request: Request) -> WecomRuntime | None:
+        return cast(WecomRuntime | None, getattr(request.app.state, "wecom", None))
+
+    def _learning_store(request: Request) -> LearningStore:
+        store = getattr(request.app.state, "learning_store", None)
+        if not isinstance(store, LearningStore):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        return store
+
+    def _profile_view(profile: BuyerProfile, now: datetime) -> ProfileView:
+        days = profile.days_since_received(now)
+        return ProfileView(
+            buyer_id=profile.buyer_id,
+            nick=profile.nick,
+            message_count=profile.message_count,
+            customizations=profile.customizations,
+            human_replies=profile.human_replies,
+            key_points=list(profile.key_points),
+            last_seen=profile.last_seen,
+            received_at=profile.received_at,
+            days_since_received=days,
+            deletable=days is not None and days >= 7,
+            item_ids=list(profile.item_ids),
+            order_count=len(profile.orders),
+            image_count=len(profile.images),
+        )
+
+    # ------------------------------------------------------------- 路由
+    @app.get("/healthz")
+    async def healthz(request: Request) -> HealthResponse:
+        rules = cast(ReplyRules, request.app.state.rules)
+        registry = _registry(request)
+        return HealthResponse(
+            status="ok",
+            rules_sha256=rules.sha256,
+            session_backend=resolved.session_backend,
+            xianyu_backend=resolved.xianyu_backend,
+            llm_active=registry.active_name if registry is not None else "injected",
+            qq_configured=_qq(request) is not None,
+            wecom_configured=_wecom(request) is not None,
+            learning_enabled=resolved.learning_enabled,
+        )
+
+    @app.get("/api/llm/providers")
+    async def list_llm_providers(request: Request) -> ProvidersResponse:
+        registry = _registry(request)
+        if registry is None:
+            return ProvidersResponse(active="injected", providers=[])
+        return _providers_view(registry)
+
+    @app.post("/api/llm/switch")
+    async def switch_llm_provider(request: Request, payload: SwitchRequest) -> ProvidersResponse:
+        registry = _registry(request)
+        if registry is None:
+            raise HTTPException(status_code=409, detail="当前使用注入的 LLM 客户端，无法切换供应商")
+        try:
+            registry.activate(payload.name)
+        except ConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _providers_view(registry)
+
+    @app.get("/api/qq/status")
+    async def qq_status(request: Request) -> QQStatusView:
+        runtime = _qq(request)
+        gateway = runtime.gateway if runtime is not None else None
+        return QQStatusView(
+            configured=runtime is not None,
+            api_base=resolved.qq_api_base,
+            group_configured=bool(resolved.qq_target_group_openid.strip()),
+            admin_count=len(resolved.qq_admin_ids),
+            commands_ready=runtime is not None
+            and (runtime.dispatcher.allow_all_members or runtime.dispatcher.admin_count > 0),
+            ws_enabled=resolved.qq_ws_enabled,
+            ws_connected=bool(gateway is not None and gateway.connected),
+            last_ws_event_at=gateway.last_event_at if gateway is not None else None,
+            last_ws_error=gateway.last_error if gateway is not None else None,
+        )
+
+    @app.get("/api/wecom/status")
+    async def wecom_status(request: Request) -> WecomStatusView:
+        runtime = _wecom(request)
+        gateway = runtime.gateway if runtime is not None else None
+        bot_configured = resolved.wecom_bot_configured
+        webhook_configured = bool(resolved.wecom_webhook_url.get_secret_value().strip())
+        return WecomStatusView(
+            configured=runtime is not None,
+            bot_configured=bot_configured,
+            webhook_configured=webhook_configured,
+            target_chat_configured=bool(resolved.wecom_target_chat_id.strip()),
+            admin_count=len(resolved.wecom_admin_ids),
+            commands_ready=bot_configured
+            and (resolved.wecom_allow_all_group_members or bool(resolved.wecom_admin_ids)),
+            ws_enabled=resolved.wecom_ws_enabled,
+            ws_connected=bool(gateway is not None and gateway.connected),
+            last_ws_event_at=gateway.last_event_at if gateway is not None else None,
+            last_ws_error=gateway.last_error if gateway is not None else None,
+            notify_transport=resolved.wecom_notify_transport,
+            transport=(
+                "websocket" if bot_configured else "webhook" if webhook_configured else "disabled"
+            ),
+        )
+
+    @app.post("/api/qq/events", response_model=None)
+    async def qq_events(
+        request: Request, payload: QQWebhookEvent
+    ) -> QQEventResponse | QQValidationResponse:
+        """QQ 事件回调（webhook 接入方式）.
+
+        - op=13 回调地址校验：用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token`
+          签名后返回 `{plain_token, signature}`；
+        - 事件推送：校验 `X-Signature-Ed25519`（十六进制签名）与
+          `X-Signature-Timestamp`（签名体 = timestamp + 原始 body），校验失败返回 401 并审计；
+        - 通过后才进入白名单 / 目标群等业务约束。
+        """
+        runtime = _qq(request)
+        if runtime is None:
+            raise HTTPException(
+                status_code=409,
+                detail="QQ Bot 未配置（QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）",
+            )
+
+        audit = cast(AuditSink, request.app.state.audit)
+        secret = resolved.qq_bot_secret.get_secret_value()
+        if payload.op == VALIDATION_OP:
+            data = payload.d or {}
+            plain_token = data.get("plain_token")
+            event_ts = data.get("event_ts")
+            if not isinstance(plain_token, str) or not isinstance(event_ts, str) or not plain_token:
+                audit.write(
+                    AuditEntry(
+                        event="qq.webhook.validation",
+                        actor="qq",
+                        summary="回调地址校验事件缺少 plain_token / event_ts",
+                        result="invalid",
+                    )
+                )
+                raise HTTPException(status_code=400, detail="回调校验参数缺失")
+            try:
+                signature = sign_validation(secret, plain_token=plain_token, event_ts=event_ts)
+            except ValueError as exc:
+                raise HTTPException(status_code=500, detail="QQ Bot Secret 配置无效") from exc
+            audit.write(
+                AuditEntry(
+                    event="qq.webhook.validation",
+                    actor="qq",
+                    summary="已响应回调地址校验（op=13）",
+                    result="ok",
+                )
+            )
+            return QQValidationResponse(plain_token=plain_token, signature=signature)
+
+        signature_hex = request.headers.get("X-Signature-Ed25519", "")
+        timestamp = request.headers.get("X-Signature-Timestamp", "")
+        raw_body = await request.body()
+        if not verify_event_signature(
+            secret, body=raw_body, signature_hex=signature_hex, timestamp=timestamp
+        ):
+            audit.write(
+                AuditEntry(
+                    event="qq.webhook.signature_denied",
+                    actor="qq",
+                    summary="webhook 签名校验失败，已拒绝",
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=401, detail="webhook 签名校验失败")
+
+        return await handle_event(runtime=runtime, audit=audit, payload=payload)
+
+    @app.get("/api/alerts")
+    async def read_alerts(
+        request: Request,
+        limit: int = 50,
+        kind: AlertKind | None = None,
+        include_system: bool = False,
+    ) -> AlertsResponse:
+        """捞人/告警记录（桌面端页面 3）：从审计流水派生，按时间倒序.
+
+        `kind` 取 escalation / customization / alert / system；默认不返回 system。
+        """
+        count, alerts = build_alerts(
+            _audit_entries(request),
+            kind=kind,
+            include_system=include_system,
+            limit=limit,
+        )
+        return AlertsResponse(count=count, alerts=[_alert_view(item) for item in alerts])
+
+    @app.get("/api/monitor/questions")
+    async def monitor_questions(
+        request: Request,
+        days: int = 7,
+        limit: int = 20,
+        item_id: str | None = None,
+    ) -> MonitorQuestionsResponse:
+        """高频问题聚合（只读）：从本地互动流水统计买家提问，反挖规则/商品详情缺口.
+
+        `days` 钳制到 [1, 30]，`limit` 钳制到 [1, 100]；传入 `item_id` 时附带检查
+        商品详情是否覆盖对应主题（拿不到详情则 `item_found=false`，不编造字段）。
+        """
+        store = _learning_store(request)
+        rules = cast(ReplyRules, request.app.state.rules)
+        item_text: str | None = None
+        item_found: bool | None = None
+        if item_id:
+            item = await request.app.state.channel.get_item_info(item_id)
+            item_found = item is not None
+            if item is not None:
+                parts = [
+                    item.title,
+                    item.description,
+                    item.condition,
+                    item.price,
+                    *item.attributes.keys(),
+                    *item.attributes.values(),
+                    *item.image_urls,
+                ]
+                item_text = "\n".join(part for part in parts if part)
+        report = build_question_report(
+            store,
+            days=max(1, min(days, MONITOR_MAX_DAYS)),
+            limit=max(1, min(limit, MONITOR_MAX_LIMIT)),
+            rules_text=rules.text,
+            item_text=item_text,
+            now=datetime.now(),
+        )
+        return MonitorQuestionsResponse(
+            days=report.days,
+            scanned_messages=report.scanned_messages,
+            question_messages=report.question_messages,
+            questions=[
+                MonitorQuestionView(
+                    question=item.question,
+                    count=item.count,
+                    buyer_count=item.buyer_count,
+                    last_seen=item.last_seen,
+                    topics=list(item.topics),
+                )
+                for item in report.questions
+            ],
+            topics=[
+                MonitorTopicView(
+                    topic=stat.topic,
+                    question_count=stat.question_count,
+                    rules_covered=stat.rules_covered,
+                    item_covered=stat.item_covered,
+                    gap=stat.gap,
+                )
+                for stat in report.topics
+            ],
+            gaps=[
+                MonitorTopicView(
+                    topic=stat.topic,
+                    question_count=stat.question_count,
+                    rules_covered=stat.rules_covered,
+                    item_covered=stat.item_covered,
+                    gap=stat.gap,
+                )
+                for stat in report.gaps
+            ],
+            item_id=item_id or None,
+            item_found=item_found,
+            generated_at=report.generated_at,
+        )
+
+    def _items_kb(request: Request) -> ItemKnowledgeStore:
+        return cast(ItemKnowledgeStore, request.app.state.items_kb)
+
+    def _image_view(image: ItemImageRecord) -> ItemImageView:
+        return ItemImageView(
+            image_id=image.image_id,
+            filename=image.filename,
+            mime_type=image.mime_type,
+            send_note=image.send_note,
+            public_url=image.public_url,
+            created_at=image.created_at,
+        )
+
+    def _item_detail_view(record: ItemKnowledgeRecord) -> ItemKnowledgeDetailView:
+        return ItemKnowledgeDetailView(
+            item_id=record.item_id,
+            title=record.title,
+            description=record.description,
+            price=record.price,
+            condition=record.condition,
+            attributes=dict(record.attributes),
+            source_image_urls=list(record.source_image_urls),
+            notes=record.notes,
+            aliases=list(record.aliases),
+            images=[_image_view(img) for img in record.images],
+            updated_at=record.updated_at,
+        )
+
+    @app.get("/api/items")
+    async def list_items(request: Request) -> ItemKnowledgeListResponse:
+        """已抓取 / 已登记的本地商品清单（桌面端商品资料看板左侧列表）。"""
+        records = _items_kb(request).list_items()
+        return ItemKnowledgeListResponse(
+            count=len(records),
+            items=[
+                ItemKnowledgeSummaryView(
+                    item_id=rec.item_id,
+                    title=rec.title,
+                    price=rec.price,
+                    has_notes=bool(rec.notes.strip()),
+                    aliases=list(rec.aliases),
+                    image_count=len(rec.images),
+                    updated_at=rec.updated_at,
+                )
+                for rec in records
+            ],
+        )
+
+    @app.get("/api/items/{item_id}")
+    async def get_item(request: Request, item_id: str) -> ItemView:
+        """商品详情只读（桌面端页面 5）：通道拿不到时 404，绝不编造字段."""
+        item = await request.app.state.channel.get_item_info(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="未找到该商品详情")
+        _items_kb(request).upsert_snapshot(item)
+        return ItemView(
+            item_id=item.item_id,
+            title=item.title,
+            description=item.description,
+            price=item.price,
+            condition=item.condition,
+            attributes=dict(item.attributes),
+            image_urls=list(item.image_urls),
+        )
+
+    @app.post("/api/items/{item_id}/sync")
+    async def sync_item_snapshot(request: Request, item_id: str) -> ItemKnowledgeDetailView:
+        """从闲鱼通道主动拉取商品详情并写入本地商品资料库（保留已有文字与图片）。"""
+        item = await request.app.state.channel.get_item_info(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="未从闲鱼通道获取到该商品详情")
+        try:
+            record = _items_kb(request).upsert_snapshot(item)
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _item_detail_view(record)
+
+    @app.get("/api/items/{item_id}/knowledge")
+    async def get_item_knowledge(request: Request, item_id: str) -> ItemKnowledgeDetailView:
+        """读取商品完整资料（闲鱼快照 + 补充文字 + 别名 + 图片清单）。"""
+        record = _items_kb(request).get_item(item_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="尚未登记该商品资料")
+        return _item_detail_view(record)
+
+    @app.put("/api/items/{item_id}/knowledge")
+    async def save_item_knowledge(
+        request: Request, item_id: str, payload: SaveItemKnowledgeRequest
+    ) -> ItemKnowledgeDetailView:
+        """保存或新建商品补充文字与识别别名；下一次 Agent 回复即自动调取。"""
+        try:
+            record = _items_kb(request).save_knowledge(
+                item_id,
+                notes=payload.notes,
+                aliases=payload.aliases,
+                title=payload.title,
+            )
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _item_detail_view(record)
+
+    @app.post("/api/items/{item_id}/images")
+    async def upload_item_image(
+        request: Request, item_id: str, payload: UploadItemImageRequest
+    ) -> ItemImageView:
+        """上传商品补充图片并绑定发送说明（JSON base64，零新增后端依赖）。"""
+        raw_b64 = payload.content_base64.strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail="图片 base64 编码不合法") from exc
+        try:
+            image = _items_kb(request).add_image(
+                item_id,
+                data=data,
+                mime_type=payload.mime_type,
+                send_note=payload.send_note,
+                public_url=payload.public_url,
+            )
+        except ItemKnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _image_view(image)
+
+    @app.get("/api/items/{item_id}/images/{image_id}")
+    async def get_item_image(request: Request, item_id: str, image_id: str) -> FileResponse:
+        """读取已上传的商品图片供看板预览。"""
+        found = _items_kb(request).get_image_file(item_id, image_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="未找到该商品图片")
+        path, image = found
+        return FileResponse(path, media_type=image.mime_type)
+
+    @app.delete("/api/items/{item_id}/images/{image_id}")
+    async def delete_item_image(
+        request: Request, item_id: str, image_id: str
+    ) -> DeleteItemImageResponse:
+        """删除某张商品补充图片。"""
+        deleted = _items_kb(request).delete_image(item_id, image_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="未找到该商品图片")
+        return DeleteItemImageResponse(item_id=item_id, image_id=image_id, deleted=True)
+
+    @app.post("/api/rules/reload")
+    async def reload_rules(request: Request) -> RulesReloadResponse:
+        """重新加载 agent/reply-rules.md（桌面端页面 5）：下一次生成即生效."""
+        rules: ReplyRules = load_reply_rules(resolved.reply_rules_path)
+        request.app.state.rules = rules
+        _agent(request).replace_rules(rules)
+        logger.info("回复规则已重载 sha=%s", rules.sha256)
+        return RulesReloadResponse(
+            sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)
+        )
+
+    @app.post("/api/xianyu/login")
+    async def xianyu_login(request: Request, payload: XianyuLoginRequest) -> XianyuLoginResponse:
+        """首次登录/换 Cookie（桌面端页面 1）：校验通过后写入系统钥匙串.
+
+        真实通道在保存成功后尝试重连；Cookie 只进钥匙串，不回显、不落盘。
+        """
+        try:
+            store = _secret_store(request)
+        except CredentialStoreError as exc:
+            return XianyuLoginResponse(ok=False, message=f"无法访问系统钥匙串：{exc}")
+        outcome: LoginOutcome = await login_with_cookie(
+            payload.cookie,
+            store=store,
+            validator=xianyu_validator,
+            cookie_ttl_hours=resolved.xianyu_cookie_ttl_hours,
+        )
+        reconnected = False
+        if outcome.ok and resolved.xianyu_backend == "pyxianyu":
+            channel_now = request.app.state.channel
+            try:
+                await channel_now.close()
+                await channel_now.connect()
+                reconnected = bool(getattr(channel_now, "connected", False))
+            except Exception as exc:  # 重连失败不影响"已保存"，前端提示重启
+                logger.warning("登录后重连闲鱼通道失败：%s", type(exc).__name__)
+        return XianyuLoginResponse(
+            ok=outcome.ok,
+            unb_masked=outcome.unb_masked,
+            message=outcome.message,
+            channel_reconnected=reconnected,
+            saved_at=outcome.saved_at,
+            expires_at=outcome.expires_at,
+        )
+
+    @app.post("/api/xianyu/logout")
+    async def xianyu_logout(request: Request) -> XianyuLogoutResponse:
+        """删除系统钥匙串中的闲鱼 Cookie（桌面端页面 1「主动登出」）.
+
+        只删除本机保存的登录态；不触达闲鱼服务端。真实通道会断开连接，
+        需要重新登录后才能再次连接。
+        """
+        try:
+            store = _secret_store(request)
+        except CredentialStoreError as exc:
+            raise HTTPException(status_code=503, detail=f"无法访问系统钥匙串：{exc}") from exc
+        try:
+            logout_cookie(store)
+        except CredentialStoreError as exc:
+            raise HTTPException(status_code=503, detail=f"删除钥匙串凭据失败：{exc}") from exc
+        channel_now = request.app.state.channel
+        disconnected = False
+        if resolved.xianyu_backend == "pyxianyu":
+            try:
+                await channel_now.close()
+                disconnected = True
+            except Exception as exc:  # 断开失败不影响已删除的登录态
+                logger.warning("登出后断开闲鱼通道失败：%s", type(exc).__name__)
+        audit = cast(AuditSink, request.app.state.audit)
+        audit.write(
+            AuditEntry(
+                event="xianyu.logout",
+                actor="desktop",
+                target="xianyu",
+                summary="已删除本机保存的闲鱼 Cookie",
+                result="ok",
+            )
+        )
+        return XianyuLogoutResponse(
+            ok=True, message="已登出并删除本机保存的 Cookie", disconnected=disconnected
+        )
+
+    @app.get("/api/xianyu/status")
+    async def xianyu_status(request: Request) -> ChannelStatus:
+        channel_now = request.app.state.channel
+        try:
+            auth = read_auth_status(
+                _secret_store(request), ttl_hours=resolved.xianyu_cookie_ttl_hours
+            )
+        except CredentialStoreError as exc:
+            auth = AuthStatus(False, None, f"无法访问系统钥匙串：{exc}")
+        return ChannelStatus(
+            backend=resolved.xianyu_backend,
+            connected=bool(getattr(channel_now, "connected", False)),
+            cookie_configured=auth.cookie_configured,
+            unb_masked=auth.unb_masked,
+            auth_detail=auth.detail,
+            saved_at=auth.saved_at,
+            expires_at=auth.expires_at,
+        )
+
+    @app.post("/api/simulate/inbound")
+    async def simulate_inbound(request: Request, payload: InboundRequest) -> SimulateResponse:
+        """本地联调用：只有假通道才允许注入消息，真实通道必须由 WebSocket 驱动。"""
+        if not isinstance(request.app.state.channel, MockXianyuChannel):
+            raise HTTPException(status_code=409, detail="当前通道不是 mock，禁止注入消息")
+        inbound = InboundMessage(
+            msg_id=payload.msg_id,
+            buyer_id=payload.buyer_id,
+            buyer_nick=payload.buyer_nick,
+            text=payload.text,
+            item_id=payload.item_id,
+            image_urls=payload.image_urls,
+        )
+        outcome = await _agent(request).handle(inbound)
+        return SimulateResponse(status=outcome.status, reply=outcome.reply, reason=outcome.reason)
+
+    @app.post("/api/simulate/push")
+    async def simulate_push(request: Request, payload: InboundRequest) -> dict[str, str]:
+        """把消息塞进通道队列，由后台 worker 走完整链路（异步，不返回处理结果）。"""
+        channel_now = request.app.state.channel
+        if not isinstance(channel_now, MockXianyuChannel):
+            raise HTTPException(status_code=409, detail="当前通道不是 mock，禁止注入消息")
+        channel_now.push_inbound(
+            InboundMessage(
+                msg_id=payload.msg_id,
+                buyer_id=payload.buyer_id,
+                buyer_nick=payload.buyer_nick,
+                text=payload.text,
+                item_id=payload.item_id,
+                image_urls=payload.image_urls,
+            )
+        )
+        return {"status": "accepted"}
+
+    @app.get("/api/sessions")
+    async def list_sessions(
+        request: Request,
+        state: Literal["auto", "paused", "closed"] | None = None,
+        q: str | None = None,
+        limit: int = 50,
+    ) -> SessionsResponse:
+        """会话列表（桌面端「会话监控」页）：按最近更新时间倒序，可按状态与关键词过滤.
+
+        `count` 为过滤后的总数；`sessions` 最多返回 `limit` 条（上限 200）。
+        列表只读，不会像 `GET /api/sessions/{buyer_id}` 那样为未知买家创建会话。
+        """
+        sessions = await _machine(request).list_sessions()
+        if state is not None:
+            sessions = [item for item in sessions if item.state.value == state]
+        keyword = (q or "").strip().lower()
+        if keyword:
+            sessions = [
+                item
+                for item in sessions
+                if keyword in item.buyer_id.lower()
+                or keyword in item.buyer_nick.lower()
+                or any(keyword in iid.lower() for iid in item.item_ids)
+                or any(keyword in m.text.lower() for m in item.messages)
+            ]
+        sessions.sort(key=lambda item: item.updated_at, reverse=True)
+        capped = sessions[: max(1, min(limit, 200))]
+        return SessionsResponse(count=len(sessions), sessions=[_list_item(item) for item in capped])
+
+    @app.get("/api/sessions/{buyer_id}")
+    async def get_session(request: Request, buyer_id: str) -> SessionView:
+        return _view(await _machine(request).get(buyer_id))
+
+    @app.post("/api/sessions/{buyer_id}/pause")
+    async def pause_session(request: Request, buyer_id: str, payload: PauseRequest) -> SessionView:
+        try:
+            session = await _machine(request).pause(
+                buyer_id, reason=payload.reason, actor=payload.actor
+            )
+        except SessionTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _view(session)
+
+    @app.post("/api/sessions/{buyer_id}/resume")
+    async def resume_session(
+        request: Request, buyer_id: str, payload: ResumeRequest
+    ) -> ResumeResponse:
+        try:
+            session, history = await _machine(request).resume(buyer_id, actor=payload.actor)
+        except SessionTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        view = _view(session)
+        return ResumeResponse(
+            buyer_id=view.buyer_id,
+            buyer_nick=view.buyer_nick,
+            item_ids=view.item_ids,
+            state=view.state,
+            pause_reason=view.pause_reason,
+            messages=view.messages,
+            rich_messages=view.rich_messages,
+            history=[f"{m.role.value}:{m.text}" for m in history],
+        )
+
+    @app.get("/api/audit")
+    async def read_audit(
+        request: Request,
+        limit: int = 100,
+        event: str | None = None,
+        buyer_id: str | None = None,
+    ) -> AuditResponse:
+        """审计查询（桌面端告警/审计页）：按时间倒序，支持按事件名与买家精确过滤.
+
+        - `event` 精确匹配（如 `session.pause`、`reply.sent`、`qq.send.failed`）；
+        - `buyer_id` 匹配条目的 `target` 或 `actor`（会话事件 target、消息事件两者一致）；
+        - `count` 为过滤后的总条数，`entries` 最多返回 `limit` 条（上限 500）。
+        """
+        entries = _audit_entries(request)
+        if event:
+            entries = [item for item in entries if item.event == event]
+        if buyer_id:
+            entries = [
+                item for item in entries if item.target == buyer_id or item.actor == buyer_id
+            ]
+        newest_first = list(reversed(entries))
+        capped = newest_first[: max(1, min(limit, AUDIT_MAX_LIMIT))]
+        return AuditResponse(
+            count=len(entries),
+            entries=[
+                AuditEntryView(
+                    ts=item.ts,
+                    event=item.event,
+                    actor=item.actor,
+                    target=item.target,
+                    msg_id=item.msg_id,
+                    summary=item.summary,
+                    result=item.result,
+                    extra=dict(item.extra),
+                )
+                for item in capped
+            ],
+        )
+
+    # ------------------------------------------------------- 学习 / 每日总结
+    @app.get("/api/monitor/dashboard")
+    async def monitor_dashboard(request: Request) -> DashboardResponse:
+        """鱼小铺看板只读抓取（P3，@experimental）：独立进程运行，失败不影响主链路.
+
+        未配置 `DASHBOARD_URL` 或 `DASHBOARD_ENABLED=false` 时返回 ok=False 与可读原因；
+        返回的数值全部为「抓取值」，不声称来自闲鱼官方 API，也不驱动任何自动决策。
+        """
+        if not resolved.dashboard_enabled:
+            return DashboardResponse(
+                ok=False, note="看板抓取未启用（DASHBOARD_ENABLED=false）", error="未启用"
+            )
+        if not resolved.dashboard_url.strip():
+            return DashboardResponse(
+                ok=False, note="未配置看板地址（DASHBOARD_URL）", error="未配置看板地址"
+            )
+        cookie_header = ""
+        try:
+            raw_cookie = _secret_store(request).get(XIANYU_COOKIE_SECRET)
+            cookie_header = raw_cookie or ""
+        except CredentialStoreError:
+            cookie_header = ""
+        snapshot: DashboardSnapshot = await scrape_dashboard(
+            resolved.dashboard_url,
+            cookie_header=cookie_header,
+            timeout_seconds=resolved.dashboard_timeout_seconds,
+            headless=resolved.dashboard_headless,
+        )
+        return DashboardResponse(
+            ok=snapshot.ok,
+            source=snapshot.source,
+            url=snapshot.url,
+            title=snapshot.title,
+            fetched_at=snapshot.fetched_at,
+            metrics=[
+                DashboardMetricView(label=item.label, value=item.value) for item in snapshot.metrics
+            ],
+            text_excerpt=snapshot.text_excerpt,
+            note=snapshot.note,
+            error=snapshot.error,
+        )
+
+    @app.get("/api/learning/profiles")
+    async def list_profiles(request: Request, q: str | None = None) -> ProfilesResponse:
+        """客户档案列表；`deletable` 表示已确认收货满 7 天（删除由前端人工触发）。"""
+        store = _learning_store(request)
+        now = datetime.now()
+        profiles = sorted(
+            store.load_profiles().values(), key=lambda item: item.last_seen, reverse=True
+        )
+        keyword = (q or "").strip().lower()
+        if keyword:
+            profiles = [
+                item
+                for item in profiles
+                if keyword in item.buyer_id.lower()
+                or keyword in item.nick.lower()
+                or any(keyword in iid.lower() for iid in item.item_ids)
+                or any(keyword in kp.lower() for kp in item.key_points)
+                or any(
+                    keyword in o.summary.lower() or keyword in (o.item_id or "").lower()
+                    for o in item.orders
+                )
+            ]
+        return ProfilesResponse(
+            count=len(profiles), profiles=[_profile_view(item, now) for item in profiles]
+        )
+
+    @app.get("/api/learning/profiles/{buyer_id}/record")
+    async def get_buyer_record(request: Request, buyer_id: str) -> BuyerRecordView:
+        """读取单个买家的完整看板记录：档案、关联商品、订单/定制、全部图片与聊天记录."""
+        store = _learning_store(request)
+        profiles = store.load_profiles()
+        profile = profiles.get(buyer_id)
+        sessions = await _machine(request).list_sessions()
+        session = next((item for item in sessions if item.buyer_id == buyer_id), None)
+        if profile is None and session is None:
+            raise HTTPException(status_code=404, detail="没有该客户的记录")
+
+        now = datetime.now()
+        if profile is None and session is not None:
+            from learning.models import BuyerProfile
+
+            profile = BuyerProfile(
+                buyer_id=session.buyer_id,
+                nick=session.buyer_nick,
+                last_seen=session.updated_at,
+                item_ids=tuple(session.item_ids),
+            )
+        assert profile is not None
+
+        chat_entries = store.read_chat(buyer_id, limit=200)
+        messages = [
+            ChatMessageView(
+                role=entry.role,
+                text=entry.text,
+                ts=entry.ts,
+                msg_id=entry.msg_id,
+                item_id=entry.item_id,
+                image_urls=list(entry.image_urls),
+            )
+            for entry in chat_entries
+        ]
+        if session is not None and session.messages:
+            seen_keys = {(m.msg_id or "", m.role, m.text) for m in messages}
+            for msg in session.messages:
+                key = (msg.msg_id or "", msg.role.value, msg.text)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                messages.append(
+                    ChatMessageView(
+                        role=msg.role.value,
+                        text=msg.text,
+                        ts=msg.ts,
+                        msg_id=msg.msg_id,
+                        item_id=msg.item_id,
+                        image_urls=list(msg.image_urls),
+                    )
+                )
+
+        all_item_ids: list[str] = []
+        for iid in [*profile.item_ids, *(session.item_ids if session is not None else [])]:
+            if iid and iid not in all_item_ids:
+                all_item_ids.append(iid)
+
+        kb = _items_kb(request)
+        items_out: list[BuyerItemSummaryView] = []
+        for iid in all_item_ids:
+            kb_rec = kb.get_item(iid)
+            if kb_rec is None:
+                items_out.append(BuyerItemSummaryView(item_id=iid))
+            else:
+                first_img: str | None = None
+                if kb_rec.images:
+                    first_img = (
+                        kb_rec.images[0].public_url
+                        or f"/api/items/{iid}/images/{kb_rec.images[0].image_id}"
+                    )
+                elif kb_rec.source_image_urls:
+                    first_img = kb_rec.source_image_urls[0]
+                items_out.append(
+                    BuyerItemSummaryView(
+                        item_id=iid,
+                        title=kb_rec.title,
+                        price=kb_rec.price,
+                        has_notes=bool(kb_rec.notes.strip()),
+                        image_url=first_img,
+                    )
+                )
+
+        return BuyerRecordView(
+            profile=_profile_view(profile, now),
+            session_state=session.state.value if session is not None else None,
+            items=items_out,
+            orders=[
+                BuyerOrderView(
+                    order_id=order.order_id,
+                    ts=order.ts,
+                    kind=order.kind,
+                    item_id=order.item_id,
+                    summary=order.summary,
+                    status=order.status,
+                    image_urls=list(order.image_urls),
+                )
+                for order in reversed(profile.orders)
+            ],
+            images=[
+                BuyerImageView(
+                    media_id=img.media_id,
+                    ts=img.ts,
+                    role=img.role,
+                    url=img.url,
+                    item_id=img.item_id,
+                    caption=img.caption,
+                )
+                for img in reversed(profile.images)
+            ],
+            messages=messages,
+        )
+
+    @app.post("/api/learning/profiles/{buyer_id}/received")
+    async def mark_profile_received(request: Request, buyer_id: str) -> ProfileView:
+        """人工标记「已确认收货」，用于前端展示 N 天倒计时与可删除提示。"""
+        store = _learning_store(request)
+        updated = store.mark_received(buyer_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="没有该客户的档案")
+        return _profile_view(updated, datetime.now())
+
+    @app.delete("/api/learning/profiles/{buyer_id}")
+    async def delete_profile(request: Request, buyer_id: str) -> DeleteProfileResponse:
+        """删除客户档案（前端人工选择）；总结与话术不受影响。"""
+        store = _learning_store(request)
+        deleted = store.delete_profile(buyer_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="没有该客户的档案")
+        return DeleteProfileResponse(buyer_id=buyer_id, deleted=True)
+
+    @app.get("/api/learning/summaries")
+    async def list_summaries(request: Request, limit: int = 20) -> SummariesResponse:
+        store = _learning_store(request)
+        items = store.list_summaries(limit=min(max(limit, 1), 100))
+        return SummariesResponse(
+            summaries=[SummaryFileView(date=day, content=text) for day, text in items]
+        )
+
+    @app.post("/api/learning/summarize")
+    async def summarize_now(request: Request, day: str | None = None) -> SummaryView:
+        """立刻跑一次每日总结（运维/联调用），会写文件并更新话术库。"""
+        _learning_store(request)  # 未启用时直接 503
+        summarizer = getattr(request.app.state, "summarizer", None)
+        if not isinstance(summarizer, DailySummarizer):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        summary = await summarizer.run(day)
+        return SummaryView(
+            date=summary.date,
+            summary=summary.summary,
+            counts=summary.counts,
+            profile_count=summary.profile_count,
+            playbook_added=summary.playbook_added,
+        )
+
+    @app.get("/api/learning/playbook")
+    async def list_playbook(request: Request) -> PlaybookResponse:
+        playbook = getattr(request.app.state, "playbook", None)
+        if not isinstance(playbook, Playbook):
+            raise HTTPException(status_code=503, detail="学习模块未启用")
+        entries = playbook.entries()
+        return PlaybookResponse(
+            count=len(entries),
+            entries=[
+                PlaybookEntryView(
+                    entry_id=item.entry_id,
+                    trigger=item.trigger,
+                    reply=item.reply,
+                    source=item.source,
+                    created_at=item.created_at,
+                    hits=item.hits,
+                )
+                for item in entries
+            ],
+        )
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,57 @@
+# 系统架构
+
+本文概览当前代码的职责和依赖边界。企微相关标记均为规划，不能当作已部署模块。
+
+## 运行结构
+
+```text
+Electron renderer
+    │ typed preload API / HTTP client
+    ▼
+Electron main process ── manages Python backend process and secrets
+    │ localhost FastAPI
+    ▼
+service/main.py ── runtime assembly / routes / lifecycle
+    ├── xianyu/       platform message and item adapter
+    ├── session/      auto / paused / closed state and history
+    ├── agent/        LLM response, rules, guardrails, intent/chat providers
+    ├── core/         cross-layer protocols, audit and notification interfaces
+    ├── qq/           implemented official QQ Bot adapter
+    ├── learning/     local summaries, playbook and buyer records
+    └── monitor/      alerts and read-only operational analysis
+```
+
+## Message path
+
+1. `service/xianyu/` receives an inbound message and normalizes it for the service pipeline.
+2. The pipeline deduplicates and updates session history/state. A paused session is recorded without generating an automatic reply.
+3. `service/agent/` builds a response using `agent/reply-rules.md`, available item/context data and the configured LLM provider. Output passes the reply guard before sending.
+4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ is the implemented notification adapter.
+5. State changes and outbound actions are recorded through the audit interface. Learning and monitor modules consume local interaction/audit data for their supported functions.
+
+## Module responsibilities
+
+| Path | Responsibility | State |
+|---|---|---|
+| `desktop/` | Electron shell and React UI; accesses service through HTTP and explicit preload APIs | Implemented |
+| `service/main.py` | FastAPI app, API routes, lifecycle and runtime wiring | Implemented |
+| `service/xianyu/` | Mock and pyxianyu channel integration | Implemented; real account fields may need calibration |
+| `service/agent/` | LLM providers, reply rules, guards, group chat and intent parsing | Implemented |
+| `service/session/` | Session state machine and memory/Redis stores | Implemented |
+| `service/core/` | Cross-module protocols and shared infrastructure | Implemented; generic multi-channel command extraction is planned |
+| `service/qq/` | Official QQ Bot events, commands, WebSocket, webhook and notifications | Implemented |
+| `service/learning/` | Local playbook, buyer records and daily summaries | Implemented |
+| `service/monitor/` | Alerts, question aggregation and optional read-only dashboard capture | Implemented, with dashboard marked experimental |
+| `service/wecom/` | Proposed WeCom adapter | Not created; see the [technical design](wecom-integration-design.md) and [implementation plan](wecom-implementation-plan.md) |
+
+## Dependency rules
+
+- `desktop/` communicates with the backend through FastAPI; renderer UI cannot call platform APIs directly.
+- Platform adapters (`xianyu/`, `qq/`, planned `wecom/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
+- Cross-layer capabilities such as notification, chat, intent parsing and buyer context are expressed as `core/` protocols; implementations are injected at runtime.
+- The pipeline depends on protocols rather than platform-specific notification implementations.
+- API schemas are defined by the running FastAPI app and exposed at `/docs`; frontend shared types follow that contract.
+
+## Local data and secrets
+
+The desktop main process stores sensitive values with Electron `safeStorage`, then passes backend configuration through the Python process environment. The backend reads environment variables; it does not read desktop `config.json`. Learning data and item knowledge stay in local data directories excluded from version control. See [configuration and secrets](configuration.md) and [desktop development](desktop-development.md).

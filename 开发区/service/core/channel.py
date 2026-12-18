@@ -1,0 +1,88 @@
+"""通道无关的内部事件与派发配置；不包含平台连接或凭据。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelAttachment:
+    url: str
+    width: int = 0
+    height: int = 0
+    content_type: str = ""
+    aes_key: str = ""
+
+
+class ImageAttachment(Protocol):
+    @property
+    def url(self) -> str: ...
+
+    @property
+    def width(self) -> int: ...
+
+    @property
+    def height(self) -> int: ...
+
+    @property
+    def content_type(self) -> str: ...
+
+
+class CommandEvent(Protocol):
+    @property
+    def event_id(self) -> str: ...
+
+    @property
+    def sender_id(self) -> str: ...
+
+    @property
+    def group_openid(self) -> str: ...
+
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def image_attachments(self) -> tuple[ImageAttachment, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelEvent:
+    channel: str
+    event_id: str
+    conversation_id: str
+    sender_id: str
+    text: str
+    attachments: tuple[ChannelAttachment, ...] = ()
+    is_group: bool = True
+    reply_token: str = ""
+    raw_type: str = ""
+
+    @property
+    def group_openid(self) -> str:
+        return self.conversation_id
+
+    @property
+    def image_attachments(self) -> tuple[ChannelAttachment, ...]:
+        return tuple(a for a in self.attachments if a.content_type.startswith("image/"))
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelProfile:
+    name: str = "qq"
+    audit_prefix: str = "qq"
+    actor_prefix: str = "qq"
+    pause_reason_prefix: str = "qq_"
+    display_name: str = "QQ"
+    admin_setting: str = "QQ_ADMIN_USER_IDS"
+
+
+QQ_PROFILE = ChannelProfile()
+WECOM_PROFILE = ChannelProfile(
+    name="wecom",
+    audit_prefix="wecom",
+    actor_prefix="wecom",
+    pause_reason_prefix="wecom_",
+    display_name="企业微信",
+    admin_setting="WECOM_ADMIN_USER_IDS",
+)

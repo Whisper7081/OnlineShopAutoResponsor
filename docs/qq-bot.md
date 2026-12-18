@@ -1,6 +1,6 @@
 # QQ 官方 Bot 接入说明（`service/qq/`）
 
-> 只走 QQ 官方 Bot API，**不使用任何第三方逆向 QQ 协议**（AGENTS.md §5.8 / §7.3）。
+> 只走 QQ 官方 Bot API，**不使用任何第三方逆向 QQ 协议**（见 [`AGENTS.md`](../AGENTS.md) 的架构与接口规则）。
 > 本文覆盖：平台申请清单、配置、会话指令、三条通知链路、事件接收（WebSocket / webhook）、
 > 审计事件、排障与遗留项。
 
@@ -149,7 +149,7 @@ curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / ad
 - **限频**：同一人默认 5 秒一次、单群每分钟 20 次，超了回一句提示并审计 `result=rate_limited`；
 - **护栏**：输出先过 `check_reply`（价格/交期/绝对化/隐私/线下交易），不通过就降级为固定话术，绝不外发；
 - **长度**：默认 300 字（`QQ_CHAT_MAX_CHARS`），超长截断；
-- system prompt 以 `agent/reply-rules.md` 为底座再追加「内部运营群」说明，不另起一套规则（§5.5）；
+- system prompt 以 `agent/reply-rules.md` 为底座再追加「内部运营群」说明，不另起一套规则；
 - 与自然语言指令同时开启时：可执行的指令优先（回显确认），解析不出动作才当普通提问回答。
 
 ### 3.3 群答疑带买家上下文（可选，`QQ_CHAT_CONTEXT_ENABLED=true`）
@@ -328,7 +328,7 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
    后续可加"先下载再转存到 Nginx/对象存储"的兜底（需要存储配置）。
 5. **每日总结接入**：等 `service/monitor/` 落地后，通过 `Notifier.send_alert`（或新增 `send_daily_summary`）复用同一发送与审计链路。
 6. **额度监控**：主动消息有官方条数限制，建议在 `qq.send.failed` 上做告警聚合，避免高频推送被限流后静默失败。
-7. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则（§5.5）。
+7. **自然语言指令的风险**：`QQ_NL_ENABLED=true` 会把白名单成员的 @ 消息交给 LLM（有 token 成本），且模型可能理解偏；已用「回显 + 本人确认 + TTL + 不执行未确认提议」兜底，但仍建议只在熟悉的运营群里开启。prompt 位于 `agent/intent.py`，只做意图映射，不属于客服回复规则。
 8. **群答疑的成本与隐私**：`QQ_CHAT_ENABLED=true` 后每条白名单提问都会调 LLM（已按人/按群限频）；`QQ_CHAT_CONTEXT_ENABLED=true` 会把买家会话摘要（已脱敏）发进群里的提示词，属于"内部群可见"级别，不要在公开群开启。商品标题来自 `ItemTracker`（进程内，重启后需等该买家再次发消息才有）。
 9. **打字延迟的副作用**：`HUMANLIKE_TYPING_ENABLED=true` 会让每条自动回复在发送前等待 0.4–4s（按字数），
    排队消息多时会拉长响应；如觉得慢可调小 `HUMANLIKE_MS_PER_CHAR` 或关闭。
@@ -352,6 +352,6 @@ node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Co
      → 审计 `qq.event.ignored` 的 `target` 就是真实 `group_openid` → 改回配置重启。
 7. **拿管理员 openid**：同上（自检脚本一次就能打印两个值）；白名单先留空时，群里 @机器人 发 `/help`
    → 审计 `qq.command.denied` 的 `extra.sender_id` → 填进 `QQ_ADMIN_USER_IDS`（逗号分隔）→ 重启。
-   注意：**必须**在 `.env` 里填真实值，自检脚本不会写 `.env`（AGENTS.md §7.3 禁止 agent 改 `.env`）。
+   注意：**必须**在 `.env` 里填真实值，自检脚本不会写 `.env`（自动化代理不得修改 `.env`，见 [`AGENTS.md`](../AGENTS.md)）。
 8. **开启 WebSocket 接入**：`.env` 设 `QQ_WS_ENABLED=true`（`QQ_WS_URL` 用默认值即可）→ 重启 → `/api/qq/status` 的 `ws_enabled` 为 `true`，审计出现 `qq.ws.ready` 即代表已连上并开始收事件。
 9. **验证**：群里发 `/status <某个买家ID>` 应收到状态回复；发 `/pause <买家ID>` 应收到「已暂停」并且该买家消息不再自动回复。
