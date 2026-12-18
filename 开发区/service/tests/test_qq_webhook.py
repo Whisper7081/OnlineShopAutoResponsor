@@ -88,9 +88,7 @@ def _event_data(
 def test_status_reports_unconfigured(
     settings_factory: Callable[..., Settings],
 ) -> None:
-    app = create_app(
-        settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([])
-    )
+    app = create_app(settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([]))
 
     with TestClient(app) as client:
         status = client.get("/api/qq/status").json()
@@ -104,9 +102,7 @@ def test_status_reports_unconfigured(
 def test_webhook_rejects_when_unconfigured(
     settings_factory: Callable[..., Settings],
 ) -> None:
-    app = create_app(
-        settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([])
-    )
+    app = create_app(settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([]))
 
     with TestClient(app) as client:
         response = post_event(client, event_payload("/pause buyer-1"))
@@ -520,15 +516,11 @@ def test_chat_with_buyer_context_injects_session_and_item(
 ) -> None:
     buyer_id = "123456789"
     channel = MockXianyuChannel()
-    channel.register_item(
-        ItemInfo(item_id="item-1", title="手工皮具钱包 定制刻字", price="168.00")
-    )
+    channel.register_item(ItemInfo(item_id="item-1", title="手工皮具钱包 定制刻字", price="168.00"))
     llm = FakeLLM(["建议先按商品详情回答定制问题。", "该会话目前正常，可以继续自动回复。"])
     qq_client = RecordingQQBotClient()
     app = create_app(
-        settings=qq_settings(
-            settings_factory, qq_chat_enabled=True, qq_chat_context_enabled=True
-        ),
+        settings=qq_settings(settings_factory, qq_chat_enabled=True, qq_chat_context_enabled=True),
         channel=channel,
         llm=llm,
         qq_client=qq_client,

@@ -82,9 +82,7 @@ def test_rules_reload_takes_effect(settings_factory: Callable[..., Settings]) ->
     with TestClient(app) as client:
         before = client.get("/healthz").json()["rules_sha256"]
         rules_path: Path = settings.reply_rules_path
-        rules_path.write_text(
-            SAMPLE_RULES + f"\n## 新增\n- {RELOAD_MARKER}\n", encoding="utf-8"
-        )
+        rules_path.write_text(SAMPLE_RULES + f"\n## 新增\n- {RELOAD_MARKER}\n", encoding="utf-8")
 
         reloaded = client.post("/api/rules/reload")
         assert reloaded.status_code == 200
@@ -181,9 +179,7 @@ def test_alerts_include_system_flag(settings_factory: Callable[..., Settings]) -
 
 
 @pytest.mark.parametrize("limit", [1, 500, 10_000])
-def test_alerts_limit_edges(
-    settings_factory: Callable[..., Settings], limit: int
-) -> None:
+def test_alerts_limit_edges(settings_factory: Callable[..., Settings], limit: int) -> None:
     app = create_app(
         settings=settings_factory(),
         channel=MockXianyuChannel(),

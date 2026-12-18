@@ -64,3 +64,33 @@ class Notifier(Protocol):
     async def send_alert(self, notice: AlertNotice) -> bool:
         """发送异常告警；返回是否送达。"""
         ...
+
+
+@dataclass(slots=True)
+class CompositeNotifier:
+    """把同一通知发给多个通道；单个通道故障不影响其他通道。"""
+
+    notifiers: tuple[Notifier, ...]
+
+    async def send_customization(self, notice: CustomizationNotice) -> bool:
+        return await self._send("send_customization", notice)
+
+    async def send_escalation(self, notice: EscalationNotice) -> bool:
+        return await self._send("send_escalation", notice)
+
+    async def send_alert(self, notice: AlertNotice) -> bool:
+        return await self._send("send_alert", notice)
+
+    async def _send(self, method: str, notice: object) -> bool:
+        import asyncio
+
+        async def deliver(notifier: Notifier) -> bool:
+            try:
+                callback = getattr(notifier, method)
+                return bool(await callback(notice))
+            except Exception:
+                return False
+
+        if not self.notifiers:
+            return False
+        return any(await asyncio.gather(*(deliver(item) for item in self.notifiers)))

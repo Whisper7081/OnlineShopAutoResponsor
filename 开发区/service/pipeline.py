@@ -463,9 +463,7 @@ class SupportAgent:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
-        await self._append(
-            inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id
-        )
+        await self._append(inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id)
         self._record_journal(
             inbound,
             role="agent",

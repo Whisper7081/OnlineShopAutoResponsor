@@ -30,9 +30,7 @@ def inbound(msg_id: str) -> InboundMessage:
     return InboundMessage(msg_id=msg_id, buyer_id="buyer-1", buyer_nick="买家", text="在吗")
 
 
-async def wait_until(
-    predicate: Callable[[], bool], *, limit_seconds: float = 2.0
-) -> None:
+async def wait_until(predicate: Callable[[], bool], *, limit_seconds: float = 2.0) -> None:
     deadline = asyncio.get_running_loop().time() + limit_seconds
     while asyncio.get_running_loop().time() < deadline:
         if predicate():

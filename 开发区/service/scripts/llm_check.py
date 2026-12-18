@@ -131,9 +131,7 @@ async def _check_one(spec: ProviderSpec, *, timeout_seconds: float) -> CheckResu
     )
 
 
-async def _check_all(
-    specs: Sequence[ProviderSpec], *, timeout_seconds: float
-) -> list[CheckResult]:
+async def _check_all(specs: Sequence[ProviderSpec], *, timeout_seconds: float) -> list[CheckResult]:
     """逐家测试（顺序执行，延迟数字不受并发干扰）。"""
     results: list[CheckResult] = []
     for spec in specs:
@@ -168,8 +166,7 @@ def _format_table(results: Sequence[CheckResult]) -> str:
         rows.append((result.name, result.model, status, latency, note))
 
     widths = [
-        max(_display_width(row[index]) for row in (headers, *rows))
-        for index in range(len(headers))
+        max(_display_width(row[index]) for row in (headers, *rows)) for index in range(len(headers))
     ]
     lines = [
         "  ".join(_pad(cell, widths[index]) for index, cell in enumerate(headers)).rstrip(),

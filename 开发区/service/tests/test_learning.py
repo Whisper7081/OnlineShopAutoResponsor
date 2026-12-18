@@ -173,9 +173,7 @@ async def test_summarizer_skips_llm_on_empty_day(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     audit = InMemoryAuditLog()
     llm = FakeLLM([])  # 若调用会抛 LLMError
-    summarizer = DailySummarizer(
-        llm=llm, store=store, playbook=Playbook(store), audit=audit
-    )
+    summarizer = DailySummarizer(llm=llm, store=store, playbook=Playbook(store), audit=audit)
 
     summary = await summarizer.run("2026-12-04")
 

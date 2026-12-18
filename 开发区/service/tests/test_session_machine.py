@@ -276,9 +276,7 @@ async def test_redis_session_store_roundtrip(monkeypatch: pytest.MonkeyPatch) ->
 async def test_in_memory_store_lists_sessions() -> None:
     store = InMemorySessionStore()
     await store.save(BuyerSession(buyer_id="buyer-a"))
-    paused = BuyerSession(
-        buyer_id="buyer-b", state=SessionState.PAUSED, pause_reason="handover"
-    )
+    paused = BuyerSession(buyer_id="buyer-b", state=SessionState.PAUSED, pause_reason="handover")
     await store.save(paused)
 
     listed = await store.list_sessions()

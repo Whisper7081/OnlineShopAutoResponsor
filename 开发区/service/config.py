@@ -87,6 +87,28 @@ class Settings(BaseSettings):
     # 仅当问句里能识别出 buyer_id 时才加载；默认关闭。
     qq_chat_context_enabled: bool = False
 
+    # ---- 企业微信智能机器人（官方 API 模式） ----
+    wecom_bot_id: str = ""
+    wecom_bot_secret: SecretStr = SecretStr("")
+    wecom_target_chat_id: str = ""
+    wecom_admin_user_ids: str = ""
+    wecom_allow_all_group_members: bool = False
+    wecom_webhook_url: SecretStr = SecretStr("")
+    wecom_ws_enabled: bool = True
+    wecom_ws_url: str = "wss://openws.work.weixin.qq.com"
+    wecom_ws_heartbeat_seconds: float = 30.0
+    wecom_max_send_attempts: int = 3
+    wecom_send_timeout_seconds: float = 10.0
+    wecom_notify_text_limit: int = 4000
+    wecom_notify_transport: Literal["auto", "webhook", "bot"] = "auto"
+    wecom_nl_enabled: bool = False
+    wecom_nl_confirm_ttl_seconds: float = 120.0
+    wecom_chat_enabled: bool = False
+    wecom_chat_max_chars: int = 300
+    wecom_chat_min_interval_seconds: float = 5.0
+    wecom_chat_group_per_minute: int = 20
+    wecom_chat_context_enabled: bool = False
+
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）
     xianyu_backend: Literal["mock", "pyxianyu"] = "mock"
@@ -153,9 +175,7 @@ class Settings(BaseSettings):
     @property
     def qq_admin_ids(self) -> frozenset[str]:
         """管理员 QQ 白名单，逗号分隔，自动去空。"""
-        return frozenset(
-            part.strip() for part in self.qq_admin_user_ids.split(",") if part.strip()
-        )
+        return frozenset(part.strip() for part in self.qq_admin_user_ids.split(",") if part.strip())
 
     def require_llm(self) -> None:
         """单供应商模式的启动校验；多供应商模式由 agent.providers 校验。"""
@@ -165,6 +185,39 @@ class Settings(BaseSettings):
             raise ConfigError("缺少 LLM_BASE_URL")
         if not self.llm_model.strip():
             raise ConfigError("缺少 LLM_MODEL")
+
+    @property
+    def wecom_admin_ids(self) -> frozenset[str]:
+        return frozenset(
+            part.strip() for part in self.wecom_admin_user_ids.split(",") if part.strip()
+        )
+
+    @property
+    def wecom_bot_configured(self) -> bool:
+        return bool(
+            self.wecom_bot_id.strip()
+            or self.wecom_bot_secret.get_secret_value().strip()
+            or self.wecom_target_chat_id.strip()
+        )
+
+    @property
+    def wecom_configured(self) -> bool:
+        return self.wecom_bot_configured or bool(self.wecom_webhook_url.get_secret_value().strip())
+
+    def require_wecom(self) -> None:
+        missing = [
+            name
+            for name, value in (
+                ("WECOM_BOT_ID", self.wecom_bot_id.strip()),
+                ("WECOM_BOT_SECRET", self.wecom_bot_secret.get_secret_value().strip()),
+                ("WECOM_TARGET_CHAT_ID", self.wecom_target_chat_id.strip()),
+            )
+            if not value
+        ]
+        if self.wecom_bot_configured and missing:
+            raise ConfigError("企业微信智能机器人配置不完整，缺少: " + ", ".join(missing))
+        if self.wecom_bot_configured and not self.wecom_ws_enabled:
+            raise ConfigError("企业微信 URL 回调模式尚未实现；请启用 WECOM_WS_ENABLED")
 
     def require_qq(self) -> None:
         """QQ Bot 启动校验：三项必须齐全，半配置一律启动失败，不做静默降级。"""

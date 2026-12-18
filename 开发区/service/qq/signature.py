@@ -54,9 +54,7 @@ def sign_event_body(secret: str, *, body: bytes, timestamp: str) -> str:
     return signature.hex()
 
 
-def verify_event_signature(
-    secret: str, *, body: bytes, signature_hex: str, timestamp: str
-) -> bool:
+def verify_event_signature(secret: str, *, body: bytes, signature_hex: str, timestamp: str) -> bool:
     """校验事件推送的 Ed25519 签名；缺字段、格式错误或验签失败一律返回 False。"""
     if not secret or not signature_hex or not timestamp:
         return False

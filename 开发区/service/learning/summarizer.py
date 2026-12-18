@@ -1,4 +1,4 @@
-﻿"""每日总结 + 话术学习。
+"""每日总结 + 话术学习。
 
 流程（每天 `DAILY_SUMMARY_AT` 触发一次，也可手动 `POST /api/learning/summarize`）：
 1. 读当日流水（买家消息 / 自动回复 / 真人回复 / 捞人 / 定制）；
@@ -143,9 +143,7 @@ class DailySummarizer:
             for buyer_id in sorted(touched)
             if buyer_id in profiles
         ]
-        counts = Counter(
-            str(entry.get("kind") or "unknown") for entry in journal
-        )
+        counts = Counter(str(entry.get("kind") or "unknown") for entry in journal)
 
         if not journal:
             summary = DailySummary(

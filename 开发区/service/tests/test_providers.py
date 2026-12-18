@@ -195,8 +195,12 @@ def test_multi_provider_same_priority_sorted_by_name() -> None:
 
 def test_missing_api_key_env_falls_back_to_settings_key() -> None:
     providers = [
-        {"name": "solo", "base_url": "https://solo.example.test/v1", "model": "m",
-         "api_key_env": "ABSENT_KEY"},
+        {
+            "name": "solo",
+            "base_url": "https://solo.example.test/v1",
+            "model": "m",
+            "api_key_env": "ABSENT_KEY",
+        },
     ]
     settings = _settings(
         llm_providers_json=json.dumps(providers), llm_api_key=SETTINGS_FALLBACK_KEY
@@ -210,8 +214,12 @@ def test_missing_api_key_env_falls_back_to_settings_key() -> None:
 
 def test_blank_env_key_falls_back_to_settings_key() -> None:
     providers = [
-        {"name": "blank", "base_url": "https://blank.example.test/v1", "model": "m",
-         "api_key_env": "BLANK_KEY"},
+        {
+            "name": "blank",
+            "base_url": "https://blank.example.test/v1",
+            "model": "m",
+            "api_key_env": "BLANK_KEY",
+        },
     ]
     settings = _settings(
         llm_providers_json=json.dumps(providers), llm_api_key=SETTINGS_FALLBACK_KEY
@@ -226,10 +234,20 @@ def test_provider_without_any_key_is_skipped_with_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     providers = [
-        {"name": "keyless", "base_url": "https://keyless.example.test/v1", "model": "m",
-         "api_key_env": "MISSING_KEY", "priority": 10},
-        {"name": "ready", "base_url": "https://ready.example.test/v1", "model": "m",
-         "api_key_env": "READY_KEY", "priority": 20},
+        {
+            "name": "keyless",
+            "base_url": "https://keyless.example.test/v1",
+            "model": "m",
+            "api_key_env": "MISSING_KEY",
+            "priority": 10,
+        },
+        {
+            "name": "ready",
+            "base_url": "https://ready.example.test/v1",
+            "model": "m",
+            "api_key_env": "READY_KEY",
+            "priority": 20,
+        },
     ]
     settings = _settings(llm_providers_json=json.dumps(providers), llm_api_key="")
 
@@ -258,10 +276,19 @@ def test_provider_without_api_key_env_warns_name_only(caplog: pytest.LogCaptureF
 
 def test_disabled_provider_is_skipped_without_warning(caplog: pytest.LogCaptureFixture) -> None:
     providers = [
-        {"name": "off", "base_url": "https://off.example.test/v1", "model": "m",
-         "enabled": False, "api_key_env": "ANY_KEY"},
-        {"name": "on", "base_url": "https://on.example.test/v1", "model": "m",
-         "api_key_env": "ON_KEY"},
+        {
+            "name": "off",
+            "base_url": "https://off.example.test/v1",
+            "model": "m",
+            "enabled": False,
+            "api_key_env": "ANY_KEY",
+        },
+        {
+            "name": "on",
+            "base_url": "https://on.example.test/v1",
+            "model": "m",
+            "api_key_env": "ON_KEY",
+        },
     ]
     settings = _settings(llm_providers_json=json.dumps(providers), llm_api_key="")
 
@@ -274,10 +301,18 @@ def test_disabled_provider_is_skipped_without_warning(caplog: pytest.LogCaptureF
 
 def test_all_providers_without_keys_raises() -> None:
     providers = [
-        {"name": "a", "base_url": "https://a.example.test/v1", "model": "m",
-         "api_key_env": "A_KEY"},
-        {"name": "b", "base_url": "https://b.example.test/v1", "model": "m",
-         "api_key_env": "B_KEY"},
+        {
+            "name": "a",
+            "base_url": "https://a.example.test/v1",
+            "model": "m",
+            "api_key_env": "A_KEY",
+        },
+        {
+            "name": "b",
+            "base_url": "https://b.example.test/v1",
+            "model": "m",
+            "api_key_env": "B_KEY",
+        },
     ]
     settings = _settings(llm_providers_json=json.dumps(providers), llm_api_key="")
 
@@ -290,8 +325,12 @@ def test_all_providers_without_keys_raises() -> None:
 def test_env_defaults_to_os_environ(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROVIDERS_DEFAULT_ENV_KEY", "sk-from-os")
     providers = [
-        {"name": "oskey", "base_url": "https://os.example.test/v1", "model": "m",
-         "api_key_env": "PROVIDERS_DEFAULT_ENV_KEY"},
+        {
+            "name": "oskey",
+            "base_url": "https://os.example.test/v1",
+            "model": "m",
+            "api_key_env": "PROVIDERS_DEFAULT_ENV_KEY",
+        },
     ]
     settings = _settings(llm_providers_json=json.dumps(providers), llm_api_key="")
 
@@ -344,9 +383,7 @@ async def test_failover_tries_next_provider_and_audits() -> None:
     audit = InMemoryAuditLog()
     registry = _registry(specs, factory, audit)
 
-    reply = await registry.complete(
-        system="SYSTEM", turns=[ChatTurn(role="user", content="在吗")]
-    )
+    reply = await registry.complete(system="SYSTEM", turns=[ChatTurn(role="user", content="在吗")])
 
     assert reply == "备用回复"
     assert factory.created == ["primary", "backup"]
@@ -418,9 +455,7 @@ async def test_cancelled_error_is_not_swallowed() -> None:
 # ------------------------------------------------------------------ 5. 全部失败
 async def test_all_providers_failing_raises_with_every_name() -> None:
     specs = [_spec("alpha", priority=10), _spec("beta", priority=20)]
-    factory = RecordingFactory(
-        {"alpha": [LLMError("boom-a")], "beta": [LLMError("boom-b")]}
-    )
+    factory = RecordingFactory({"alpha": [LLMError("boom-a")], "beta": [LLMError("boom-b")]})
     audit = InMemoryAuditLog()
     registry = _registry(specs, factory, audit)
 

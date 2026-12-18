@@ -137,9 +137,7 @@ async def test_notifier_failure_does_not_break_reply(
 async def test_human_reply_is_injected_as_baseline(
     make_agent: MakeAgent, machine: SessionMachine
 ) -> None:
-    await machine.record_human_reply(
-        "buyer-1", "亲，这款可以定制，稍后给您报价格", actor="human"
-    )
+    await machine.record_human_reply("buyer-1", "亲，这款可以定制，稍后给您报价格", actor="human")
     agent = make_agent(["好的，稍后给您确认。"], notifier=RecordingNotifier())
 
     await agent.handle(inbound("m-baseline", "能刻字吗"))

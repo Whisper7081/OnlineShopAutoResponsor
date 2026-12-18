@@ -1,4 +1,4 @@
-﻿"""学习数据的本地文件存储（不依赖数据库、不进仓库）。
+"""学习数据的本地文件存储（不依赖数据库、不进仓库）。
 
 目录结构（默认 `service/data/learning/`，已被 `.gitignore` 忽略）：
 - `profiles.json`        客户档案（只存业务要点）
@@ -231,5 +231,3 @@ class LearningStore:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_name)
             raise
-
-

@@ -103,8 +103,7 @@ def mask_cookie_string(raw: str, *, keep: int = 4) -> str:
     if not cookies:
         return f"<空 Cookie，原文 {len(raw)} 字符>"
     items = ", ".join(
-        f"{name}={_mask_value(value, keep)}({len(value)}字符)"
-        for name, value in cookies.items()
+        f"{name}={_mask_value(value, keep)}({len(value)}字符)" for name, value in cookies.items()
     )
     return f"[脱敏] {items}（共 {len(cookies)} 项，原文 {len(raw)} 字符）"
 

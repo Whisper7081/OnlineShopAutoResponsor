@@ -1,4 +1,4 @@
-﻿"""通知链路测试：三个模板的必填要素、截断、发送失败落审计、不抛异常。"""
+"""通知链路测试：三个模板的必填要素、截断、发送失败落审计、不抛异常。"""
 
 from __future__ import annotations
 
@@ -55,9 +55,7 @@ def test_customization_template_has_required_fields() -> None:
 
 
 def test_customization_without_images_and_text() -> None:
-    text = format_customization(
-        CustomizationNotice(buyer_id="b-2", buyer_nick="", text="")
-    )
+    text = format_customization(CustomizationNotice(buyer_id="b-2", buyer_nick="", text=""))
     assert "（昵称未获取）" in text
     assert "（仅发送了图片/附件）" in text
     assert "未提供" in text

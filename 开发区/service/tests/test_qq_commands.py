@@ -81,9 +81,7 @@ def test_command_dataclass_defaults() -> None:
         ("note buyer-1 多个   空格  会 合并", CommandKind.NOTE, "多个 空格 会 合并"),
     ],
 )
-def test_reply_and_note_parse_content(
-    text: str, kind: CommandKind, content: str
-) -> None:
+def test_reply_and_note_parse_content(text: str, kind: CommandKind, content: str) -> None:
     command = parse_command(text)
     assert command.kind is kind
     assert command.buyer_id == "buyer-1"
@@ -153,7 +151,7 @@ def test_copysend_content_limit() -> None:
         ("resume 小王同学", CommandKind.RESUME, "小王同学", None, False),
         ("reply 张三 明天帮您发出", CommandKind.REPLY, "张三", "明天帮您发出", False),
         ('pause "小 明"', CommandKind.PAUSE, "小 明", None, True),
-        ('reply “小 明” 好的没问题', CommandKind.REPLY, "小 明", "好的没问题", True),
+        ("reply “小 明” 好的没问题", CommandKind.REPLY, "小 明", "好的没问题", True),
         ('copysend "张 三" 看下这张图', CommandKind.COPY_SEND, "张 三", "看下这张图", True),
     ],
 )

@@ -1,4 +1,4 @@
-﻿"""QQ 群消息发送测试：请求形状、≤3 次重试、401 换 token、非重试错误、文本截断、审计。"""
+"""QQ 群消息发送测试：请求形状、≤3 次重试、401 换 token、非重试错误、文本截断、审计。"""
 
 from __future__ import annotations
 
@@ -54,9 +54,7 @@ class Harness:
         if request.url.path.endswith("/files"):
             self.file_calls.append(request)
             status = (
-                self.file_statuses.pop(0)
-                if len(self.file_statuses) > 1
-                else self.file_statuses[0]
+                self.file_statuses.pop(0) if len(self.file_statuses) > 1 else self.file_statuses[0]
             )
             if 200 <= status < 300:
                 return httpx.Response(
@@ -66,9 +64,7 @@ class Harness:
         self.send_calls.append(request)
         if self.raise_on_send is not None:
             raise self.raise_on_send
-        status = (
-            self.send_statuses.pop(0) if len(self.send_statuses) > 1 else self.send_statuses[0]
-        )
+        status = self.send_statuses.pop(0) if len(self.send_statuses) > 1 else self.send_statuses[0]
         if 200 <= status < 300:
             return httpx.Response(200, json={"id": f"m-{len(self.send_calls)}"})
         return httpx.Response(status, json={"code": 40001, "message": "nope"})
@@ -183,9 +179,7 @@ async def test_passive_reply_carries_msg_id_and_seq() -> None:
     harness = Harness()
     client = make_client(harness, audit)
 
-    outcome = await client.send_group_message(
-        "已暂停", reply_to_msg_id="msg-123", msg_seq=2
-    )
+    outcome = await client.send_group_message("已暂停", reply_to_msg_id="msg-123", msg_seq=2)
 
     assert outcome.ok is True
     assert harness.body() == {
@@ -441,5 +435,3 @@ async def test_send_group_image_missing_file_info_fails() -> None:
     assert "file_info" in (outcome.error or "")
     assert harness.send_calls == []
     await client.aclose()
-
-

@@ -75,9 +75,7 @@ def test_none_kind_keeps_reason() -> None:
 
 
 def test_content_is_clipped() -> None:
-    action = parse_intent_response(
-        _raw("note", "buyer-1", "长" * 600), max_content_chars=500
-    )
+    action = parse_intent_response(_raw("note", "buyer-1", "长" * 600), max_content_chars=500)
 
     assert action.kind is IntentKind.NOTE
     assert action.content is not None

@@ -75,9 +75,7 @@ class FakeLive:
         self.started.set()
         await asyncio.Event().wait()  # 一直挂起，直到被 cancel
 
-    async def send_msg(
-        self, ws: Any, cid: str, toid: str, message: Mapping[str, Any]
-    ) -> None:
+    async def send_msg(self, ws: Any, cid: str, toid: str, message: Mapping[str, Any]) -> None:
         self.sent.append((cid, toid, message))
 
     async def push(self, message: Mapping[str, Any]) -> None:

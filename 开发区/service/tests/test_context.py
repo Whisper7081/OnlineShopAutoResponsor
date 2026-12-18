@@ -78,9 +78,9 @@ async def test_item_title_is_loaded_from_tracker(
     async def lookup(item_id: str) -> ItemInfo | None:
         return ItemInfo(item_id=item_id, title="手工皮具钱包 定制刻字")
 
-    context = await SessionContextProvider(
-        store=store, tracker=tracker, item_lookup=lookup
-    ).load("buyer-2")
+    context = await SessionContextProvider(store=store, tracker=tracker, item_lookup=lookup).load(
+        "buyer-2"
+    )
 
     assert context is not None
     assert context.item_id == "item-9"

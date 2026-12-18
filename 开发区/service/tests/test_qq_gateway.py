@@ -57,9 +57,7 @@ def _ready(seq: int, session_id: str = "sess-1") -> str:
     return json.dumps({"op": 0, "s": seq, "t": "READY", "d": {"session_id": session_id}})
 
 
-def _group_message(
-    seq: int, content: str, event_id: str = "evt-1", group: str = GROUP
-) -> str:
+def _group_message(seq: int, content: str, event_id: str = "evt-1", group: str = GROUP) -> str:
     return json.dumps(
         {
             "op": 0,

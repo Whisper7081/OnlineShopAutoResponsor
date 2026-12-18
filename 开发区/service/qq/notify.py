@@ -134,9 +134,7 @@ class QQGroupNotifier:
             attempts = 0
             error: str | None = None
             try:
-                outcome = await self._client.send_group_image(
-                    url, group_openid=self._group_openid
-                )
+                outcome = await self._client.send_group_image(url, group_openid=self._group_openid)
                 ok = outcome.ok
                 attempts = outcome.attempts
                 error = outcome.error
@@ -155,9 +153,7 @@ class QQGroupNotifier:
 
     async def _send(self, *, kind: str, text: str, target: str) -> bool:
         try:
-            outcome = await self._client.send_group_message(
-                text, group_openid=self._group_openid
-            )
+            outcome = await self._client.send_group_message(text, group_openid=self._group_openid)
         except Exception as exc:  # 通知失败绝不能抛进管线；按失败落审计
             detail = f"{type(exc).__name__}: {exc}"
             self._write(

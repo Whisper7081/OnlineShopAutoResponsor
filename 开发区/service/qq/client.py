@@ -397,9 +397,7 @@ class HttpQQBotClient:
             )
         )
 
-    def _audit_failed(
-        self, *, attempts: int, error: str, target: str, kind: str = "text"
-    ) -> None:
+    def _audit_failed(self, *, attempts: int, error: str, target: str, kind: str = "text") -> None:
         self._audit.write(
             AuditEntry(
                 event="qq.send.failed",

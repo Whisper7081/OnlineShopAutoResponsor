@@ -72,9 +72,7 @@ async def test_scrape_dashboard_requires_url() -> None:
 def test_dashboard_endpoint_disabled_by_default(
     settings_factory: Callable[..., Settings],
 ) -> None:
-    app = create_app(
-        settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([])
-    )
+    app = create_app(settings=settings_factory(), channel=MockXianyuChannel(), llm=FakeLLM([]))
 
     with TestClient(app) as client:
         response = client.get("/api/monitor/dashboard")

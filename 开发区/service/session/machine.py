@@ -58,9 +58,7 @@ def _to_chat_message(inbound: InboundMessage) -> ChatMessage:
 class SessionMachine:
     """会话状态机; 所有状态切换都会同步写审计."""
 
-    def __init__(
-        self, store: SessionStore, audit: AuditSink, *, history_limit: int = 10
-    ) -> None:
+    def __init__(self, store: SessionStore, audit: AuditSink, *, history_limit: int = 10) -> None:
         if history_limit <= 0:
             raise ValueError("history_limit 必须大于 0")
         self._store = store
@@ -177,9 +175,7 @@ class SessionMachine:
         )
         return session
 
-    async def resume(
-        self, buyer_id: str, *, actor: str
-    ) -> tuple[BuyerSession, list[ChatMessage]]:
+    async def resume(self, buyer_id: str, *, actor: str) -> tuple[BuyerSession, list[ChatMessage]]:
         """恢复自动回复; 仅 PAUSED 可恢复.
 
         返回最近 `history_limit` 条历史 (含 paused 期间的买家消息与真人回复),

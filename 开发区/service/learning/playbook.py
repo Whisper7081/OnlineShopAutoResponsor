@@ -1,4 +1,4 @@
-﻿"""话术库：沉淀每日总结里提炼出的套路化回复，并在生成时注入提示词。
+"""话术库：沉淀每日总结里提炼出的套路化回复，并在生成时注入提示词。
 
 安全边界：
 - 入库前过滤：只保留短回复（≤ `max_reply_chars`），且**必须**通过 `agent.guard.check_reply`
@@ -122,14 +122,10 @@ class Playbook:
             score = len(wanted & _keywords(f"{entry.trigger} {entry.reply}"))
             scored.append((score, entry))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        ranked = [entry for score, entry in scored if score > 0] or [
-            entry for _, entry in scored
-        ]
+        ranked = [entry for score, entry in scored if score > 0] or [entry for _, entry in scored]
         return ranked[: (limit or self._inject_entries)]
 
-    def prompt_section(
-        self, text: str, *, item_title: str = "", limit: int | None = None
-    ) -> str:
+    def prompt_section(self, text: str, *, item_title: str = "", limit: int | None = None) -> str:
         """生成可直接拼到 system prompt 末尾的话术库片段；没有条目返回空串。"""
         if self._inject_chars <= 0:
             return ""

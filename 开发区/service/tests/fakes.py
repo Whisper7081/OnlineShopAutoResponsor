@@ -86,9 +86,7 @@ class RecordingQQBotClient:
 class RecordingNotifier:
     """记录三类通知；`raise_exc` 用于验证「通知故障不得打断主链路」。"""
 
-    def __init__(
-        self, *, fail: bool = False, raise_exc: Exception | None = None
-    ) -> None:
+    def __init__(self, *, fail: bool = False, raise_exc: Exception | None = None) -> None:
         self.customizations: list[CustomizationNotice] = []
         self.escalations: list[EscalationNotice] = []
         self.alerts: list[AlertNotice] = []

@@ -77,9 +77,7 @@ async def test_pipeline_maps_buyer_to_user_and_agent_human_to_assistant() -> Non
         settings=settings,
     )
     # 第 1 轮：买家提问 -> Agent 自动回复
-    await agent.handle(
-        InboundMessage(msg_id="m0", buyer_id="b1", buyer_nick="买家", text="有货吗")
-    )
+    await agent.handle(InboundMessage(msg_id="m0", buyer_id="b1", buyer_nick="买家", text="有货吗"))
     # 真人介入回复
     await machine.record_human_reply("b1", "今天发顺丰", actor="admin")
     # 第 2 轮：买家继续提问

@@ -55,6 +55,4 @@ async def handle_event(
             reply_to_msg_id=event.event_id or None,
         )
         replied = sent.ok
-    return QQEventResponse(
-        ok=True, handled=outcome.handled, replied=replied, reason=outcome.reason
-    )
+    return QQEventResponse(ok=True, handled=outcome.handled, replied=replied, reason=outcome.reason)

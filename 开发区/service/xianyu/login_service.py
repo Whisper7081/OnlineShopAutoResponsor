@@ -78,13 +78,9 @@ def _estimate_expiry(saved_at: datetime, ttl_hours: float) -> str | None:
     return _iso(saved_at + timedelta(hours=ttl_hours))
 
 
-def _write_cookie_meta(
-    store: SecretStore, *, saved_at: datetime, expires_at: str | None
-) -> None:
+def _write_cookie_meta(store: SecretStore, *, saved_at: datetime, expires_at: str | None) -> None:
     """记录保存时间与预计过期时间；失败只记日志，不影响已保存的 Cookie。"""
-    payload = json.dumps(
-        {"saved_at": _iso(saved_at), "expires_at": expires_at}, ensure_ascii=False
-    )
+    payload = json.dumps({"saved_at": _iso(saved_at), "expires_at": expires_at}, ensure_ascii=False)
     try:
         store.set(XIANYU_COOKIE_META_SECRET, payload)
     except CredentialStoreError as exc:
@@ -192,9 +188,7 @@ def read_auth_status(
             deadline = None
         if deadline is not None and deadline <= _now():
             detail = "已配置，但预计已过期（按保存时间估算），建议重新登录"
-    return AuthStatus(
-        True, mask_unb(cookies.get("unb", "")), detail, saved_at, expires_at
-    )
+    return AuthStatus(True, mask_unb(cookies.get("unb", "")), detail, saved_at, expires_at)
 
 
 def logout_cookie(store: SecretStore) -> None:

@@ -132,9 +132,7 @@ async def test_worker_skips_non_message_events(
     assert len(client.sent_texts) == 1
 
 
-async def test_worker_ignores_other_group(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_worker_ignores_other_group(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     runtime, client = make_runtime(machine, audit)
     worker = QQWebSocketWorker(
         gateway=FakeGateway([group_event("/pause buyer-ws", group="other-group")]),  # type: ignore[arg-type]

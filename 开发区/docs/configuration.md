@@ -14,8 +14,8 @@
 | LLM API Key | `safeStorage` | `LLM_API_KEY`，单供应商模式 |
 | 多供应商 API Key | `safeStorage`（按 `api_key_env` 分别加密） | 与 `LLM_PROVIDERS_JSON` 中声明的 `api_key_env` 同名环境变量 |
 | QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` |
-| 企业微信 Bot Secret（规划） | 规划为 `safeStorage` | `WECOM_BOT_SECRET`；当前未实现、不生效 |
-| 企业微信群机器人 webhook URL（规划） | 规划为 `safeStorage` | `WECOM_WEBHOOK_URL`；当前未实现、不生效 |
+| 企业微信 Bot Secret | 建议使用 `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
+| 企业微信群机器人 webhook URL | 建议使用 `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
 | 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
@@ -44,7 +44,11 @@
 | `QQ_ADMIN_USER_IDS` / `QQ_ALLOW_ALL_GROUP_MEMBERS` | QQ 指令授权 | 已支持 |
 | `QQ_WS_ENABLED` / `QQ_WS_URL` / `QQ_WS_INTENTS` | QQ WebSocket 事件接入 | 已支持 |
 | `QQ_NL_*` / `QQ_CHAT_*` | QQ 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
-| `WECOM_*` | 企业微信智能机器人与群 webhook | **规划，未实现；不可配置使用** |
+| `WECOM_BOT_ID` / `WECOM_BOT_SECRET` / `WECOM_TARGET_CHAT_ID` | 企业微信智能机器人长连接凭据与目标群 | 已支持；三项半配置会启动失败 |
+| `WECOM_ADMIN_USER_IDS` / `WECOM_ALLOW_ALL_GROUP_MEMBERS` | 企业微信指令授权 | 已支持；默认只允许白名单 |
+| `WECOM_WS_ENABLED` / `WECOM_WS_URL` / `WECOM_WS_HEARTBEAT_SECONDS` | 企业微信官方 WebSocket 接入与心跳 | 已支持；P1 仅长连接模式 |
+| `WECOM_WEBHOOK_URL` / `WECOM_NOTIFY_TRANSPORT` | 告警通知 webhook 或智能机器人主动推送 | 已支持；仅 webhook 时不启用指令接入 |
+| `WECOM_NL_*` / `WECOM_CHAT_*` | 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
 
 ### 学习、限流与监控
 
@@ -58,9 +62,13 @@
 | `XIANYU_COOKIE_TTL_HOURS` | UI 对登录态有效期的估计参数 | 已支持；不是平台权威过期时间 |
 | `ITEMS_DATA_DIR` / `AUDIT_LOG_PATH` / `REPLY_RULES_PATH` | 开发/运行数据路径 | 已支持 |
 
-## 企业微信规划字段
+## 企业微信
 
-企业微信设置尚未实现，以下变量只用于方案设计，当前代码不会读取或启用：`WECOM_BOT_ID`、`WECOM_BOT_SECRET`、`WECOM_TARGET_CHAT_ID`、`WECOM_ADMIN_USER_IDS`、`WECOM_ALLOW_ALL_GROUP_MEMBERS`、`WECOM_WS_ENABLED`、`WECOM_WS_URL`、`WECOM_WEBHOOK_URL`、`WECOM_NOTIFY_TRANSPORT`、`WECOM_NL_*`、`WECOM_CHAT_*`、`WECOM_MAX_SEND_ATTEMPTS`、`WECOM_SEND_TIMEOUT_SECONDS`、`WECOM_NOTIFY_TEXT_LIMIT`、`WECOM_WS_HEARTBEAT_SECONDS`、`WECOM_REPLY_WINDOW_SECONDS`。
+企业微信后端已接入官方智能机器人长连接。群消息只处理 `WECOM_TARGET_CHAT_ID` 指定的内部群，并经过 `WECOM_ADMIN_USER_IDS` 白名单和共享指令派发器；重复 `msgid` 会被丢弃。
+
+配置三项 `WECOM_BOT_ID`、`WECOM_BOT_SECRET`、`WECOM_TARGET_CHAT_ID` 后启用长连接。只配置 `WECOM_WEBHOOK_URL` 时，仅启用告警/捞人/定制通知。服务启动后可通过 `GET /api/wecom/status` 查看配置和 WebSocket 状态。
+
+首次接入可在 `service/` 目录运行 `uv run python scripts/wecom_check.py` 检查配置；使用 `--watch 60` 等待目标群消息，使用 `--send "自检"` 向目标群发送测试消息。
 
 字段默认值、启动校验建议与平台限制见[企业微信技术调研](wecom-integration-design.md)。实现任务见[企微实施清单](wecom-implementation-plan.md)。
 

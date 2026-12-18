@@ -19,9 +19,9 @@ from qq.token import AccessTokenError, AccessTokenManager
 TOKEN_URL = "https://bots.example/app/getAppAccessToken"
 SECRET = "super-secret-value"
 
-Handler = Callable[[httpx.Request], httpx.Response] | Callable[
-    [httpx.Request], Awaitable[httpx.Response]
-]
+Handler = (
+    Callable[[httpx.Request], httpx.Response] | Callable[[httpx.Request], Awaitable[httpx.Response]]
+)
 
 
 class FakeClock:
@@ -93,9 +93,7 @@ async def test_token_refreshes_after_ttl_minus_margin() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        return httpx.Response(
-            200, json={"access_token": f"tok-{len(calls)}", "expires_in": "100"}
-        )
+        return httpx.Response(200, json={"access_token": f"tok-{len(calls)}", "expires_in": "100"})
 
     manager = make_manager(handler, clock=clock, refresh_margin=60.0)
 

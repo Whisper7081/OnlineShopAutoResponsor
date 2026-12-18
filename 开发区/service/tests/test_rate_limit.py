@@ -20,9 +20,7 @@ from xianyu.protocol import InboundMessage
 
 
 def _inbound(msg_id: str, text: str = "你好") -> InboundMessage:
-    return InboundMessage(
-        msg_id=msg_id, buyer_id="buyer-1", buyer_nick="买家", text=text
-    )
+    return InboundMessage(msg_id=msg_id, buyer_id="buyer-1", buyer_nick="买家", text=text)
 
 
 def test_sliding_window_limiter_counts_and_recovers() -> None:

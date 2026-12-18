@@ -59,8 +59,7 @@ def test_audit_newest_first_and_filters(settings_factory: Callable[..., Settings
 
     assert by_buyer["count"] >= 1
     assert all(
-        entry["target"] == "buyer-1" or entry["actor"] == "buyer-1"
-        for entry in by_buyer["entries"]
+        entry["target"] == "buyer-1" or entry["actor"] == "buyer-1" for entry in by_buyer["entries"]
     )
 
     # count 是过滤后总数，entries 只返回 limit 条

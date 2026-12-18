@@ -265,9 +265,7 @@ async def test_invalid_command_returns_usage_without_touching_state(
     assert (await machine.get(BUYER)).state is SessionState.AUTO
 
 
-async def test_help_returns_usage(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_help_returns_usage(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     dispatcher, _ = make_dispatcher(machine, audit)
 
     outcome = await dispatcher.handle(event("help"))
@@ -306,9 +304,7 @@ async def test_duplicate_event_is_processed_once(
     assert "qq.command.duplicate" in audit.events()
 
 
-async def test_dedupe_window_is_bounded(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_dedupe_window_is_bounded(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     dispatcher, _ = make_dispatcher(machine, audit, dedupe_limit=2)
 
     await dispatcher.handle(event("status buyer-1", event_id="e1"))
@@ -473,9 +469,7 @@ async def test_nl_proposal_is_not_executed_until_confirmed(
     assert parser.calls == ["帮我把 buyer-1 暂停一下"]
 
 
-async def test_nl_cancel_does_nothing(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_nl_cancel_does_nothing(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     parser = StubIntentParser([_pause_action()])
     dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
     await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
@@ -547,9 +541,7 @@ async def test_nl_unrecognized_text_returns_usage(
     assert "qq.nl.none" in audit.events()
 
 
-async def test_nl_proposal_expires(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_nl_proposal_expires(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     clock = FakeClock()
     parser = StubIntentParser(
         [_pause_action(), ProposedAction(IntentKind.NONE, reason="没有新指令")]
@@ -580,9 +572,7 @@ async def test_nl_new_request_replaces_pending_proposal(
     dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
     await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
 
-    replaced = await dispatcher.handle(
-        event("算了，先看看 buyer-1 什么状态", event_id="nl-2")
-    )
+    replaced = await dispatcher.handle(event("算了，先看看 buyer-1 什么状态", event_id="nl-2"))
     confirmed = await dispatcher.handle(event("yes", event_id="nl-3"))
 
     assert replaced.reason == "nl_proposed"
@@ -596,18 +586,14 @@ async def test_nl_new_request_replaces_pending_proposal(
 async def test_nl_confirm_requires_same_sender(
     machine: SessionMachine, audit: InMemoryAuditLog
 ) -> None:
-    parser = StubIntentParser(
-        [_pause_action(), ProposedAction(IntentKind.NONE, reason="别人的话")]
-    )
+    parser = StubIntentParser([_pause_action(), ProposedAction(IntentKind.NONE, reason="别人的话")])
     dispatcher, _ = make_dispatcher(
         machine, audit, admins=("admin-1", "admin-2"), nl_enabled=True, parser=parser
     )
     await dispatcher.handle(event("帮我把 buyer-1 暂停一下", event_id="nl-1"))
 
     # 另一个管理员发 yes：他名下没有待确认提议，会被当成新消息解析
-    outcome = await dispatcher.handle(
-        event("yes", sender="admin-2", event_id="nl-2")
-    )
+    outcome = await dispatcher.handle(event("yes", sender="admin-2", event_id="nl-2"))
 
     assert outcome.reason == "nl_none"
     assert (await machine.get(BUYER)).state is SessionState.AUTO
@@ -626,13 +612,9 @@ async def test_nl_confirm_executes_reply_with_content(
             )
         ]
     )
-    dispatcher, _ = make_dispatcher(
-        machine, audit, sender=channel, nl_enabled=True, parser=parser
-    )
+    dispatcher, _ = make_dispatcher(machine, audit, sender=channel, nl_enabled=True, parser=parser)
 
-    proposed = await dispatcher.handle(
-        event("帮我告诉 buyer-1 可以定制刻字", event_id="nl-1")
-    )
+    proposed = await dispatcher.handle(event("帮我告诉 buyer-1 可以定制刻字", event_id="nl-1"))
     confirmed = await dispatcher.handle(event("yes", event_id="nl-2"))
 
     assert proposed.reason == "nl_proposed"
@@ -648,9 +630,7 @@ async def test_chat_answers_admin_question(
     machine: SessionMachine, audit: InMemoryAuditLog
 ) -> None:
     responder = StubChatResponder(["建议先按商品详情说明回答。"])
-    dispatcher, _ = make_dispatcher(
-        machine, audit, chat_responder=responder, chat_enabled=True
-    )
+    dispatcher, _ = make_dispatcher(machine, audit, chat_responder=responder, chat_enabled=True)
 
     outcome = await dispatcher.handle(event("这个商品能定制吗"))
 
@@ -662,9 +642,7 @@ async def test_chat_answers_admin_question(
     assert not [name for name in audit.events() if name.startswith("session.")]
 
 
-async def test_chat_disabled_is_silent(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_chat_disabled_is_silent(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     responder = StubChatResponder()
     dispatcher, client = make_dispatcher(
         machine, audit, chat_responder=responder, chat_enabled=False
@@ -677,13 +655,9 @@ async def test_chat_disabled_is_silent(
     assert client.sent_texts == []
 
 
-async def test_chat_ignores_non_admin(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_chat_ignores_non_admin(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     responder = StubChatResponder()
-    dispatcher, _ = make_dispatcher(
-        machine, audit, chat_responder=responder, chat_enabled=True
-    )
+    dispatcher, _ = make_dispatcher(machine, audit, chat_responder=responder, chat_enabled=True)
 
     outcome = await dispatcher.handle(event("这个商品能定制吗", sender="stranger"))
 
@@ -691,9 +665,7 @@ async def test_chat_ignores_non_admin(
     assert responder.questions == []
 
 
-async def test_chat_per_sender_rate_limit(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_chat_per_sender_rate_limit(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     clock = FakeClock()
     responder = StubChatResponder()
     dispatcher, _ = make_dispatcher(
@@ -714,9 +686,7 @@ async def test_chat_per_sender_rate_limit(
     assert "rate_limited" in [entry.result for entry in audit.entries]
 
 
-async def test_chat_group_rate_limit(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_chat_group_rate_limit(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     responder = StubChatResponder()
     dispatcher, _ = make_dispatcher(
         machine,
@@ -729,9 +699,7 @@ async def test_chat_group_rate_limit(
     )
 
     first = await dispatcher.handle(event("问题一", event_id="g-1"))
-    second = await dispatcher.handle(
-        event("问题二", sender="admin-2", event_id="g-2")
-    )
+    second = await dispatcher.handle(event("问题二", sender="admin-2", event_id="g-2"))
 
     assert first.reason == "chat"
     assert second.reason == "chat_rate_limited"
@@ -742,9 +710,7 @@ async def test_chat_failure_returns_friendly_message(
     machine: SessionMachine, audit: InMemoryAuditLog
 ) -> None:
     responder = StubChatResponder([RuntimeError("llm timeout")])
-    dispatcher, _ = make_dispatcher(
-        machine, audit, chat_responder=responder, chat_enabled=True
-    )
+    dispatcher, _ = make_dispatcher(machine, audit, chat_responder=responder, chat_enabled=True)
 
     outcome = await dispatcher.handle(event("这个商品能定制吗"))
 
@@ -819,9 +785,7 @@ async def test_copysend_forwards_text_verbatim_and_pauses(
     assert copied.extra["images_sent"] == "0"
 
 
-async def test_copysend_forwards_images(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_copysend_forwards_images(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     sender = RecordingSender()
     dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
 
@@ -846,9 +810,7 @@ async def test_copysend_forwards_images(
     assert session.state is SessionState.PAUSED
 
 
-async def test_copysend_images_only(
-    machine: SessionMachine, audit: InMemoryAuditLog
-) -> None:
+async def test_copysend_images_only(machine: SessionMachine, audit: InMemoryAuditLog) -> None:
     sender = RecordingSender()
     dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
 
@@ -900,9 +862,7 @@ async def test_copysend_denied_for_non_admin(
     sender = RecordingSender()
     dispatcher, _ = make_dispatcher(machine, audit, sender=sender)
 
-    outcome = await dispatcher.handle(
-        copy_event("copysend buyer-1 你好", sender="stranger")
-    )
+    outcome = await dispatcher.handle(copy_event("copysend buyer-1 你好", sender="stranger"))
 
     assert outcome.reason == "not_admin"
     assert sender.texts == []

@@ -141,9 +141,7 @@ class ItemKnowledgeStore:
     ) -> ItemKnowledgeRecord:
         safe_id = _validate_item_id(item_id)
         existing = self.get_item(safe_id)
-        cleaned_aliases = tuple(
-            dict.fromkeys(a.strip() for a in aliases if a.strip())
-        )
+        cleaned_aliases = tuple(dict.fromkeys(a.strip() for a in aliases if a.strip()))
         next_title = (
             title.strip()
             if title is not None and title.strip()
@@ -361,9 +359,7 @@ class ItemKnowledgeStore:
                 )
         raw_attrs = raw.get("attributes")
         attrs = (
-            {str(k): str(v) for k, v in raw_attrs.items()}
-            if isinstance(raw_attrs, dict)
-            else {}
+            {str(k): str(v) for k, v in raw_attrs.items()} if isinstance(raw_attrs, dict) else {}
         )
         raw_urls = raw.get("source_image_urls")
         urls = tuple(str(u) for u in raw_urls) if isinstance(raw_urls, list) else ()

@@ -33,6 +33,7 @@ from agent.rules import ReplyRules, load_reply_rules
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from core.notify import CompositeNotifier, Notifier
 from items_kb import (
     ItemImageRecord,
     ItemKnowledgeError,
@@ -70,6 +71,8 @@ from qq.ws_worker import QQWebSocketWorker
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
+from wecom.models import WecomStatusView
+from wecom.runtime import WecomRuntime, build_wecom_runtime
 from worker import InboundWorker
 from xianyu.credentials import (
     XIANYU_COOKIE_SECRET,
@@ -107,6 +110,7 @@ class HealthResponse(BaseModel):
     xianyu_backend: str
     llm_active: str
     qq_configured: bool
+    wecom_configured: bool = False
     learning_enabled: bool = False
 
 
@@ -653,7 +657,11 @@ def create_app(
             llm_client = registry
 
         # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
-        intent_parser = LLMIntentParser(llm_client) if resolved.qq_nl_enabled else None
+        intent_parser = (
+            LLMIntentParser(llm_client)
+            if resolved.qq_nl_enabled or resolved.wecom_nl_enabled
+            else None
+        )
         # 群答疑的只读上下文（QQ_CHAT_CONTEXT_ENABLED=true 时启用；只读、脱敏）
         item_tracker = ItemTracker()
         context_provider = (
@@ -662,7 +670,7 @@ def create_app(
                 tracker=item_tracker,
                 item_lookup=chat_channel.get_item_info,
             )
-            if resolved.qq_chat_context_enabled
+            if resolved.qq_chat_context_enabled or resolved.wecom_chat_context_enabled
             else None
         )
         # 群内 LLM 问答（仅 QQ_CHAT_ENABLED=true 时构造；只回答，不碰买家会话）
@@ -673,7 +681,7 @@ def create_app(
                 max_chars=resolved.qq_chat_max_chars,
                 context_provider=context_provider,
             )
-            if resolved.qq_chat_enabled
+            if resolved.qq_chat_enabled or resolved.wecom_chat_enabled
             else None
         )
 
@@ -711,10 +719,27 @@ def create_app(
             chat_responder=chat_responder,
             journal=recorder,
         )
+        wecom_runtime = build_wecom_runtime(
+            resolved,
+            machine=machine,
+            audit=audit,
+            human_sender=chat_channel,
+            intent_parser=intent_parser,
+            chat_responder=chat_responder,
+            journal=recorder,
+        )
+        notifiers: list[Notifier] = []
+        if qq_runtime is not None:
+            notifiers.append(qq_runtime.notifier)
+        if wecom_runtime is not None and wecom_runtime.notifier is not None:
+            notifiers.append(wecom_runtime.notifier)
+        combined_notifier: Notifier | None = (
+            CompositeNotifier(tuple(notifiers)) if notifiers else None
+        )
         # 经营侧监控（异常识别 / 议价频率 / 高频问题）：只告警，不自动处置
         monitor_service = MonitorService(
             audit=audit,
-            notifier=qq_runtime.notifier if qq_runtime is not None else None,
+            notifier=combined_notifier,
             journal_reader=learning_store,
         )
         await chat_channel.connect()
@@ -727,6 +752,7 @@ def create_app(
         app.state.audit = audit
         app.state.secret_store = secret_store
         app.state.qq = qq_runtime
+        app.state.wecom = wecom_runtime
         app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -745,7 +771,7 @@ def create_app(
             rules=rules,
             llm=llm_client,
             audit=audit,
-            notifier=qq_runtime.notifier if qq_runtime is not None else None,
+            notifier=combined_notifier,
             item_tracker=item_tracker,
             items_kb=items_kb,
             playbook=playbook,
@@ -782,6 +808,8 @@ def create_app(
             # 暴露连接状态给 /api/qq/status（只读观测字段）
             qq_runtime.gateway = qq_ws_worker.gateway
             qq_ws_task = qq_ws_worker.start()
+        if wecom_runtime is not None:
+            await wecom_runtime.start()
         try:
             yield
         finally:
@@ -797,6 +825,8 @@ def create_app(
                 await QQWebSocketWorker.stop_task(qq_ws_task)
             if qq_runtime is not None:
                 await qq_runtime.aclose()
+            if wecom_runtime is not None:
+                await wecom_runtime.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -811,6 +841,9 @@ def create_app(
 
     def _qq(request: Request) -> QQRuntime | None:
         return cast(QQRuntime | None, getattr(request.app.state, "qq", None))
+
+    def _wecom(request: Request) -> WecomRuntime | None:
+        return cast(WecomRuntime | None, getattr(request.app.state, "wecom", None))
 
     def _learning_store(request: Request) -> LearningStore:
         store = getattr(request.app.state, "learning_store", None)
@@ -848,6 +881,7 @@ def create_app(
             xianyu_backend=resolved.xianyu_backend,
             llm_active=registry.active_name if registry is not None else "injected",
             qq_configured=_qq(request) is not None,
+            wecom_configured=_wecom(request) is not None,
             learning_enabled=resolved.learning_enabled,
         )
 
@@ -886,6 +920,30 @@ def create_app(
             last_ws_error=gateway.last_error if gateway is not None else None,
         )
 
+    @app.get("/api/wecom/status")
+    async def wecom_status(request: Request) -> WecomStatusView:
+        runtime = _wecom(request)
+        gateway = runtime.gateway if runtime is not None else None
+        bot_configured = resolved.wecom_bot_configured
+        webhook_configured = bool(resolved.wecom_webhook_url.get_secret_value().strip())
+        return WecomStatusView(
+            configured=runtime is not None,
+            bot_configured=bot_configured,
+            webhook_configured=webhook_configured,
+            target_chat_configured=bool(resolved.wecom_target_chat_id.strip()),
+            admin_count=len(resolved.wecom_admin_ids),
+            commands_ready=bot_configured
+            and (resolved.wecom_allow_all_group_members or bool(resolved.wecom_admin_ids)),
+            ws_enabled=resolved.wecom_ws_enabled,
+            ws_connected=bool(gateway is not None and gateway.connected),
+            last_ws_event_at=gateway.last_event_at if gateway is not None else None,
+            last_ws_error=gateway.last_error if gateway is not None else None,
+            notify_transport=resolved.wecom_notify_transport,
+            transport=(
+                "websocket" if bot_configured else "webhook" if webhook_configured else "disabled"
+            ),
+        )
+
     @app.post("/api/qq/events", response_model=None)
     async def qq_events(
         request: Request, payload: QQWebhookEvent
@@ -922,9 +980,7 @@ def create_app(
                 )
                 raise HTTPException(status_code=400, detail="回调校验参数缺失")
             try:
-                signature = sign_validation(
-                    secret, plain_token=plain_token, event_ts=event_ts
-                )
+                signature = sign_validation(secret, plain_token=plain_token, event_ts=event_ts)
             except ValueError as exc:
                 raise HTTPException(status_code=500, detail="QQ Bot Secret 配置无效") from exc
             audit.write(
@@ -1467,8 +1523,7 @@ def create_app(
             title=snapshot.title,
             fetched_at=snapshot.fetched_at,
             metrics=[
-                DashboardMetricView(label=item.label, value=item.value)
-                for item in snapshot.metrics
+                DashboardMetricView(label=item.label, value=item.value) for item in snapshot.metrics
             ],
             text_excerpt=snapshot.text_excerpt,
             note=snapshot.note,
@@ -1537,9 +1592,7 @@ def create_app(
             for entry in chat_entries
         ]
         if session is not None and session.messages:
-            seen_keys = {
-                (m.msg_id or "", m.role, m.text) for m in messages
-            }
+            seen_keys = {(m.msg_id or "", m.role, m.text) for m in messages}
             for msg in session.messages:
                 key = (msg.msg_id or "", msg.role.value, msg.text)
                 if key in seen_keys:

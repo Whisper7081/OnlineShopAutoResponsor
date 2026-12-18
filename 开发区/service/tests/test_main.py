@@ -46,9 +46,7 @@ def test_startup_fails_when_reply_rules_missing(
         pass
 
 
-def test_startup_fails_when_llm_key_missing(
-    settings_factory: Callable[..., Settings]
-) -> None:
+def test_startup_fails_when_llm_key_missing(settings_factory: Callable[..., Settings]) -> None:
     settings = settings_factory(llm_api_key="")
     app = create_app(settings=settings, channel=MockXianyuChannel(), llm=FakeLLM([]))
 

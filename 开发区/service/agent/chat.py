@@ -79,8 +79,7 @@ def format_context_block(context: BuyerContext) -> str:
     if context.recent_messages:
         lines.append("最近消息：")
         lines.extend(
-            f"- {_ROLE_NAMES.get(role, role)}：{text}"
-            for role, text in context.recent_messages
+            f"- {_ROLE_NAMES.get(role, role)}：{text}" for role, text in context.recent_messages
         )
     return "\n".join(lines)
 

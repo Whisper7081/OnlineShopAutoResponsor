@@ -93,15 +93,19 @@ def build_qq_runtime(
         refresh_margin=settings.qq_token_refresh_margin_seconds,
         audit=audit,
     )
-    bot_client: QQBotClient = client if client is not None else HttpQQBotClient(
-        api_base=settings.qq_api_base,
-        group_openid=settings.qq_target_group_openid,
-        token_manager=token_manager,
-        http=http,
-        audit=audit,
-        max_attempts=settings.qq_max_send_attempts,
-        text_limit=settings.qq_notify_text_limit,
-        timeout=settings.qq_send_timeout_seconds,
+    bot_client: QQBotClient = (
+        client
+        if client is not None
+        else HttpQQBotClient(
+            api_base=settings.qq_api_base,
+            group_openid=settings.qq_target_group_openid,
+            token_manager=token_manager,
+            http=http,
+            audit=audit,
+            max_attempts=settings.qq_max_send_attempts,
+            text_limit=settings.qq_notify_text_limit,
+            timeout=settings.qq_send_timeout_seconds,
+        )
     )
     notifier = QQGroupNotifier(
         client=bot_client,

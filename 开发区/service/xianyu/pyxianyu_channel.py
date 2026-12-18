@@ -66,9 +66,7 @@ class ConversationRef:
 class LiveLike(Protocol):
     async def main(self) -> None: ...
 
-    async def send_msg(
-        self, ws: Any, cid: str, toid: str, message: Mapping[str, Any]
-    ) -> None: ...
+    async def send_msg(self, ws: Any, cid: str, toid: str, message: Mapping[str, Any]) -> None: ...
 
 
 class ApisLike(Protocol):
@@ -277,9 +275,7 @@ def _default_apis(cookies: Mapping[str, str], device_id: str) -> ApisLike:
     try:
         from pyxianyu import XianyuApis
     except ImportError as exc:  # 可选依赖未安装时给出可读报错
-        raise PyxianyuChannelError(
-            "未安装 pyxianyu，请先执行 `uv sync --extra xianyu`"
-        ) from exc
+        raise PyxianyuChannelError("未安装 pyxianyu，请先执行 `uv sync --extra xianyu`") from exc
     return cast(ApisLike, XianyuApis(dict(cookies), device_id))
 
 
@@ -287,9 +283,7 @@ def _default_live(cookies_str: str, on_push: PushHandler) -> LiveLike:
     try:
         from pyxianyu import XianyuLive
     except ImportError as exc:
-        raise PyxianyuChannelError(
-            "未安装 pyxianyu，请先执行 `uv sync --extra xianyu`"
-        ) from exc
+        raise PyxianyuChannelError("未安装 pyxianyu，请先执行 `uv sync --extra xianyu`") from exc
 
     class _Live(XianyuLive):  # type: ignore[misc]
         """把库自带的“复读”回调换成我们的事件入口。"""

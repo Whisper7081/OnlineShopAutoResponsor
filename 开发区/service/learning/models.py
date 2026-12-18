@@ -1,4 +1,4 @@
-﻿"""学习模块的数据模型（纯 dataclass，便于序列化与测试）。"""
+"""学习模块的数据模型（纯 dataclass，便于序列化与测试）。"""
 
 from __future__ import annotations
 
@@ -221,9 +221,7 @@ class BuyerProfile:
             customizations=_as_int(data.get("customizations")),
             human_replies=_as_int(data.get("human_replies")),
             key_points=(
-                tuple(p for p in points if isinstance(p, str))
-                if isinstance(points, list)
-                else ()
+                tuple(p for p in points if isinstance(p, str)) if isinstance(points, list) else ()
             ),
             received_at=str(data["received_at"]) if data.get("received_at") else None,
             item_ids=(
