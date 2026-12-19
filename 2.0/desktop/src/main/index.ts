@@ -22,8 +22,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function resolvePort(): number {
-  const port = Number(process.env.BACKEND_PORT ?? '8000');
-  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8000;
+  const port = Number(process.env.BACKEND_PORT ?? '10086');
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 10086;
 }
 
 function resolveServiceDir(): string {

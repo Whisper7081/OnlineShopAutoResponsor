@@ -217,7 +217,7 @@ describe('SettingsPage & PasswordGate', () => {
       data: {
         phase: 'ready',
         mode: 'managed',
-        port: 8000,
+        port: 10086,
         message: '本地服务已就绪',
         exitCode: null,
         updatedAt: '2026-12-14T10:00:00Z',

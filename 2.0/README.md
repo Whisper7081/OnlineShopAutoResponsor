@@ -14,7 +14,7 @@ Electron 桌面端与 Python 后端组成的闲鱼客服 Agent：根据商品与
 cd service
 uv sync
 cp .env.example .env  # 按需配置；不要将密钥提交到仓库
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 10086
 ```
 
 默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可做本地开发。QQ 和企业微信通道均为可选；使用前请先阅读对应配置说明。

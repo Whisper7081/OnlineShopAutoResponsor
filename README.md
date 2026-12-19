@@ -57,7 +57,7 @@
 cd 2.0/service
 uv sync
 cp .env.example .env  # 按需配置 LLM；不要将密钥提交到仓库
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 10086
 ```
 
 桌面端：

@@ -10,12 +10,12 @@ describe('resolveBackendLaunchSpec', () => {
       isPackaged: false,
       resourcesPath: '/app/resources',
       serviceDir: '/repo/service',
-      port: 8000,
+      port: 10086,
       platform: 'win32',
     });
     expect(spec.command).toBe('uv');
     expect(spec.args).toContain('uvicorn');
-    expect(spec.args).toContain('8000');
+    expect(spec.args).toContain('10086');
     expect(spec.cwd).toBe('/repo/service');
   });
 

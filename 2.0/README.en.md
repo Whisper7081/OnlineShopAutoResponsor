@@ -14,7 +14,7 @@ Backend (Python 3.11+, uv):
 cd service
 uv sync
 cp .env.example .env  # configure as needed; never commit secrets
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 10086
 ```
 
 The default is `XIANYU_BACKEND=mock`, so local development works without a real Xianyu login. QQ and WeCom are optional; read their configuration docs before enabling them.

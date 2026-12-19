@@ -103,15 +103,15 @@ LLM_PROVIDER=
 
 ### 3.3 运行时切换（HTTP 接口）
 
-服务默认跑在 `http://127.0.0.1:8000`。Windows PowerShell 里 `curl` 是 `Invoke-WebRequest` 的别名，
+服务默认跑在 `http://127.0.0.1:10086`。Windows PowerShell 里 `curl` 是 `Invoke-WebRequest` 的别名，
 请用 `curl.exe`：
 
 ```powershell
 # 查看全部供应商状态（active / failures / last_error）
-curl.exe http://127.0.0.1:8000/api/llm/providers
+curl.exe http://127.0.0.1:10086/api/llm/providers
 
 # 切换到 qwen；下一次请求开始生效
-curl.exe -X POST http://127.0.0.1:8000/api/llm/switch `
+curl.exe -X POST http://127.0.0.1:10086/api/llm/switch `
   -H "Content-Type: application/json" -d "{\"name\":\"qwen\"}"
 ```
 

@@ -60,8 +60,8 @@
 判断是否就绪：
 
 ```bash
-curl -s http://127.0.0.1:8000/healthz       # qq_configured
-curl -s http://127.0.0.1:8000/api/qq/status # configured / group_configured / admin_count /
+curl -s http://127.0.0.1:10086/healthz       # qq_configured
+curl -s http://127.0.0.1:10086/api/qq/status # configured / group_configured / admin_count /
                                             # commands_ready / ws_enabled /
                                             # ws_connected / last_ws_event_at / last_ws_error
 ```
@@ -281,17 +281,17 @@ uv run pytest -q          # 含 WebSocket 网关/worker 的本地假网关用例
 
 # 1) 配好 .env 中的 QQ 三项 + 管理员白名单，并打开 WebSocket 模式：
 #    QQ_WS_ENABLED=true
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 10086
 
 # 2) 看状态（ws_enabled 应为 true）
-curl -s http://127.0.0.1:8000/api/qq/status
+curl -s http://127.0.0.1:10086/api/qq/status
 
 # 3) 群里 @机器人 发 /help，然后看审计确认事件与指令链路
 Get-Content service\data\audit.jsonl -Tail 20
 
 # 4) 可选：不走真实群，直接自造 webhook 报文验证指令链路
 #    （注意用 UTF-8 体，PowerShell 的 Invoke-RestMethod 会弄坏中文）
-node -e "fetch('http://127.0.0.1:8000/api/qq/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:0,id:'t1',t:'GROUP_AT_MESSAGE_CREATE',d:{id:'e1',content:'/pause buyer-1',group_openid:process.env.QQ_GROUP,author:{member_openid:process.env.QQ_ADMIN}}})}).then(r=>r.json()).then(console.log)"
+node -e "fetch('http://127.0.0.1:10086/api/qq/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:0,id:'t1',t:'GROUP_AT_MESSAGE_CREATE',d:{id:'e1',content:'/pause buyer-1',group_openid:process.env.QQ_GROUP,author:{member_openid:process.env.QQ_ADMIN}}})}).then(r=>r.json()).then(console.log)"
 ```
 
 ## 8. 测试覆盖（`service/tests/test_qq_*.py`）

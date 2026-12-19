@@ -11,7 +11,7 @@ function status(overrides: Partial<BackendStatus>): BackendStatus {
   return {
     phase: 'failed',
     mode: 'managed',
-    port: 8000,
+    port: 10086,
     message: '本地服务启动失败，请查看后端日志',
     exitCode: 1,
     updatedAt: '2026-12-14T10:00:00Z',

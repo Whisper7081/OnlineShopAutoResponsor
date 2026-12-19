@@ -57,7 +57,7 @@ From the repository root:
 cd 2.0/service
 uv sync
 cp .env.example .env  # configure the LLM as needed; never commit secrets
-uv run uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 10086
 ```
 
 Desktop:

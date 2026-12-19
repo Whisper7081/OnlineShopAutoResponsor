@@ -44,7 +44,7 @@ function createDeps(overrides: Partial<BackendDeps> = {}) {
 describe('BackendManager', () => {
   it('端口已有健康后端时进入 external 模式且不拉起子进程', async () => {
     const { deps } = createDeps({ probe: vi.fn(async () => true) });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 3, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 3, probeIntervalMs: 10 });
 
     const status = await manager.start();
     expect(status.phase).toBe('ready');
@@ -59,7 +59,7 @@ describe('BackendManager', () => {
       .mockResolvedValueOnce(false) // 第 1 次探活
       .mockResolvedValueOnce(true); // 第 2 次探活
     const { deps } = createDeps({ probe });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 5, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 5, probeIntervalMs: 10 });
     const phases: string[] = [];
     manager.onChange((s) => phases.push(s.phase));
 
@@ -67,7 +67,7 @@ describe('BackendManager', () => {
     expect(status.phase).toBe('ready');
     expect(status.mode).toBe('managed');
     expect(phases).toEqual(['starting', 'ready']);
-    expect(deps.spawn).toHaveBeenCalledWith(8000);
+    expect(deps.spawn).toHaveBeenCalledWith(10086);
   });
 
   it('启动阶段子进程退出时标记 failed 并记录退出码', async () => {
@@ -77,7 +77,7 @@ describe('BackendManager', () => {
       proc.emitExit(2);
     });
     const { deps } = createDeps({ spawn: vi.fn(() => proc), probe, sleep });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 5, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 5, probeIntervalMs: 10 });
 
     const status = await manager.start();
     expect(status.phase).toBe('failed');
@@ -86,7 +86,7 @@ describe('BackendManager', () => {
 
   it('探活超时时杀掉子进程并标记 failed', async () => {
     const { deps, proc } = createDeps({ probe: vi.fn(async () => false) });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 2, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 2, probeIntervalMs: 10 });
 
     const status = await manager.start();
     expect(status.phase).toBe('failed');
@@ -99,7 +99,7 @@ describe('BackendManager', () => {
         throw new Error('ENOENT');
       }),
     });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 2, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 2, probeIntervalMs: 10 });
 
     const status = await manager.start();
     expect(status.phase).toBe('failed');
@@ -111,7 +111,7 @@ describe('BackendManager', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
     const { deps, proc } = createDeps({ probe });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 3, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 3, probeIntervalMs: 10 });
 
     await manager.start();
     proc.emitExit(137);
@@ -130,7 +130,7 @@ describe('BackendManager', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
     const { deps } = createDeps({ spawn, probe });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 3, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 3, probeIntervalMs: 10 });
 
     await manager.start();
     const restarted = await manager.restart();
@@ -145,7 +145,7 @@ describe('BackendManager', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
     const { deps, proc } = createDeps({ probe });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 3, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 3, probeIntervalMs: 10 });
 
     await manager.start();
     await manager.stop();
@@ -160,7 +160,7 @@ describe('BackendManager', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
     const { deps } = createDeps({ probe });
-    const manager = new BackendManager(deps, { port: 8000, probeAttempts: 2, probeIntervalMs: 10 });
+    const manager = new BackendManager(deps, { port: 10086, probeAttempts: 2, probeIntervalMs: 10 });
 
     await manager.start();
     await manager.recheckExternal();

@@ -21,6 +21,6 @@ describe('protocol helpers', () => {
   });
 
   it('拼接本机回环后端地址', () => {
-    expect(backendUrl(8000, '/api/audit', '?limit=50')).toBe('http://127.0.0.1:8000/api/audit?limit=50');
+    expect(backendUrl(10086, '/api/audit', '?limit=50')).toBe('http://127.0.0.1:10086/api/audit?limit=50');
   });
 });

@@ -71,8 +71,8 @@
 状态检查：
 
 ```bash
-curl -s http://127.0.0.1:8000/healthz          # 包含 wecom_configured
-curl -s http://127.0.0.1:8000/api/wecom/status # 配置、白名单数、长连接与传输方式（不含密钥/URL）
+curl -s http://127.0.0.1:10086/healthz          # 包含 wecom_configured
+curl -s http://127.0.0.1:10086/api/wecom/status # 配置、白名单数、长连接与传输方式（不含密钥/URL）
 ```
 
 ## 3. 群指令、自然语言指令与群答疑
