@@ -8,7 +8,7 @@
 
 | 版本 | 状态 | 概要 |
 |---|---|---|
-| [3.0](3.0/PROCESS.md) | 当前开发版本 | 从 2.0 非 Markdown 内容建立的独立工作区，重点推进个人微信号/个人微信群接入；已实现独立 Wechaty 桥接与个人微信捞人通知。 |
+| [3.0](3.0/PROCESS.md) | 当前开发版本 | 从 2.0 非 Markdown 内容建立的独立工作区，重点推进个人微信号/个人微信群接入；已实现独立 Wechaty 桥接、个人微信捞人通知、入站指令与桌面端配置/状态页。 |
 | [2.0](2.0/PROCESS.md) | 只读基线 | 保留闲鱼、QQ 官方 Bot、企业微信、桌面端、学习与监控等既有实现。 |
 | [1.0](1.0/PROCESS.md) | 归档版本（只读） | 历史完整源码快照。 |
 
@@ -22,15 +22,15 @@
   - URL 回调模式加解密与验签。
   - `/api/wecom/status` 状态接口、`wecom_check.py` 自检脚本及离线测试。
 - 共享多渠道防冲突（`2.0/service/core/`）：跨渠道会话互斥锁与 `takeover` / `接管` 指令，避免 QQ 与企业微信同时回复同一买家发生冲突，并支持并发串行保护与冲突审计。
-- Electron 桌面端：登录态、会话监控、告警、系统设置、商品资料、学习与客户档案页面；支持多供应商 LLM 独立 API Key 注入；设置页已提供「企业微信 Bot 配置」Tab（敏感凭据经 `safeStorage` 加密保存并注入 `WECOM_*`）。
+- Electron 桌面端：登录态、会话监控、告警、系统设置、商品资料、学习与客户档案页面；支持多供应商 LLM 独立 API Key 注入；设置页已提供「企业微信 Bot 配置」和「个人微信配置」Tab（敏感凭据经 `safeStorage` 加密保存并注入后端环境变量）。
 - 本地学习与监控：每日总结、话术库、客户档案、异常识别、议价频率和高频问题聚合。
-- 个人微信号 / 个人微信群（3.0 新增）：`service/wechat/` 通知与入站指令适配层 + `wechat-bridge/` Wechaty 桥接，支持群/联系人目标、捞人通知、桥接状态、入站 `pause` / `resume` / `status` / `reply` / `note` 等指令与离线测试；桌面端界面与真实账号联调仍待后续。
+- 个人微信号 / 个人微信群（3.0 新增）：`service/wechat/` 通知与入站指令适配层 + `wechat-bridge/` Wechaty 桥接，支持群/联系人目标、捞人通知、桥接状态、入站 `pause` / `resume` / `status` / `reply` / `note` 等指令与离线测试；桌面端个人微信配置/状态与扫码入口已完成，真实账号联调仍待后续。
 
 ## 3.0 微信发送板块（开发中）
 
 - 个人微信号 / 个人微信群通知发送已实现：独立 `3.0/wechat-bridge/` 负责 Wechaty 扫码登录与发送，`3.0/service/wechat/` 负责目标解析、捞人 / 定制 / 告警通知和审计。
-- 当前已支持配置 `room:<群名或 ID>`、`contact:<昵称/别名/ID>` 目标；`/api/wechat/status` 返回桥接登录态与 `commands_ready`。入站文本经 `/api/wechat/events` 交给共享指令派发器，支持 `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`，回复发回原会话。桌面端配置界面、个人微信媒体消息入站与真实账号测试群联调仍待完成。
-- 下一步按 [`3.0/STEP.MD`](3.0/STEP.MD) 推进：真实账号扫码登录 → 测试群验证 → 桌面端个人微信状态/配置界面 → 媒体支持。
+- 当前已支持配置 `room:<群名或 ID>`、`contact:<昵称/别名/ID>` 目标；`/api/wechat/status` 返回桥接登录态与 `commands_ready`。入站文本经 `/api/wechat/events` 交给共享指令派发器，支持 `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`，回复发回原会话。桌面端已提供「个人微信配置」Tab：桥接口令、目标与会话白名单、管理员 sender ID 经 `safeStorage` 加密保存，并可在系统浏览器打开受限本机扫码页；`wechat_check.py` 可在登录后发送自检消息。个人微信媒体消息入站与真实账号测试群联调仍待完成。
+- 下一步按 [`3.0/STEP.MD`](3.0/STEP.MD) 推进：真实账号扫码登录 → 测试群验证（含 `wechat_check.py` 自检）→ 媒体支持。
 
 ## 2.0 / 1.0 状态
 

@@ -54,3 +54,5 @@ pnpm build
 后端联调使用默认 `XIANYU_BACKEND=mock`，后端默认监听 `127.0.0.1:10086`。UI 改动需说明实际手动验证路径；接口契约以 `/docs` 为准，详见[API 契约](api-contracts.md)。
 
 桌面端页面与接口对应关系以当前实现和 [API 契约](api-contracts.md) 为准。已新增「运营总览看板（`/overview`）」作为默认首页，聚合会话/回复趋势、全通道健康状态、护栏原因分布、QQ/企微双通道统计、高频问题缺口、热门商品、话术 TOP 5、告警速览及按需触发的 P3 抓取值。企业微信后端与桌面端企微配置页（设置页「企业微信 Bot 配置」Tab）均已实现，敏感凭据经 `safeStorage` 加密保存并注入后端环境变量；后续联调与清单见[企微实施清单](wecom-implementation-plan.md)。
+
+设置页「个人微信配置」Tab 用于配置和查看个人微信桥接：桥接地址与高级参数写入 `config.json`；桥接口令、通知目标/会话白名单与管理员 sender ID 经 `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量，渲染层不保存这些明文。页面可调用 `GET /api/wechat/status` 刷新登录/就绪状态与目标/管理员数量。扫码入口为受限 IPC `wechat:open-login`（需设置会话 token），主进程校验配置的桥接地址为不含凭据/查询/片段的本机 loopback HTTP(S) 地址后，仅用系统浏览器打开 `/login`；二维码和口令不会通过 IPC 返回，进入渲染层状态或写入日志。

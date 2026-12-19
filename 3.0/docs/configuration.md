@@ -17,6 +17,7 @@
 | 企业微信 Bot Secret | `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
 | 企业微信 URL 回调 Token / EncodingAESKey | `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
 | 企业微信群机器人 webhook URL | `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
+| 个人微信桥接口令 / 通知目标与会话白名单 / 指令管理员 sender ID | `safeStorage` | `WECHAT_BRIDGE_TOKEN` / `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
 | 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
@@ -86,6 +87,8 @@
 配置 `WECHAT_BRIDGE_URL` 和 `WECHAT_NOTIFY_TARGETS` 后启用；只填其中一项或只填 `WECHAT_BRIDGE_TOKEN` 会在启动时报 `ConfigError`。`WECHAT_BRIDGE_TOKEN` 应与桥接进程的 `WECHAT_BRIDGE_TOKEN` 一致。目标支持 `room:<个人微信群名或 ID>` 和 `contact:<个人联系人昵称、别名或 ID>`，也可以使用 `group:` 作为 `room:` 别名。
 
 当前支持后端向个人微信群/联系人发送捞人、定制订单与告警通知，也支持个人微信入站文本消息经 `POST /api/wechat/events` 进入共享指令派发器（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）。`WECHAT_NOTIFY_TARGETS` 同时是允许执行入站指令的会话白名单；`GET /api/wechat/status` 返回桥接登录态、目标数量、指令就绪状态与最近错误，`/healthz.wechat_configured` 表示是否启用。详细启动步骤、桥接协议和已知边界见[个人微信接入说明](wechat-personal.md)。
+
+桌面端的「系统设置 → 个人微信配置」页可填写桥接地址、口令、通知目标/会话白名单、管理员与高级参数，并保存后重启后端生效。`WECHAT_BRIDGE_URL`、通知长度、超时、重试和全员开关属于普通配置；口令、通知目标/会话白名单和 `WECHAT_ADMIN_USER_IDS` 含凭据或个人标识，只经 `safeStorage` 加密保存并注入后端环境变量，页面只显示“已配置”状态与后端返回的数量。配置页不会自行启动桥接进程，独立 `wechat-bridge/` 仍需按接入说明启动。
 
 ## 本地数据
 

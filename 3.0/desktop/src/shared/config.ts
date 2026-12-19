@@ -60,6 +60,13 @@ export interface AppConfig {
   wecomChatMinIntervalSeconds: number;
   wecomChatGroupPerMinute: number;
 
+  // ---- 个人微信桥接配置 ----
+  wechatBridgeUrl: string;
+  wechatNotifyTextLimit: number;
+  wechatBridgeTimeoutSeconds: number;
+  wechatBridgeMaxAttempts: number;
+  wechatAllowAllMembers: boolean;
+
   // ---- 通用 / 拟人化 / 学习 / 路径配置 ----
   xianyuBackend: XianyuBackendOption;
   sessionBackend: SessionBackendOption;
@@ -137,6 +144,12 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   wecomChatMinIntervalSeconds: 5,
   wecomChatGroupPerMinute: 20,
 
+  wechatBridgeUrl: '',
+  wechatNotifyTextLimit: 2000,
+  wechatBridgeTimeoutSeconds: 10,
+  wechatBridgeMaxAttempts: 3,
+  wechatAllowAllMembers: false,
+
   xianyuBackend: 'mock',
   sessionBackend: 'memory',
   redisUrl: 'redis://127.0.0.1:6379/0',
@@ -168,6 +181,12 @@ export interface SecretStatus {
   wecomWebhookUrlConfigured: boolean;
   wecomCallbackTokenConfigured: boolean;
   wecomCallbackEncodingAesKeyConfigured: boolean;
+  /** 个人微信桥接口令；不回传密钥值。 */
+  wechatBridgeTokenConfigured: boolean;
+  /** 个人微信通知目标与会话白名单；含联系人标识，仅加密保存。 */
+  wechatNotifyTargetsConfigured: boolean;
+  /** 个人微信指令管理员 sender ID 列表；含个人信息，仅加密保存。 */
+  wechatAdminUserIdsConfigured: boolean;
   /** 按供应商声明的 api_key_env 返回是否已配置，不返回任何密钥值。 */
   llmProviderKeysConfigured?: Record<string, boolean>;
 }
@@ -188,6 +207,9 @@ export interface ConfigSavePayload {
     wecomWebhookUrl?: string;
     wecomCallbackToken?: string;
     wecomCallbackEncodingAesKey?: string;
+    wechatBridgeToken?: string;
+    wechatNotifyTargets?: string;
+    wechatAdminUserIds?: string;
     /** 键为供应商 JSON 中的 api_key_env，值只用于加密存储。 */
     llmProviderKeys?: Record<string, string>;
   };

@@ -12,6 +12,7 @@ import { createNodeBackendDeps } from './nodeProcess';
 import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
 import { testQqConnection } from './qqTest';
 import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
+import { buildWechatLoginUrl } from './wechatLogin';
 import { extractXianyuCookieString } from './xianyuCookies';
 
 const devServerUrl = process.env.ELECTRON_RENDERER_URL;
@@ -246,6 +247,13 @@ async function bootstrap(): Promise<void> {
         return { ok: true, data: result };
       },
       [IPC_CHANNELS.xianyuOpenLogin]: async () => openXianyuLoginWindow(),
+      [IPC_CHANNELS.wechatOpenLogin]: async (token) => {
+        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
+        const loginUrl = buildWechatLoginUrl(configStore.readConfig().wechatBridgeUrl);
+        if (!loginUrl) return { ok: false, code: 'wechat_bridge_unavailable' };
+        await shell.openExternal(loginUrl);
+        return { ok: true, data: null };
+      },
     },
     isTrustedSender,
     (channel, error) => console.error(`[ipc] ${channel} 失败`, error),

@@ -29,9 +29,9 @@ pnpm dev
 
 ## 个人微信桥接
 
-个人微信通知需要先启动独立桥接进程并扫码登录，后端只通过本机 HTTP 调用桥接，不在 FastAPI 进程中保存二维码或登录态。配置 `WECHAT_BRIDGE_URL`、`WECHAT_BRIDGE_TOKEN` 和 `WECHAT_NOTIFY_TARGETS` 后，`/api/wechat/status` 返回桥接状态，捞人 / 定制订单 / 告警通知会发送到配置的个人微信群或联系人。
+个人微信通知需要先启动独立桥接进程并扫码登录，后端只通过本机 HTTP 调用桥接，不在 FastAPI 进程中保存二维码或登录态。配置 `WECHAT_BRIDGE_URL`、`WECHAT_BRIDGE_TOKEN` 和 `WECHAT_NOTIFY_TARGETS` 后，`/api/wechat/status` 返回桥接状态，捞人 / 定制订单 / 告警通知会发送到配置的个人微信群或联系人。桌面端设置页的「个人微信配置」Tab 可完成这些配置、刷新状态，并在系统浏览器打开本机桥接扫码页。
 
-详见 [`docs/wechat-personal.md`](docs/wechat-personal.md)。当前已实现后端通知发送与个人微信群/联系人入站指令（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）；桌面端个人微信配置/状态界面、真实账号扫码登录与测试群验证仍需后续完成。
+详见 [`docs/wechat-personal.md`](docs/wechat-personal.md)。当前已实现后端通知发送、个人微信群/联系人入站指令（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）和桌面端个人微信配置/状态/扫码入口；登录后可用 `service/scripts/wechat_check.py` 自检发送。真实账号扫码登录与测试群验证仍需后续完成。
 
 ## 测试与检查
 

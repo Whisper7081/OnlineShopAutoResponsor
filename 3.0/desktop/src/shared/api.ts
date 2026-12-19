@@ -17,6 +17,7 @@ export interface HealthResponse {
   llm_active: string;
   qq_configured: boolean;
   wecom_configured?: boolean;
+  wechat_configured?: boolean;
   learning_enabled: boolean;
 }
 
@@ -141,6 +142,17 @@ export interface WecomStatusResponse {
   last_ws_error: string | null;
   notify_transport: string;
   transport: string;
+}
+
+/** GET /api/wechat/status；不返回 token、二维码或联系人标识 */
+export interface WechatStatusResponse {
+  configured: boolean;
+  notify_target_count: number;
+  logged_in: boolean;
+  ready: boolean;
+  last_error: string | null;
+  commands_ready: boolean;
+  admin_count: number;
 }
 
 /** GET /api/xianyu/status */

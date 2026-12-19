@@ -36,6 +36,9 @@ interface EncryptedSecrets {
   wecomWebhookUrl?: string;
   wecomCallbackToken?: string;
   wecomCallbackEncodingAesKey?: string;
+  wechatBridgeToken?: string;
+  wechatNotifyTargets?: string;
+  wechatAdminUserIds?: string;
   adminPasswordHash?: string;
   /** 供应商 JSON 中 api_key_env -> 密钥；只在加密 secrets.bin 中保存。 */
   llmProviderKeys?: Record<string, string>;
@@ -60,6 +63,7 @@ const STRING_LIMITS = {
   wecomAdminUserIds: 2048,
   wecomWsUrl: 512,
   wecomCallbackReceiveId: 128,
+  wechatBridgeUrl: 512,
   redisUrl: 512,
   replyRulesPath: 512,
   auditLogPath: 512,
@@ -80,6 +84,7 @@ const BOOL_KEYS = [
   'wecomNlEnabled',
   'wecomChatEnabled',
   'wecomChatContextEnabled',
+  'wechatAllowAllMembers',
   'learningEnabled',
   'humanlikeTypingEnabled',
   'dashboardEnabled',
@@ -104,6 +109,9 @@ const NUMBER_RULES = {
   wecomChatMaxChars: { min: 50, max: 2000, integer: true },
   wecomChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
   wecomChatGroupPerMinute: { min: 1, max: 300, integer: true },
+  wechatNotifyTextLimit: { min: 50, max: 4000, integer: true },
+  wechatBridgeTimeoutSeconds: { min: 1, max: 120, integer: false },
+  wechatBridgeMaxAttempts: { min: 1, max: 3, integer: true },
   sessionHistoryLimit: { min: 1, max: 100, integer: true },
   playbookMaxEntries: { min: 1, max: 500, integer: true },
   playbookInjectChars: { min: 100, max: 5000, integer: true },
@@ -157,10 +165,6 @@ export class ConfigStore {
   save(payload: ConfigSavePayload): ConfigSnapshot {
     const current = this.readConfig();
     const nextConfig = mergeAndValidateConfig(current, payload.config);
-
-    mkdirSync(this.dataDir, { recursive: true });
-    writeFileSync(this.configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
-
     const secrets = this.readSecrets();
     let secretsDirty = false;
     if (payload.secrets?.llmApiKey !== undefined && payload.secrets.llmApiKey.trim() !== '') {
@@ -176,6 +180,9 @@ export class ConfigStore {
       'wecomWebhookUrl',
       'wecomCallbackToken',
       'wecomCallbackEncodingAesKey',
+      'wechatBridgeToken',
+      'wechatNotifyTargets',
+      'wechatAdminUserIds',
     ] as const) {
       const incoming = payload.secrets?.[secretKey];
       if (incoming !== undefined && incoming.trim() !== '') {
@@ -193,6 +200,10 @@ export class ConfigStore {
         secretsDirty = true;
       }
     }
+    validateWechatConfiguration(nextConfig, secrets);
+
+    mkdirSync(this.dataDir, { recursive: true });
+    writeFileSync(this.configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
     if (secretsDirty) {
       this.writeSecrets(secrets);
     }
@@ -253,6 +264,10 @@ export class ConfigStore {
       WECOM_CHAT_MAX_CHARS: String(cfg.wecomChatMaxChars),
       WECOM_CHAT_MIN_INTERVAL_SECONDS: String(cfg.wecomChatMinIntervalSeconds),
       WECOM_CHAT_GROUP_PER_MINUTE: String(cfg.wecomChatGroupPerMinute),
+      WECHAT_NOTIFY_TEXT_LIMIT: String(cfg.wechatNotifyTextLimit),
+      WECHAT_BRIDGE_TIMEOUT_SECONDS: String(cfg.wechatBridgeTimeoutSeconds),
+      WECHAT_BRIDGE_MAX_ATTEMPTS: String(cfg.wechatBridgeMaxAttempts),
+      WECHAT_ALLOW_ALL_MEMBERS: String(cfg.wechatAllowAllMembers),
       XIANYU_BACKEND: cfg.xianyuBackend,
       SESSION_BACKEND: cfg.sessionBackend,
       SESSION_HISTORY_LIMIT: String(cfg.sessionHistoryLimit),
@@ -297,6 +312,10 @@ export class ConfigStore {
       env.WECOM_CALLBACK_ENCODING_AES_KEY = secrets.wecomCallbackEncodingAesKey;
     }
     if (cfg.wecomCallbackReceiveId) env.WECOM_CALLBACK_RECEIVE_ID = cfg.wecomCallbackReceiveId;
+    if (cfg.wechatBridgeUrl) env.WECHAT_BRIDGE_URL = cfg.wechatBridgeUrl;
+    if (secrets.wechatBridgeToken) env.WECHAT_BRIDGE_TOKEN = secrets.wechatBridgeToken;
+    if (secrets.wechatNotifyTargets) env.WECHAT_NOTIFY_TARGETS = secrets.wechatNotifyTargets;
+    if (secrets.wechatAdminUserIds) env.WECHAT_ADMIN_USER_IDS = secrets.wechatAdminUserIds;
     if (cfg.redisUrl) env.REDIS_URL = cfg.redisUrl;
     if (cfg.replyRulesPath) env.REPLY_RULES_PATH = cfg.replyRulesPath;
     if (cfg.auditLogPath) env.AUDIT_LOG_PATH = cfg.auditLogPath;
@@ -332,6 +351,12 @@ export class ConfigStore {
           typeof raw.wecomCallbackEncodingAesKey === 'string'
             ? raw.wecomCallbackEncodingAesKey
             : undefined,
+        wechatBridgeToken:
+          typeof raw.wechatBridgeToken === 'string' ? raw.wechatBridgeToken : undefined,
+        wechatNotifyTargets:
+          typeof raw.wechatNotifyTargets === 'string' ? raw.wechatNotifyTargets : undefined,
+        wechatAdminUserIds:
+          typeof raw.wechatAdminUserIds === 'string' ? raw.wechatAdminUserIds : undefined,
         adminPasswordHash: typeof raw.adminPasswordHash === 'string' ? raw.adminPasswordHash : undefined,
         ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeys: providerKeys } : {}),
       };
@@ -367,6 +392,9 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
     wecomWebhookUrlConfigured: Boolean(secrets.wecomWebhookUrl),
     wecomCallbackTokenConfigured: Boolean(secrets.wecomCallbackToken),
     wecomCallbackEncodingAesKeyConfigured: Boolean(secrets.wecomCallbackEncodingAesKey),
+    wechatBridgeTokenConfigured: Boolean(secrets.wechatBridgeToken),
+    wechatNotifyTargetsConfigured: Boolean(secrets.wechatNotifyTargets),
+    wechatAdminUserIdsConfigured: Boolean(secrets.wechatAdminUserIds),
     // 没有声明任何供应商密钥时省略该字段，保持旧快照形状不变
     ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeysConfigured: providerKeys } : {}),
   };
@@ -556,4 +584,61 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
   if (!next.wecomWsUrl) next.wecomWsUrl = DEFAULT_APP_CONFIG.wecomWsUrl;
 
   return next;
+}
+
+/**
+ * 个人微信配置的后端启动约束：未启用时允许全空，启用后必须同时有桥接地址和通知目标。
+ * 目标与会话管理员标识只在加密 secrets 中处理，错误信息不回显其内容。
+ */
+function validateWechatConfiguration(config: AppConfig, secrets: EncryptedSecrets): void {
+  const url = config.wechatBridgeUrl.trim();
+  const token = secrets.wechatBridgeToken?.trim() ?? '';
+  const targets = secrets.wechatNotifyTargets?.trim() ?? '';
+  const adminIds = secrets.wechatAdminUserIds?.trim() ?? '';
+  if (!url && !token && !targets && !adminIds && !config.wechatAllowAllMembers) return;
+  if (!url || !targets) {
+    throw new ConfigValidationError('个人微信配置不完整：需同时填写桥接地址和通知目标');
+  }
+  if (token.length > 512 || targets.length > 4096 || adminIds.length > 2048) {
+    throw new ConfigValidationError('个人微信配置长度超出限制');
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new ConfigValidationError('个人微信桥接地址不合法');
+  }
+  if (
+    (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    parsedUrl.search ||
+    parsedUrl.hash
+  ) {
+    throw new ConfigValidationError('个人微信桥接地址需为不含凭据、查询参数或片段的 HTTP(S) 地址');
+  }
+
+  let targetCount = 0;
+  for (const piece of targets.split(',')) {
+    const item = piece.trim();
+    if (!item) continue;
+    const separator = item.indexOf(':');
+    if (separator <= 0) {
+      throw new ConfigValidationError(
+        '个人微信通知目标格式错误，应为 room:<群> 或 contact:<联系人>',
+      );
+    }
+    const kind = item.slice(0, separator).trim().toLowerCase();
+    const value = item.slice(separator + 1).trim();
+    if ((kind !== 'room' && kind !== 'group' && kind !== 'contact') || !value || value.length > 128) {
+      throw new ConfigValidationError(
+        '个人微信通知目标格式错误，仅支持 room、group 或 contact 且目标不能为空或过长',
+      );
+    }
+    targetCount += 1;
+  }
+  if (targetCount === 0) {
+    throw new ConfigValidationError('至少配置一个个人微信通知目标');
+  }
 }

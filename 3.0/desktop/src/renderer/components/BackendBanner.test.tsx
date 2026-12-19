@@ -47,6 +47,9 @@ describe('BackendBanner', () => {
       xianyu: {
         openLogin: vi.fn(),
       },
+      wechat: {
+        openLogin: vi.fn(),
+      },
     };
   });
 

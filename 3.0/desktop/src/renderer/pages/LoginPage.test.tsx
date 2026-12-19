@@ -145,6 +145,7 @@ describe('LoginPage', () => {
         testQq: vi.fn(),
       },
       xianyu: { openLogin },
+      wechat: { openLogin: vi.fn() },
     };
 
     try {

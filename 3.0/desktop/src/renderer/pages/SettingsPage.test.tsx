@@ -46,6 +46,9 @@ function createDesktopMock(): DesktopAPI {
             wecomWebhookUrlConfigured: false,
             wecomCallbackTokenConfigured: false,
             wecomCallbackEncodingAesKeyConfigured: false,
+            wechatBridgeTokenConfigured: false,
+            wechatNotifyTargetsConfigured: false,
+            wechatAdminUserIdsConfigured: false,
           },
         },
       })),
@@ -60,6 +63,9 @@ function createDesktopMock(): DesktopAPI {
             wecomWebhookUrlConfigured: true,
             wecomCallbackTokenConfigured: true,
             wecomCallbackEncodingAesKeyConfigured: true,
+            wechatBridgeTokenConfigured: true,
+            wechatNotifyTargetsConfigured: true,
+            wechatAdminUserIdsConfigured: true,
           },
         },
       })),
@@ -70,6 +76,9 @@ function createDesktopMock(): DesktopAPI {
     },
     xianyu: {
       openLogin: vi.fn(),
+    },
+    wechat: {
+      openLogin: vi.fn(async () => ({ ok: true as const, data: null })),
     },
   };
 }
@@ -113,6 +122,15 @@ describe('SettingsPage & PasswordGate', () => {
       last_ws_error: null,
       notify_transport: 'auto',
       transport: 'disabled',
+    });
+    vi.mocked(settingsApi.getWechatStatus).mockResolvedValue({
+      configured: false,
+      notify_target_count: 0,
+      logged_in: false,
+      ready: false,
+      last_error: null,
+      commands_ready: false,
+      admin_count: 0,
     });
   });
 
@@ -327,5 +345,90 @@ describe('SettingsPage & PasswordGate', () => {
     expect(tokenInput).toHaveValue('');
     expect(aesInput).toHaveValue('');
     expect(await screen.findByText(/智能机器人 Secret（WECOM_BOT_SECRET，状态：已配置）/)).toBeInTheDocument();
+  });
+
+  it('个人微信配置页将口令、目标与管理员标识作为密钥保存，并支持刷新状态和打开本机扫码页', async () => {
+    vi.mocked(api.config.save).mockImplementation(async (_token, payload) => ({
+      ok: true as const,
+      data: {
+        config: { ...DEFAULT_APP_CONFIG, ...payload.config },
+        secrets: {
+          llmApiKeyConfigured: false,
+          qqBotSecretConfigured: false,
+          wecomBotSecretConfigured: false,
+          wecomWebhookUrlConfigured: false,
+          wecomCallbackTokenConfigured: false,
+          wecomCallbackEncodingAesKeyConfigured: false,
+          wechatBridgeTokenConfigured: true,
+          wechatNotifyTargetsConfigured: true,
+          wechatAdminUserIdsConfigured: true,
+        },
+      },
+    }));
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('tab', { name: '个人微信配置' }));
+    expect(await screen.findByText(/个人微信号 \/ 个人微信群由独立 Wechaty 桥接进程连接/)).toBeInTheDocument();
+    expect(screen.getByText(/二维码只在系统浏览器的本机桥接页面显示/)).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/桥接地址（WECHAT_BRIDGE_URL）/), 'http://127.0.0.1:8787');
+    const tokenInput = screen.getByLabelText(/桥接口令（WECHAT_BRIDGE_TOKEN/);
+    const targetsInput = screen.getByLabelText(/通知目标与会话白名单/);
+    const adminInput = screen.getByLabelText(/指令管理员（WECHAT_ADMIN_USER_IDS/);
+    await userEvent.type(tokenInput, 'bridge-token-test');
+    await userEvent.type(targetsInput, 'room:ops-test,contact:owner-test');
+    await userEvent.type(adminInput, 'sender-test-1');
+
+    const limitInput = screen.getByLabelText('通知字数上限（50-4000）');
+    fireEvent.change(limitInput, { target: { value: '1500' } });
+    await userEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认保存' }),
+    );
+
+    const savePayload = vi.mocked(api.config.save).mock.calls[0][1];
+    expect(savePayload.config).toEqual(
+      expect.objectContaining({
+        wechatBridgeUrl: 'http://127.0.0.1:8787',
+        wechatNotifyTextLimit: 1500,
+      }),
+    );
+    expect(savePayload.config).not.toHaveProperty('wechatNotifyTargets');
+    expect(savePayload.config).not.toHaveProperty('wechatAdminUserIds');
+    expect(savePayload.config).not.toHaveProperty('wechatBridgeToken');
+    expect(savePayload.secrets).toEqual(
+      expect.objectContaining({
+        wechatBridgeToken: 'bridge-token-test',
+        wechatNotifyTargets: 'room:ops-test,contact:owner-test',
+        wechatAdminUserIds: 'sender-test-1',
+      }),
+    );
+
+    expect(tokenInput).toHaveValue('');
+    expect(targetsInput).toHaveValue('');
+    expect(adminInput).toHaveValue('');
+    expect(await screen.findByText(/桥接口令（WECHAT_BRIDGE_TOKEN，状态：已配置）/)).toBeInTheDocument();
+    expect(screen.getByText(/通知目标与会话白名单（WECHAT_NOTIFY_TARGETS，状态：已配置）/)).toBeInTheDocument();
+    expect(screen.getByText(/指令管理员（WECHAT_ADMIN_USER_IDS，状态：已配置）/)).toBeInTheDocument();
+
+    vi.mocked(settingsApi.getWechatStatus).mockResolvedValueOnce({
+      configured: true,
+      notify_target_count: 2,
+      logged_in: true,
+      ready: true,
+      last_error: null,
+      commands_ready: true,
+      admin_count: 1,
+    });
+    await userEvent.click(screen.getByRole('button', { name: '刷新桥接状态' }));
+    expect(await screen.findByText(/后端当前状态：已启用 · 通知目标 2 个/)).toBeInTheDocument();
+    expect(screen.getByText(/登录 已登录 · 发送就绪 是/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '打开扫码登录页' }));
+    expect(api.wechat.openLogin).toHaveBeenCalledWith('tok-verify');
+    expect(await screen.findByText('已在本机浏览器打开个人微信扫码登录页')).toBeInTheDocument();
   });
 });

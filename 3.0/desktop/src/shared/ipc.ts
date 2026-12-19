@@ -31,6 +31,8 @@ export const IPC_CHANNELS = {
   configTestQq: 'config:test-qq',
   // 闲鱼内置扫码窗口自动抓取 Cookie（Cookie 不经过渲染进程）
   xianyuOpenLogin: 'xianyu:open-login',
+  // 在系统浏览器打开本机个人微信桥接的扫码页（二维码不经过渲染进程）
+  wechatOpenLogin: 'wechat:open-login',
 } as const;
 
 /** 允许渲染进程 invoke 的通道白名单（主进程注册时逐一校验） */
@@ -47,6 +49,7 @@ export const INVOKE_CHANNELS = [
   IPC_CHANNELS.configSave,
   IPC_CHANNELS.configTestQq,
   IPC_CHANNELS.xianyuOpenLogin,
+  IPC_CHANNELS.wechatOpenLogin,
 ] as const;
 
 export type InvokeChannel = (typeof INVOKE_CHANNELS)[number];
@@ -92,6 +95,7 @@ export type IpcErrorCode =
   | 'storage_unavailable'
   | 'login_cancelled'
   | 'backend_unreachable'
+  | 'wechat_bridge_unavailable'
   | 'internal';
 
 /** preload 通过 contextBridge 暴露到 window.desktopAPI 的形状 */
@@ -121,5 +125,8 @@ export interface DesktopAPI {
   };
   xianyu: {
     openLogin(): Promise<IpcResult<XianyuLoginResponse>>;
+  };
+  wechat: {
+    openLogin(token: string): Promise<IpcResult<null>>;
   };
 }

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ProvidersResponse, QqStatusResponse, WecomStatusResponse } from '../../shared/api';
+import type {
+  ProvidersResponse,
+  QqStatusResponse,
+  WechatStatusResponse,
+  WecomStatusResponse,
+} from '../../shared/api';
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
@@ -10,20 +15,28 @@ import {
 } from '../../shared/config';
 import { getDesktopAPI } from '../api/desktop';
 import { ipcErrorMessage, toUserMessage } from '../api/errors';
-import { getLlmProviders, getQqStatus, getWecomStatus, switchLlmProvider } from '../api/settings';
+import {
+  getLlmProviders,
+  getQqStatus,
+  getWechatStatus,
+  getWecomStatus,
+  switchLlmProvider,
+} from '../api/settings';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PasswordGate from '../components/PasswordGate';
+import WechatSettingsForm, { type WechatSecretInputs } from '../components/WechatSettingsForm';
 import WecomSettingsForm, { type WecomSecretInputs } from '../components/WecomSettingsForm';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 
-type SettingsTab = 'llm' | 'qq' | 'wecom' | 'general' | 'security';
+type SettingsTab = 'llm' | 'qq' | 'wecom' | 'wechat' | 'general' | 'security';
 type SaveMode = 'save' | 'save-and-restart' | null;
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'llm', label: 'LLM 配置' },
   { id: 'qq', label: 'QQ Bot 配置' },
   { id: 'wecom', label: '企业微信 Bot 配置' },
+  { id: 'wechat', label: '个人微信配置' },
   { id: 'general', label: '通用配置' },
   { id: 'security', label: '安全' },
 ];
@@ -33,6 +46,12 @@ const EMPTY_WECOM_SECRET_INPUTS: WecomSecretInputs = {
   webhookUrl: '',
   callbackToken: '',
   callbackEncodingAesKey: '',
+};
+
+const EMPTY_WECHAT_SECRET_INPUTS: WechatSecretInputs = {
+  bridgeToken: '',
+  notifyTargets: '',
+  adminUserIds: '',
 };
 
 type ProviderKeyField = { name: string; envName: string; model: string };
@@ -76,6 +95,9 @@ export default function SettingsPage() {
     wecomWebhookUrlConfigured: false,
     wecomCallbackTokenConfigured: false,
     wecomCallbackEncodingAesKeyConfigured: false,
+    wechatBridgeTokenConfigured: false,
+    wechatNotifyTargetsConfigured: false,
+    wechatAdminUserIdsConfigured: false,
   });
   // 密钥输入框留空表示不修改，保存成功后立即清空
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
@@ -84,16 +106,22 @@ export default function SettingsPage() {
   const [wecomSecretInputs, setWecomSecretInputs] = useState<WecomSecretInputs>(
     EMPTY_WECOM_SECRET_INPUTS,
   );
+  const [wechatSecretInputs, setWechatSecretInputs] = useState<WechatSecretInputs>(
+    EMPTY_WECHAT_SECRET_INPUTS,
+  );
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [saveMode, setSaveMode] = useState<SaveMode>(null);
   const [saving, setSaving] = useState(false);
   const [testingQq, setTestingQq] = useState(false);
   const [qqTestMessage, setQqTestMessage] = useState<string | null>(null);
+  const [refreshingWechat, setRefreshingWechat] = useState(false);
+  const [openingWechatLogin, setOpeningWechatLogin] = useState(false);
 
   // 后端运行态信息（只读 + 供应商切换）
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [qqStatus, setQqStatus] = useState<QqStatusResponse | null>(null);
   const [wecomStatus, setWecomStatus] = useState<WecomStatusResponse | null>(null);
+  const [wechatStatus, setWechatStatus] = useState<WechatStatusResponse | null>(null);
 
   // 安全 Tab：修改管理密码
   const [currentPwd, setCurrentPwd] = useState('');
@@ -115,6 +143,7 @@ export default function SettingsPage() {
       setLlmProviderKeysInput({});
       setQqBotSecretInput('');
       setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
+      setWechatSecretInputs(EMPTY_WECHAT_SECRET_INPUTS);
       setCurrentPwd('');
       setNewPwd('');
       setConfirmPwd('');
@@ -187,6 +216,11 @@ export default function SettingsPage() {
         if (active) setWecomStatus(res);
       })
       .catch(() => undefined);
+    void getWechatStatus(controller.signal)
+      .then((res) => {
+        if (active) setWechatStatus(res);
+      })
+      .catch(() => undefined);
 
     return () => {
       active = false;
@@ -215,6 +249,9 @@ export default function SettingsPage() {
           wecomWebhookUrl: wecomSecretInputs.webhookUrl || undefined,
           wecomCallbackToken: wecomSecretInputs.callbackToken || undefined,
           wecomCallbackEncodingAesKey: wecomSecretInputs.callbackEncodingAesKey || undefined,
+          wechatBridgeToken: wechatSecretInputs.bridgeToken || undefined,
+          wechatNotifyTargets: wechatSecretInputs.notifyTargets || undefined,
+          wechatAdminUserIds: wechatSecretInputs.adminUserIds || undefined,
         },
       });
       if (!result.ok) {
@@ -228,6 +265,7 @@ export default function SettingsPage() {
       setLlmProviderKeysInput({});
       setQqBotSecretInput('');
       setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
+      setWechatSecretInputs(EMPTY_WECHAT_SECRET_INPUTS);
 
       if (shouldRestart) {
         const restarted = await api.backend.restart();
@@ -237,6 +275,9 @@ export default function SettingsPage() {
           toast.success('配置已保存，本地服务已重启生效');
           void getWecomStatus()
             .then((res) => setWecomStatus(res))
+            .catch(() => undefined);
+          void getWechatStatus()
+            .then((res) => setWechatStatus(res))
             .catch(() => undefined);
         } else {
           toast.error(`配置已保存，后端未就绪：${restarted.data.message}`);
@@ -271,6 +312,34 @@ export default function SettingsPage() {
       }
     } finally {
       setTestingQq(false);
+    }
+  };
+
+  const handleRefreshWechatStatus = async (): Promise<void> => {
+    setRefreshingWechat(true);
+    try {
+      setWechatStatus(await getWechatStatus());
+    } catch (error) {
+      toast.error(toUserMessage(error));
+    } finally {
+      setRefreshingWechat(false);
+    }
+  };
+
+  const handleOpenWechatLogin = async (): Promise<void> => {
+    if (!api) return;
+    setOpeningWechatLogin(true);
+    try {
+      const result = await api.wechat.openLogin(session.token);
+      if (result.ok) {
+        toast.success('已在本机浏览器打开个人微信扫码登录页');
+      } else if (result.code === 'unauthorized') {
+        lockOut(ipcErrorMessage(result.code));
+      } else {
+        toast.error(ipcErrorMessage(result.code));
+      }
+    } finally {
+      setOpeningWechatLogin(false);
     }
   };
 
@@ -810,6 +879,23 @@ export default function SettingsPage() {
               onSecretInputChange={(patch) =>
                 setWecomSecretInputs((prev) => ({ ...prev, ...patch }))
               }
+            />
+          )}
+
+          {activeTab === 'wechat' && (
+            <WechatSettingsForm
+              config={config}
+              secrets={secrets}
+              secretInputs={wechatSecretInputs}
+              wechatStatus={wechatStatus}
+              refreshing={refreshingWechat}
+              openingLogin={openingWechatLogin}
+              onConfigChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+              onSecretInputChange={(patch) =>
+                setWechatSecretInputs((prev) => ({ ...prev, ...patch }))
+              }
+              onRefreshStatus={() => void handleRefreshWechatStatus()}
+              onOpenLogin={() => void handleOpenWechatLogin()}
             />
           )}
 

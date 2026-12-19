@@ -69,7 +69,7 @@ pnpm install
 pnpm dev
 ```
 
-默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可本地开发。3.0 个人微信号/个人微信群捞人通知使用独立 Wechaty 桥接进程，详见 [3.0 个人微信接入](3.0/docs/wechat-personal.md)。详细步骤见 [3.0 STEP](3.0/STEP.MD)。
+默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可本地开发。3.0 个人微信号/个人微信群通知与入站指令使用独立 Wechaty 桥接进程，桌面端设置页已提供个人微信配置/状态与本机扫码入口，详见 [3.0 个人微信接入](3.0/docs/wechat-personal.md) 和 [3.0 STEP](3.0/STEP.MD)。
 
 ### 1.0
 

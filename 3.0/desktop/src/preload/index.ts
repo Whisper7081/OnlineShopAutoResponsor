@@ -61,6 +61,10 @@ const desktopAPI: DesktopAPI = {
     openLogin: () =>
       ipcRenderer.invoke(IPC_CHANNELS.xianyuOpenLogin) as Promise<IpcResult<XianyuLoginResponse>>,
   },
+  wechat: {
+    openLogin: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.wechatOpenLogin, token) as Promise<IpcResult<null>>,
+  },
 };
 
 contextBridge.exposeInMainWorld('desktopAPI', desktopAPI);

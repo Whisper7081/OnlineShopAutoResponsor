@@ -15,7 +15,9 @@
 - 已按维护者授权实现个人微信号 / 个人微信群捞人通知：后端 `service/wechat/` 通过本机 HTTP 调用独立 `wechat-bridge/`（Wechaty），支持个人群（`room:`）和个人联系人（`contact:`）目标。
 - 已实现个人微信群/联系人入站文本转发到 `POST /api/wechat/events`，按 `WECHAT_NOTIFY_TARGETS` 会话白名单和 `WECHAT_ADMIN_USER_IDS`/`WECHAT_ALLOW_ALL_MEMBERS` 授权后交给共享 `CommandDispatcher`（`WECHAT_PROFILE`）；支持 `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`，桥接把回复发回原会话。
 - 已实现 `GET /api/wechat/status`、`/healthz.wechat_configured`、目标解析、桥接重试/幂等请求 ID、通知审计与离线测试；捞人 / 定制订单 / 告警三类通知可经 `CompositeNotifier` 发送。
-- 已完成开发基线复制、个人微信桥接协议与文档；桌面端个人微信配置/状态界面、图片/文件/语音入站与真实账号扫码测试群联调尚未完成。
+- 已完成桌面端「个人微信配置」页：桥接地址、超时、重试与通知长度写入普通配置；桥接口令、通知目标与会话白名单、管理员 sender ID 仅经 Electron `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量。页面可刷新桥接登录/就绪状态，并通过设置会话 token 校验的受限 IPC 在系统浏览器打开本机 loopback 扫码页，二维码与口令不经过渲染进程。
+- 已新增 `service/scripts/wechat_check.py`：可等待扫码登录就绪，并在就绪后向全部已配置目标发送一条自检消息；只输出数量与结果，不输出联系人标识，发送结果写入既有审计日志。
+- 已完成开发基线复制、个人微信桥接协议与文档；图片/文件/语音入站与真实账号扫码测试群联调尚未完成。
 
 ### 可借鉴技术
 
@@ -31,4 +33,4 @@
 
 ## 下一步
 
-按 [`STEP.MD`](STEP.MD) 继续完成桌面端个人微信状态与配置界面、真实账号登录验证、测试群联调和媒体消息支持。每个阶段完成后更新本文件和根目录 [`../日志.md`](../日志.md)。
+按 [`STEP.MD`](STEP.MD) 继续完成真实账号登录验证、测试群联调（含 `wechat_check.py` 自检）和媒体消息支持。每个阶段完成后更新本文件和根目录 [`../日志.md`](../日志.md)。

@@ -63,6 +63,7 @@ const IPC_MESSAGES: Record<IpcErrorCode, string> = {
   storage_unavailable: '系统安全存储不可用，无法读写敏感配置',
   login_cancelled: '已取消扫码登录',
   backend_unreachable: '无法连接本地服务，请确认后端已启动',
+  wechat_bridge_unavailable: '请先保存本机个人微信桥接地址（例如 http://127.0.0.1:8787）',
   internal: '操作失败，请稍后重试',
 };
 
