@@ -104,15 +104,25 @@ async def download_media(
     max_bytes: int = MAX_BOT_IMAGE_BYTES,
     aes_key: str = "",
 ) -> tuple[bytes, str]:
-    """下载媒体字节并校验上限；若提供 aes_key 则解密后返回 (bytes, content_type)。"""
-    response = await http.get(url)
-    response.raise_for_status()
-    data = response.content
+    """流式下载媒体字节并校验上限；若提供 aes_key 则解密后返回 (bytes, content_type)。"""
+    async with http.stream("GET", url) as response:
+        response.raise_for_status()
+        raw_length = response.headers.get("content-length", "").strip()
+        if raw_length.isdigit() and int(raw_length) > max_bytes:
+            raise ValueError(f"媒体大小超过上限（{max_bytes} 字节）")
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in response.aiter_bytes():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"媒体大小超过上限（{max_bytes} 字节）")
+            chunks.append(chunk)
+        content_type = response.headers.get("content-type", "").split(";")[0].strip()
+    data = b"".join(chunks)
     if not data:
         raise ValueError("下载到的媒体内容为空")
-    if len(data) > max_bytes:
-        raise ValueError(f"媒体大小超过上限（{max_bytes} 字节）")
     if aes_key.strip():
         data = decrypt_media_bytes(data, aes_key)
-    content_type = response.headers.get("content-type", "").split(";")[0].strip()
     return data, content_type

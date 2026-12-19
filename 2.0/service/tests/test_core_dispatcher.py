@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from core.audit import InMemoryAuditLog
@@ -241,3 +243,152 @@ async def test_wecom_group_chat_answers_without_mutating_session() -> None:
     assert responder.calls == ["这个商品能定制吗"]
     assert "wecom.chat" in audit.events()
     assert await machine.list_sessions() == []
+
+
+@pytest.mark.asyncio
+async def test_cross_channel_conflict_blocks_other_channel_and_allows_takeover() -> None:
+    audit = InMemoryAuditLog()
+    machine = SessionMachine(InMemorySessionStore(), audit=audit)
+    sender = FakeSender()
+    qq_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"qq-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=QQ_PROFILE,
+    )
+    wecom_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"wc-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=WECOM_PROFILE,
+    )
+
+    # 1. QQ 渠道回复买家，自动接管并锁定会话
+    first = await qq_dispatcher.handle(
+        _event("q-reply-1", "/reply buyer-c 你好，我来跟进", sender_id="qq-admin", channel="qq")
+    )
+    assert first.handled is True
+    assert first.reason == "ok"
+    assert sender.texts == [("buyer-c", "你好，我来跟进")]
+
+    # 同渠道（QQ）可继续回复
+    second_qq = await qq_dispatcher.handle(
+        _event("q-reply-2", "/reply buyer-c 补充一下发货时间", sender_id="qq-admin", channel="qq")
+    )
+    assert second_qq.handled is True
+    assert second_qq.reason == "ok"
+    assert len(sender.texts) == 2
+
+    # 2. 企业微信尝试 reply / note / copysend / pause 均被拦截，不发闲鱼消息
+    for idx, cmd in enumerate(
+        [
+            "/reply buyer-c 企微这边也回一句",
+            "/note buyer-c 企微记口径",
+            "/copysend buyer-c 企微转发",
+            "/pause buyer-c",
+        ],
+        start=1,
+    ):
+        blocked = await wecom_dispatcher.handle(
+            _event(f"w-block-{idx}", cmd, sender_id="wc-admin", channel="wecom")
+        )
+        assert blocked.handled is True
+        assert blocked.reason == "failed"
+        assert blocked.reply and "QQ" in blocked.reply and "takeover buyer-c" in blocked.reply
+    assert len(sender.texts) == 2
+    assert "wecom.channel.conflict" in audit.events()
+
+    # status 仍可跨渠道只读查看，并显示当前接管渠道
+    status_out = await wecom_dispatcher.handle(
+        _event("w-status", "/status buyer-c", sender_id="wc-admin", channel="wecom")
+    )
+    assert status_out.handled is True
+    assert status_out.reply and "接管渠道：QQ（qq:qq-admin）" in status_out.reply
+
+    # 3. 企业微信显式 takeover 后接管成功，随后企微可发、QQ 被拦截
+    takeover = await wecom_dispatcher.handle(
+        _event("w-takeover", "/接管 buyer-c", sender_id="wc-admin", channel="wecom")
+    )
+    assert takeover.handled is True
+    assert takeover.reason == "ok"
+    assert takeover.reply and "原接管渠道：QQ 已暂停" in takeover.reply
+
+    wc_reply = await wecom_dispatcher.handle(
+        _event(
+            "w-reply-ok",
+            "/reply buyer-c 现由企微继续处理",
+            sender_id="wc-admin",
+            channel="wecom",
+        )
+    )
+    assert wc_reply.handled is True
+    assert wc_reply.reason == "ok"
+    assert sender.texts[-1] == ("buyer-c", "现由企微继续处理")
+
+    qq_blocked = await qq_dispatcher.handle(
+        _event("q-blocked", "/reply buyer-c QQ 再发试试", sender_id="qq-admin", channel="qq")
+    )
+    assert qq_blocked.reason == "failed"
+    assert qq_blocked.reply and "企业微信" in qq_blocked.reply
+    assert "qq.channel.conflict" in audit.events()
+
+    # 4. resume 释放渠道锁后，QQ 可重新回复
+    resumed = await wecom_dispatcher.handle(
+        _event("w-resume", "/resume buyer-c", sender_id="wc-admin", channel="wecom")
+    )
+    assert resumed.reason == "ok"
+    qq_after_resume = await qq_dispatcher.handle(
+        _event(
+            "q-after-resume",
+            "/reply buyer-c 恢复后再次介入",
+            sender_id="qq-admin",
+            channel="qq",
+        )
+    )
+    assert qq_after_resume.reason == "ok"
+    assert sender.texts[-1] == ("buyer-c", "恢复后再次介入")
+
+
+@pytest.mark.asyncio
+async def test_agent_paused_session_allows_any_channel_and_concurrent_race_is_serialized() -> None:
+    audit = InMemoryAuditLog()
+    machine = SessionMachine(InMemorySessionStore(), audit=audit)
+
+    class SlowSender(FakeSender):
+        async def send_to(self, buyer_id: str, text: str) -> str:
+            await asyncio.sleep(0.02)
+            return await super().send_to(buyer_id, text)
+
+    sender = SlowSender()
+    qq_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"qq-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=QQ_PROFILE,
+    )
+    wecom_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"wc-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=WECOM_PROFILE,
+    )
+
+    # AI 自动捞人暂停（actor=agent）不锁定任何人工渠道，企微和 QQ 并发抢答时只允许一个发出
+    await machine.pause("buyer-race", reason="llm_error", actor="agent")
+
+    qq_out, wc_out = await asyncio.gather(
+        qq_dispatcher.handle(
+            _event("race-q", "/reply buyer-race QQ抢答", sender_id="qq-admin", channel="qq")
+        ),
+        wecom_dispatcher.handle(
+            _event("race-w", "/reply buyer-race 企微抢答", sender_id="wc-admin", channel="wecom")
+        ),
+    )
+
+    reasons = sorted([qq_out.reason or "", wc_out.reason or ""])
+    assert reasons == ["failed", "ok"]
+    assert len(sender.texts) == 1

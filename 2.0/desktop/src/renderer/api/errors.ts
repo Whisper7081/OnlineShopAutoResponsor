@@ -15,6 +15,8 @@ export class ApiError extends Error {
 
 const STATUS_MESSAGES: Record<number, string> = {
   400: '请求内容有误，请检查后重试',
+  401: '鉴权失败，请检查凭据或重新验证',
+  403: '无权限执行此操作',
   404: '未找到该资源',
   409: '该会话当前状态不允许此操作',
   422: '请求参数不合法，请检查后重试',

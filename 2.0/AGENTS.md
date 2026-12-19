@@ -1,11 +1,11 @@
 # AGENTS.md — 仓库协作规则
 
-本文件列出所有编码代理必须遵守的项目规则。专题说明见 [`docs/architecture.md`](docs/architecture.md)、[`docs/desktop-development.md`](docs/desktop-development.md)、[`docs/configuration.md`](docs/configuration.md)、[`docs/api-contracts.md`](docs/api-contracts.md)。
+本文件列出所有编码代理必须遵守的项目规则。专题说明见 [`docs/architecture.md`](docs/architecture.md)、[`docs/desktop-development.md`](docs/desktop-development.md)、[`docs/configuration.md`](docs/configuration.md)、[`docs/api-contracts.md`](docs/api-contracts.md)；2.0 版本开发进度见 [`PROCESS.md`](PROCESS.md)。
 
 ## 项目概览
 
-- Electron + React/TypeScript 桌面端，Python 3.11+ / FastAPI 后端；闲鱼消息通道由 `service/xianyu/` 管理，QQ 官方 Bot 已实现。
-- 企业微信 2.0 后端已接入官方智能机器人长连接、群机器人 webhook 与 URL 回调模式，桌面端已提供「企业微信 Bot 配置」Tab（密钥经 `safeStorage` 加密），见 [`docs/wecom-integration-design.md`](docs/wecom-integration-design.md) 与 [`docs/wecom-implementation-plan.md`](docs/wecom-implementation-plan.md)。不接入个人微信或个人微信群，不使用逆向/外挂方案。
+- Electron + React/TypeScript 桌面端，Python 3.11+ / FastAPI 后端；闲鱼消息通道由 `service/xianyu/` 管理。
+- 不接入个人微信或个人微信群，不使用逆向/外挂方案。各模块（含企业微信）的已实现与未实现状态见 [`PROCESS.md`](PROCESS.md)。
 - 项目层次和依赖边界见 [`docs/architecture.md`](docs/architecture.md)；桌面端安全边界见 [`docs/desktop-development.md`](docs/desktop-development.md)。
 
 ## 必须遵守
@@ -35,7 +35,7 @@
 ### 变更与验证
 
 - 本目录 `2.0/` 是当前开发版本；`1.0/` 是上一版本归档，只在获得维护者确认后修改。不要在 `1.0/` 中直接开发新功能。
-- 修改前先阅读相关文档和实现，检查工作区状态，保留他人已有改动；只做满足任务所需的改动。
+- 修改前先阅读相关文档和实现，检查工作区状态，保留他人已有改动；只做满足任务所需的最小改动。
 - 未经确认不得新增/删除依赖，不得修改 `agent/reply-rules.md`、闲鱼/QQ/企微适配层、会话状态机、后端路由契约、桌面端主进程/preload/IPC、构建配置、`.env.example`、`AGENTS.md`、`README.md`、日志历史或 `.github/` 治理/CI 配置；删除已有文件同样需要确认。
 - 不得执行 `git commit`、`git push`、Issue/PR 操作，除非维护者明确授权。不得强推或丢弃他人改动。
 - 按改动范围运行相关检查，并准确报告实际结果；未运行的测试不得声称通过。命令见 [`README.md`](README.md) 与桌面端专题文档。
@@ -44,6 +44,7 @@
 
 ## 文档索引
 
+- [开发进度](PROCESS.md)：2.0 版本已实现能力、待验证与未实现事项。
 - [系统架构](docs/architecture.md)：模块职责、依赖方向、消息主链路。
 - [桌面端开发约定](docs/desktop-development.md)：Electron 进程边界、IPC、安全与测试。
 - [配置与密钥](docs/configuration.md)：配置来源、敏感项存储、环境变量映射。

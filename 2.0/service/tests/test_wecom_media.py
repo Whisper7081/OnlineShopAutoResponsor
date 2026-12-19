@@ -17,6 +17,7 @@ from wecom.media import (
     MAX_WEBHOOK_IMAGE_BYTES,
     build_webhook_image_payload,
     decrypt_media_bytes,
+    download_media,
     encrypt_media_bytes,
     split_upload_chunks,
 )
@@ -239,3 +240,57 @@ def test_parse_single_chat_media_and_mixed_image_attachments() -> None:
     assert mixed is not None
     assert mixed.text == "看下这个"
     assert [a.url for a in mixed.image_attachments] == ["https://img.invalid/m.png"]
+
+
+@pytest.mark.asyncio
+async def test_download_media_streaming_limits_and_decrypt() -> None:
+    plaintext = b"stream-media-secret-payload"
+    encrypted = encrypt_media_bytes(plaintext, TEST_AES_KEY)
+
+    class ChunkedStream(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+            self.yielded = 0
+
+        async def __aiter__(self):  # type: ignore[no-untyped-def]
+            for chunk in self._chunks:
+                self.yielded += 1
+                yield chunk
+
+    oversized_stream = ChunkedStream([b"a" * 6, b"b" * 6, b"c" * 6])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/ok.bin"):
+            return httpx.Response(
+                200,
+                content=encrypted,
+                headers={"content-type": "image/png; charset=binary"},
+            )
+        if url.endswith("/empty.bin"):
+            return httpx.Response(200, content=b"")
+        if url.endswith("/header-big.bin"):
+            return httpx.Response(200, content=b"x", headers={"content-length": "999"})
+        if url.endswith("/stream-big.bin"):
+            return httpx.Response(200, stream=oversized_stream)
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        data, content_type = await download_media(
+            "https://img.invalid/ok.bin",
+            http=http,
+            max_bytes=1024,
+            aes_key=TEST_AES_KEY,
+        )
+        assert data == plaintext
+        assert content_type == "image/png"
+
+        with pytest.raises(ValueError, match="空"):
+            await download_media("https://img.invalid/empty.bin", http=http, max_bytes=100)
+
+        with pytest.raises(ValueError, match="上限"):
+            await download_media("https://img.invalid/header-big.bin", http=http, max_bytes=100)
+
+        with pytest.raises(ValueError, match="上限"):
+            await download_media("https://img.invalid/stream-big.bin", http=http, max_bytes=10)
+        assert oversized_stream.yielded == 2

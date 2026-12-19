@@ -23,11 +23,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
+from weakref import WeakKeyDictionary
 
 from core.audit import AuditEntry, AuditSink
 from core.channel import QQ_PROFILE, ChannelProfile
@@ -77,7 +79,48 @@ _ACTION_LABELS: dict[CommandKind, str] = {
     CommandKind.REPLY: "把内容代发到闲鱼该买家",
     CommandKind.NOTE: "登记该买家的真人口径",
     CommandKind.COPY_SEND: "把群里的内容原样转发给该买家",
+    CommandKind.TAKEOVER: "切换当前渠道接管该买家",
 }
+
+#: 参与多渠道互斥锁的已知人工渠道展示名（避免 QQ / 企业微信同时回同一买家）。
+_CHANNEL_DISPLAY_NAMES: dict[str, str] = {
+    "qq": "QQ",
+    "wecom": "企业微信",
+}
+
+#: 跨渠道共享的进程内会话锁（按 SessionMachine 实例隔离，避免并发竞态同时发消息）。
+_MACHINE_BUYER_LOCKS: WeakKeyDictionary[SessionMachine, dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+
+
+def _buyer_lock(machine: SessionMachine, buyer_id: str) -> asyncio.Lock:
+    locks = _MACHINE_BUYER_LOCKS.setdefault(machine, {})
+    lock = locks.get(buyer_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[buyer_id] = lock
+    return lock
+
+
+def _owner_channel(session: BuyerSession) -> str | None:
+    """若会话当前处于 paused 且由某个已知人工渠道接管，返回该渠道名，否则返回 None。"""
+    if session.state is not SessionState.PAUSED:
+        return None
+    paused_by = (session.paused_by or "").strip()
+    if ":" in paused_by:
+        prefix = paused_by.split(":", 1)[0].strip().lower()
+        if prefix in _CHANNEL_DISPLAY_NAMES:
+            return prefix
+    reason = (session.pause_reason or "").strip().lower()
+    for channel in _CHANNEL_DISPLAY_NAMES:
+        if reason.startswith(f"{channel}_"):
+            return channel
+    return None
+
+
+def _channel_display(channel: str) -> str:
+    return _CHANNEL_DISPLAY_NAMES.get(channel, channel)
 
 
 class HumanReplySender(Protocol):
@@ -92,6 +135,10 @@ class HumanReplySender(Protocol):
 
 class HumanReplyError(RuntimeError):
     """真人回复代发失败（通道不可用 / 没有该买家会话 / 会话已关闭）。"""
+
+
+class ChannelConflictError(HumanReplyError):
+    """会话当前正由其他渠道接管，为避免多渠道回复冲突而暂停当前渠道操作。"""
 
 
 class BuyerResolutionError(HumanReplyError):
@@ -153,8 +200,13 @@ def format_status(session: BuyerSession) -> str:
     lines = [
         f"ℹ️ 会话 {label}：{session.state.value}",
         f"暂停原因：{session.pause_reason or '—'}",
-        f"最近消息：\n{_format_messages(session.messages[-STATUS_MESSAGE_LIMIT:])}",
     ]
+    owner = _owner_channel(session)
+    if owner is not None:
+        owner_label = _channel_display(owner)
+        actor_suffix = f"（{session.paused_by}）" if session.paused_by else ""
+        lines.append(f"接管渠道：{owner_label}{actor_suffix}")
+    lines.append(f"最近消息：\n{_format_messages(session.messages[-STATUS_MESSAGE_LIMIT:])}")
     return "\n".join(lines)
 
 
@@ -501,6 +553,8 @@ class CommandDispatcher:
                 reply = await self._note(event, resolved_buyer_id, command.content or "")
             elif kind is CommandKind.COPY_SEND:
                 reply = await self._copy_send(event, resolved_buyer_id, command.content or "")
+            elif kind is CommandKind.TAKEOVER:
+                reply = await self._takeover(event, resolved_buyer_id)
             else:
                 reply = await self._status(resolved_buyer_id)
         except (SessionTransitionError, HumanReplyError) as exc:
@@ -529,20 +583,78 @@ class CommandDispatcher:
         )
         return CommandOutcome(handled=True, reply=reply, reason="ok")
 
+    def _ensure_channel_available(
+        self, session: BuyerSession, *, buyer_id: str, actor: str, action: str
+    ) -> None:
+        """跨渠道互斥保护：若另一渠道正在接管该买家，拒绝当前渠道写入并审计。"""
+        owner = _owner_channel(session)
+        if owner is None or owner == self._profile.name:
+            return
+        owner_display = _channel_display(owner)
+        owner_actor = session.paused_by or owner
+        self._write(
+            event=f"{self._profile.audit_prefix}.channel.conflict",
+            actor=actor,
+            target=buyer_id,
+            summary=f"{self._profile.name} 的 {action} 被拦截：当前由 {owner} 接管",
+            result="blocked",
+            extra={
+                "action": action,
+                "owner_channel": owner,
+                "owner_actor": owner_actor,
+            },
+        )
+        raise ChannelConflictError(
+            f"该买家当前正由 {owner_display} 通道接管中（操作者：{owner_actor}），"
+            f"为避免多渠道回复冲突已暂停{self._profile.display_name}操作；"
+            f"如需切换接管请发送：takeover {buyer_id}"
+        )
+
     # ------------------------------------------------------------------ 具体指令
     async def _pause(self, event: ChannelEvent, buyer_id: str) -> str:
-        session = await self._machine.pause(
-            buyer_id,
-            reason=f"{self._profile.pause_reason_prefix}command",
-            actor=f"{self._profile.actor_prefix}:{event.sender_id}",
-        )
+        actor = f"{self._profile.actor_prefix}:{event.sender_id}"
+        async with _buyer_lock(self._machine, buyer_id):
+            session = await self._machine.get(buyer_id)
+            self._ensure_channel_available(
+                session, buyer_id=buyer_id, actor=actor, action="pause"
+            )
+            session = await self._machine.pause(
+                buyer_id,
+                reason=f"{self._profile.pause_reason_prefix}command",
+                actor=actor,
+            )
         label = _format_buyer_label(session.buyer_nick, session.buyer_id)
         return f"✅ 已暂停 {label} 的自动回复（原因：{self._profile.pause_reason_prefix}command）"
 
-    async def _resume(self, event: ChannelEvent, buyer_id: str) -> str:
-        session, history = await self._machine.resume(
-            buyer_id, actor=f"{self._profile.actor_prefix}:{event.sender_id}"
+    async def _takeover(self, event: ChannelEvent, buyer_id: str) -> str:
+        """显式切换接管渠道：将当前渠道设为该买家的唯一接管方并保持自动回复暂停。"""
+        actor = f"{self._profile.actor_prefix}:{event.sender_id}"
+        async with _buyer_lock(self._machine, buyer_id):
+            session = await self._machine.get(buyer_id)
+            previous_owner = _owner_channel(session)
+            session = await self._machine.pause(
+                buyer_id,
+                reason=f"{self._profile.pause_reason_prefix}takeover",
+                actor=actor,
+            )
+        label = _format_buyer_label(session.buyer_nick, session.buyer_id)
+        if previous_owner and previous_owner != self._profile.name:
+            prev_display = _channel_display(previous_owner)
+            return (
+                f"✅ 已由 {self._profile.display_name} 接管 {label}"
+                f"（原接管渠道：{prev_display} 已暂停）\n"
+                f"处理完继续自动回复：{_resume_hint(session.buyer_nick, buyer_id)}"
+            )
+        return (
+            f"✅ 已由 {self._profile.display_name} 接管 {label} 并暂停自动回复\n"
+            f"处理完继续自动回复：{_resume_hint(session.buyer_nick, buyer_id)}"
         )
+
+    async def _resume(self, event: ChannelEvent, buyer_id: str) -> str:
+        async with _buyer_lock(self._machine, buyer_id):
+            session, history = await self._machine.resume(
+                buyer_id, actor=f"{self._profile.actor_prefix}:{event.sender_id}"
+            )
         return format_resume(session, history)
 
     async def _status(self, buyer_id: str) -> str:
@@ -552,21 +664,25 @@ class CommandDispatcher:
     async def _reply(self, event: ChannelEvent, buyer_id: str, content: str) -> str:
         """真人接管代发：先发闲鱼，成功后才写历史并暂停（避免出现"记了但没发"）。"""
         actor = f"{self._profile.actor_prefix}:{event.sender_id}"
-        session = await self._machine.get(buyer_id)
-        if session.state is SessionState.CLOSED:
-            raise HumanReplyError("会话已关闭，不再发送")
-        if self._sender is None:
-            raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
-        try:
-            remote_id = await self._sender.send_to(buyer_id, content)
-        except Exception as exc:  # 通道侧失败一律转为可读错误，不把异常抛给 webhook/worker
-            raise HumanReplyError(f"发送到闲鱼失败：{exc}") from exc
+        async with _buyer_lock(self._machine, buyer_id):
+            session = await self._machine.get(buyer_id)
+            if session.state is SessionState.CLOSED:
+                raise HumanReplyError("会话已关闭，不再发送")
+            self._ensure_channel_available(
+                session, buyer_id=buyer_id, actor=actor, action="reply"
+            )
+            if self._sender is None:
+                raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
+            try:
+                remote_id = await self._sender.send_to(buyer_id, content)
+            except Exception as exc:  # 通道侧失败一律转为可读错误，不把异常抛给 webhook/worker
+                raise HumanReplyError(f"发送到闲鱼失败：{exc}") from exc
 
-        await self._machine.record_human_reply(buyer_id, content, actor=actor)
-        session = await self._machine.pause(
-            buyer_id, reason=f"{self._profile.pause_reason_prefix}human_reply", actor=actor
-        )
-        self._journal_human(buyer_id, content, "human_reply", buyer_nick=session.buyer_nick)
+            await self._machine.record_human_reply(buyer_id, content, actor=actor)
+            session = await self._machine.pause(
+                buyer_id, reason=f"{self._profile.pause_reason_prefix}human_reply", actor=actor
+            )
+            self._journal_human(buyer_id, content, "human_reply", buyer_nick=session.buyer_nick)
         label = _format_buyer_label(session.buyer_nick, buyer_id)
         return (
             f"✅ 已代发给 {label}（消息ID：{remote_id}）并暂停自动回复\n"
@@ -577,14 +693,18 @@ class CommandDispatcher:
     async def _note(self, event: ChannelEvent, buyer_id: str, content: str) -> str:
         """只登记真人口径（真人在闲鱼侧自己回复过），并暂停自动回复。"""
         actor = f"{self._profile.actor_prefix}:{event.sender_id}"
-        session = await self._machine.get(buyer_id)
-        if session.state is SessionState.CLOSED:
-            raise HumanReplyError("会话已关闭，不再登记口径")
-        await self._machine.record_human_reply(buyer_id, content, actor=actor)
-        session = await self._machine.pause(
-            buyer_id, reason=f"{self._profile.pause_reason_prefix}human_note", actor=actor
-        )
-        self._journal_human(buyer_id, content, "human_note", buyer_nick=session.buyer_nick)
+        async with _buyer_lock(self._machine, buyer_id):
+            session = await self._machine.get(buyer_id)
+            if session.state is SessionState.CLOSED:
+                raise HumanReplyError("会话已关闭，不再登记口径")
+            self._ensure_channel_available(
+                session, buyer_id=buyer_id, actor=actor, action="note"
+            )
+            await self._machine.record_human_reply(buyer_id, content, actor=actor)
+            session = await self._machine.pause(
+                buyer_id, reason=f"{self._profile.pause_reason_prefix}human_note", actor=actor
+            )
+            self._journal_human(buyer_id, content, "human_note", buyer_nick=session.buyer_nick)
         label = _format_buyer_label(session.buyer_nick, buyer_id)
         return (
             f"✅ 已登记真人口径（{label}）并暂停自动回复\n"
@@ -603,57 +723,61 @@ class CommandDispatcher:
         text = content.strip()
         if not text and not images:
             raise HumanReplyError("copysend 需要文字或图片，例如：copysend 123456 你好")
-        session = await self._machine.get(buyer_id)
-        if session.state is SessionState.CLOSED:
-            raise HumanReplyError("会话已关闭，不再发送")
-        if self._sender is None:
-            raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
+        async with _buyer_lock(self._machine, buyer_id):
+            session = await self._machine.get(buyer_id)
+            if session.state is SessionState.CLOSED:
+                raise HumanReplyError("会话已关闭，不再发送")
+            self._ensure_channel_available(
+                session, buyer_id=buyer_id, actor=actor, action="copysend"
+            )
+            if self._sender is None:
+                raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
 
-        if text:
-            try:
-                await self._sender.send_to(buyer_id, text)
-            except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
-                raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
+            if text:
+                try:
+                    await self._sender.send_to(buyer_id, text)
+                except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
+                    raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
 
-        sent_image_urls: list[str] = []
-        image_errors: list[str] = []
-        for image in images:
-            try:
-                await self._sender.send_image_to(
-                    buyer_id, image.url, width=image.width, height=image.height
-                )
-            except Exception as exc:  # 单张失败继续发下一张
-                image_errors.append(str(exc))
-                continue
-            sent_image_urls.append(image.url)
+            sent_image_urls: list[str] = []
+            image_errors: list[str] = []
+            for image in images:
+                try:
+                    await self._sender.send_image_to(
+                        buyer_id, image.url, width=image.width, height=image.height
+                    )
+                except Exception as exc:  # 单张失败继续发下一张
+                    image_errors.append(str(exc))
+                    continue
+                sent_image_urls.append(image.url)
 
-        sent_images = len(sent_image_urls)
-        summary = text if text else f"[图片 x{len(images)}]"
-        await self._machine.record_human_reply(
-            buyer_id, summary, actor=actor, image_urls=tuple(sent_image_urls)
-        )
-        session = await self._machine.pause(
-            buyer_id, reason=f"{self._profile.pause_reason_prefix}human_copy", actor=actor
-        )
-        self._journal_human(
-            buyer_id,
-            summary,
-            "copysend",
-            buyer_nick=session.buyer_nick,
-            image_urls=tuple(sent_image_urls),
-        )
-        self._write(
-            event=f"{self._profile.audit_prefix}.copysend",
-            actor=actor,
-            target=buyer_id,
-            summary=_clip(summary, SUMMARY_LIMIT),
-            result="ok",
-            extra={
-                "images_sent": str(sent_images),
-                "images_failed": str(len(image_errors)),
-                "has_text": "1" if text else "0",
-            },
-        )
+            sent_images = len(sent_image_urls)
+            summary = text if text else f"[图片 x{len(images)}]"
+            await self._machine.record_human_reply(
+                buyer_id, summary, actor=actor, image_urls=tuple(sent_image_urls)
+            )
+            session = await self._machine.pause(
+                buyer_id, reason=f"{self._profile.pause_reason_prefix}human_copy", actor=actor
+            )
+            self._journal_human(
+                buyer_id,
+                summary,
+                "copysend",
+                buyer_nick=session.buyer_nick,
+                image_urls=tuple(sent_image_urls),
+            )
+            self._write(
+                event=f"{self._profile.audit_prefix}.copysend",
+                actor=actor,
+                target=buyer_id,
+                summary=_clip(summary, SUMMARY_LIMIT),
+                result="ok",
+                extra={
+                    "images_sent": str(sent_images),
+                    "images_failed": str(len(image_errors)),
+                    "has_text": "1" if text else "0",
+                },
+            )
         label = _format_buyer_label(session.buyer_nick, buyer_id)
         lines = [f"✅ 已原样转发给 {label}，并暂停自动回复"]
         if text:

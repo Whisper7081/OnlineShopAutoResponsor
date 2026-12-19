@@ -36,7 +36,9 @@ _SLASHES = ("/", "／")
 _CONTENT_KINDS = frozenset({"reply", "note"})
 
 #: 会改变会话状态的指令（help/invalid/not_command 不算）。
-_ACTIONABLE_KINDS = frozenset({"pause", "resume", "status", "reply", "note", "copysend"})
+_ACTIONABLE_KINDS = frozenset(
+    {"pause", "resume", "status", "reply", "note", "copysend", "takeover"}
+)
 
 
 class CommandKind(StrEnum):
@@ -46,6 +48,7 @@ class CommandKind(StrEnum):
     REPLY = "reply"
     NOTE = "note"
     COPY_SEND = "copysend"
+    TAKEOVER = "takeover"
     HELP = "help"
     INVALID = "invalid"
     NOT_COMMAND = "not_command"
@@ -73,6 +76,8 @@ _VERBS: dict[str, CommandKind] = {
     "reply": CommandKind.REPLY,
     "note": CommandKind.NOTE,
     "copysend": CommandKind.COPY_SEND,
+    "takeover": CommandKind.TAKEOVER,
+    "接管": CommandKind.TAKEOVER,
     "help": CommandKind.HELP,
     "帮助": CommandKind.HELP,
     "指令": CommandKind.HELP,
@@ -86,6 +91,7 @@ USAGE_TEXT = (
     "reply {买家昵称或buyer_id} {内容} — 代发到闲鱼该买家，并记为真人回复（自动暂停）\n"
     "note {买家昵称或buyer_id} {内容} — 只登记真人口径（自行在闲鱼已回复）\n"
     "copysend {买家昵称或buyer_id} {内容} — 原样转发这条消息的文字+图片给该买家（自动暂停）\n"
+    "takeover {买家昵称或buyer_id} — 切换当前渠道接管该买家（避免多渠道回复冲突）\n"
     '说明：买家昵称支持中文（含空格时用双引号包裹，如 "小 明"）；指令仅限白名单，也可加 / 前缀。'
 )
 

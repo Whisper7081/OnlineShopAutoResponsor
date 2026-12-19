@@ -4,17 +4,7 @@
 
 Electron 桌面端与 Python 后端组成的闲鱼客服 Agent：根据商品与会话上下文生成回复，支持人工接管、QQ 群通知与指令、企业微信后端、异常告警、每日总结和客户档案。
 
-> 闲鱼处理链路、QQ 官方 Bot 和桌面端已实现。企业微信 2.0 后端已接入官方智能机器人 WebSocket 长连接、群机器人 webhook 通知与 URL 回调模式，桌面端设置页提供「企业微信 Bot 配置」Tab（敏感凭据经 `safeStorage` 加密）。个人微信/微信群没有官方 Bot 接入方案，本项目不采用逆向或外挂方式。
-
-## 当前能力
-
-- 闲鱼消息自动回复、回复护栏与人工暂停/恢复。
-- QQ 官方 Bot：群消息接入、`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help` 指令、通知和可选群答疑。
-- 企业微信后端：智能机器人 API 模式长连接、目标内部群 `@` 消息进入共享指令派发器、群机器人 webhook 与机器人主动推送通知、`/api/wecom/status` 和 `wecom_check.py` 自检。
-- Electron 桌面端：登录态、会话、告警、系统设置、商品资料和学习档案等页面；多供应商 LLM 支持独立 API Key 注入。
-- 本地学习与监控：每日总结、话术沉淀、客户档案、高频问题与告警。
-
-企业微信只支持企业内部群；群聊只接收文本/图文混排，外部群不支持。群机器人图片通知、智能机器人图片/文件发送与 URL 回调模式已实现；群内图片 `copysend` 受平台群聊入站限制、尚待真实群验证，微信 1 对 1 通道（P3）尚未实现。实际平台限制与后续计划见下方专题文档。
+> 本仓库只接入平台官方能力。个人微信/微信群没有官方 Bot 接入方案，本项目不采用逆向或外挂方式。各功能已实现、待验证与未实现状态及平台限制见 [`PROCESS.md`](PROCESS.md)。
 
 ## 快速开始
 
@@ -59,14 +49,15 @@ pnpm test
 
 只运行与改动相关的检查，并在交付时说明实际执行结果。
 
-## 企业微信后端
+## 企业微信配置说明
 
 企业微信后端使用官方智能机器人 API 模式 WebSocket 长连接，配置 `WECOM_BOT_ID`、`WECOM_BOT_SECRET`、`WECOM_TARGET_CHAT_ID` 后启用。群消息只处理目标内部群，经 `WECOM_ADMIN_USER_IDS` 白名单进入共享 `core` 指令派发器；重复 `msgid` 会被丢弃。
 
 只配置 `WECOM_WEBHOOK_URL` 时仅启用告警/捞人/定制通知，不启用指令；同时配置时由 `WECOM_NOTIFY_TRANSPORT` 选择 webhook、智能机器人主动推送或自动选择。状态可通过 `GET /api/wecom/status` 查看，自检脚本为 `service/scripts/wecom_check.py`。
 
-企业微信真实内部群联调与群内图片 `copysend` 的平台限制验证仍待完成，微信 1 对 1 通道（P3）尚未实现；个人微信/微信群不接入。平台边界、配置与验证清单见：
+平台边界、配置与验证清单见：
 
+- [开发进度 PROCESS.md](PROCESS.md)
 - [企业微信接入技术调研](docs/wecom-integration-design.md)
 - [企业微信实施任务清单](docs/wecom-implementation-plan.md)
 
@@ -74,6 +65,7 @@ pnpm test
 
 | 文档 | 内容 |
 |---|---|
+| [开发进度](PROCESS.md) | 2.0 已实现能力、待验证与未实现事项 |
 | [系统架构](docs/architecture.md) | 模块职责、依赖方向与消息链路 |
 | [桌面端开发约定](docs/desktop-development.md) | Electron 进程隔离、安全与开发命令 |
 | [配置与密钥](docs/configuration.md) | 配置来源、密钥存储与环境变量 |
@@ -97,6 +89,7 @@ agent/reply-rules.md   客服回复规则
 service/               FastAPI 后端：闲鱼、QQ、企微、Agent、会话、学习、监控
 desktop/               Electron + React 桌面端
 docs/                  架构、开发与平台专题文档
+PROCESS.md             2.0 开发进度
 ```
 
 仓库根目录的统一交付日志是 [`../日志.md`](../日志.md)；1.0 版本归档在 [`../1.0/`](../1.0/)。

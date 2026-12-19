@@ -1,6 +1,6 @@
 # AGENTS.md — 仓库总开发规则
 
-本文件是本仓库根目录的总开发协作规则，列出所有编码代理必须遵守的硬性约束。版本概览见 [`README.md`](README.md)，2.0 版本规则见 [`2.0/AGENTS.md`](2.0/AGENTS.md)，统一交付日志见 [`日志.md`](日志.md)。
+本文件是本仓库根目录的总开发协作规则，列出所有编码代理必须遵守的硬性约束。版本概览见 [`README.md`](README.md)，开发进度总览见 [`PROCESS.md`](PROCESS.md)，2.0 版本规则见 [`2.0/AGENTS.md`](2.0/AGENTS.md)，统一交付日志见 [`日志.md`](日志.md)。
 
 ## 开发版本约束（硬性）
 
@@ -49,6 +49,7 @@
 | 任务范围 | 必读文档 |
 |---|---|
 | 了解仓库结构与版本差异 | [仓库总览 README](README.md)、[2.0 README](2.0/README.md)、[2.0 AGENTS](2.0/AGENTS.md) |
+| 查看已实现 / 未实现开发进度 | [全仓库进度总览 PROCESS](PROCESS.md)、[2.0 进度 PROCESS](2.0/PROCESS.md) |
 | 后端模块职责、依赖方向与消息主链路 | [系统架构](2.0/docs/architecture.md) |
 | Electron 进程边界、IPC、安全与前端测试 | [桌面端开发约定](2.0/docs/desktop-development.md) |
 | 环境变量、敏感项存储与密钥映射 | [配置与密钥](2.0/docs/configuration.md) |
