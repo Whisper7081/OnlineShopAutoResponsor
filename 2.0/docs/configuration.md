@@ -14,9 +14,9 @@
 | LLM API Key | `safeStorage` | `LLM_API_KEY`，单供应商模式 |
 | 多供应商 API Key | `safeStorage`（按 `api_key_env` 分别加密） | 与 `LLM_PROVIDERS_JSON` 中声明的 `api_key_env` 同名环境变量 |
 | QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` |
-| 企业微信 Bot Secret | 建议使用 `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
-| 企业微信 URL 回调 Token / EncodingAESKey | 建议使用 `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
-| 企业微信群机器人 webhook URL | 建议使用 `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
+| 企业微信 Bot Secret | `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
+| 企业微信 URL 回调 Token / EncodingAESKey | `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
+| 企业微信群机器人 webhook URL | `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
 | 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。

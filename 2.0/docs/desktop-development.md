@@ -53,4 +53,4 @@ pnpm build
 
 后端联调使用默认 `XIANYU_BACKEND=mock`，后端默认监听 `127.0.0.1:8000`。UI 改动需说明实际手动验证路径；接口契约以 `/docs` 为准，详见[API 契约](api-contracts.md)。
 
-桌面端页面与接口对应关系以当前实现和 [API 契约](api-contracts.md) 为准。企业微信后端已实现，但企微配置页尚未实现；后续任务见[企微实施清单](wecom-implementation-plan.md)。
+桌面端页面与接口对应关系以当前实现和 [API 契约](api-contracts.md) 为准。企业微信后端与桌面端企微配置页（设置页「企业微信 Bot 配置」Tab）均已实现，敏感凭据经 `safeStorage` 加密保存并注入后端环境变量；后续联调与清单见[企微实施清单](wecom-implementation-plan.md)。

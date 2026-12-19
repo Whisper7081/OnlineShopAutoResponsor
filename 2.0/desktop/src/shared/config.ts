@@ -7,6 +7,7 @@
 
 export type XianyuBackendOption = 'mock' | 'pyxianyu';
 export type SessionBackendOption = 'memory' | 'redis';
+export type WecomNotifyTransportOption = 'auto' | 'webhook' | 'bot';
 
 export interface AppConfig {
   // ---- LLM 配置 ----
@@ -37,6 +38,27 @@ export interface AppConfig {
   qqChatMaxChars: number;
   qqChatMinIntervalSeconds: number;
   qqChatGroupPerMinute: number;
+
+  // ---- 企业微信 Bot 配置（长连接 / webhook / URL 回调） ----
+  wecomBotId: string;
+  wecomTargetChatId: string;
+  wecomAdminUserIds: string;
+  wecomAllowAllGroupMembers: boolean;
+  wecomWsEnabled: boolean;
+  wecomWsUrl: string;
+  wecomWsHeartbeatSeconds: number;
+  wecomNotifyTransport: WecomNotifyTransportOption;
+  wecomMaxSendAttempts: number;
+  wecomSendTimeoutSeconds: number;
+  wecomNotifyTextLimit: number;
+  wecomCallbackReceiveId: string;
+  wecomNlEnabled: boolean;
+  wecomNlConfirmTtlSeconds: number;
+  wecomChatEnabled: boolean;
+  wecomChatContextEnabled: boolean;
+  wecomChatMaxChars: number;
+  wecomChatMinIntervalSeconds: number;
+  wecomChatGroupPerMinute: number;
 
   // ---- 通用 / 拟人化 / 学习 / 路径配置 ----
   xianyuBackend: XianyuBackendOption;
@@ -95,6 +117,26 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   qqChatMinIntervalSeconds: 5,
   qqChatGroupPerMinute: 20,
 
+  wecomBotId: '',
+  wecomTargetChatId: '',
+  wecomAdminUserIds: '',
+  wecomAllowAllGroupMembers: false,
+  wecomWsEnabled: true,
+  wecomWsUrl: 'wss://openws.work.weixin.qq.com',
+  wecomWsHeartbeatSeconds: 30,
+  wecomNotifyTransport: 'auto',
+  wecomMaxSendAttempts: 3,
+  wecomSendTimeoutSeconds: 10,
+  wecomNotifyTextLimit: 4000,
+  wecomCallbackReceiveId: '',
+  wecomNlEnabled: false,
+  wecomNlConfirmTtlSeconds: 120,
+  wecomChatEnabled: false,
+  wecomChatContextEnabled: false,
+  wecomChatMaxChars: 300,
+  wecomChatMinIntervalSeconds: 5,
+  wecomChatGroupPerMinute: 20,
+
   xianyuBackend: 'mock',
   sessionBackend: 'memory',
   redisUrl: 'redis://127.0.0.1:6379/0',
@@ -122,6 +164,10 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 export interface SecretStatus {
   llmApiKeyConfigured: boolean;
   qqBotSecretConfigured: boolean;
+  wecomBotSecretConfigured: boolean;
+  wecomWebhookUrlConfigured: boolean;
+  wecomCallbackTokenConfigured: boolean;
+  wecomCallbackEncodingAesKeyConfigured: boolean;
   /** 按供应商声明的 api_key_env 返回是否已配置，不返回任何密钥值。 */
   llmProviderKeysConfigured?: Record<string, boolean>;
 }
@@ -138,6 +184,10 @@ export interface ConfigSavePayload {
   secrets?: {
     llmApiKey?: string;
     qqBotSecret?: string;
+    wecomBotSecret?: string;
+    wecomWebhookUrl?: string;
+    wecomCallbackToken?: string;
+    wecomCallbackEncodingAesKey?: string;
     /** 键为供应商 JSON 中的 api_key_env，值只用于加密存储。 */
     llmProviderKeys?: Record<string, string>;
   };

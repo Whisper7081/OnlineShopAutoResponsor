@@ -39,14 +39,28 @@ function createDesktopMock(): DesktopAPI {
         ok: true as const,
         data: {
           config: { ...DEFAULT_APP_CONFIG },
-          secrets: { llmApiKeyConfigured: false, qqBotSecretConfigured: false },
+          secrets: {
+            llmApiKeyConfigured: false,
+            qqBotSecretConfigured: false,
+            wecomBotSecretConfigured: false,
+            wecomWebhookUrlConfigured: false,
+            wecomCallbackTokenConfigured: false,
+            wecomCallbackEncodingAesKeyConfigured: false,
+          },
         },
       })),
       save: vi.fn(async () => ({
         ok: true as const,
         data: {
           config: { ...DEFAULT_APP_CONFIG, llmModel: 'deepseek-chat' },
-          secrets: { llmApiKeyConfigured: true, qqBotSecretConfigured: false },
+          secrets: {
+            llmApiKeyConfigured: true,
+            qqBotSecretConfigured: false,
+            wecomBotSecretConfigured: true,
+            wecomWebhookUrlConfigured: true,
+            wecomCallbackTokenConfigured: true,
+            wecomCallbackEncodingAesKeyConfigured: true,
+          },
         },
       })),
       testQq: vi.fn(async () => ({
@@ -84,6 +98,21 @@ describe('SettingsPage & PasswordGate', () => {
       ws_connected: false,
       last_ws_event_at: null,
       last_ws_error: null,
+    });
+    vi.mocked(settingsApi.getWecomStatus).mockResolvedValue({
+      configured: false,
+      bot_configured: false,
+      webhook_configured: false,
+      callback_configured: false,
+      target_chat_configured: false,
+      admin_count: 0,
+      commands_ready: false,
+      ws_enabled: true,
+      ws_connected: false,
+      last_ws_event_at: null,
+      last_ws_error: null,
+      notify_transport: 'auto',
+      transport: 'disabled',
     });
   });
 
@@ -253,5 +282,50 @@ describe('SettingsPage & PasswordGate', () => {
     expect(await screen.findByText('验证管理密码')).toBeInTheDocument();
     expect(api.auth.logout).toHaveBeenCalledWith('tok-verify');
     unmount();
+  });
+
+  it('企业微信 Bot 配置页展示边界提示并加密提交四项敏感凭据后清空输入', async () => {
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('tab', { name: '企业微信 Bot 配置' }));
+    expect(await screen.findByText(/仅支持企业微信官方能力/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '测试连接' })).not.toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/智能机器人 BotID/), 'bot-wecom-1');
+    const secretInput = screen.getByLabelText(/智能机器人 Secret/);
+    const webhookInput = screen.getByLabelText(/群机器人 Webhook URL/);
+    const tokenInput = screen.getByLabelText(/回调 Token/);
+    const aesInput = screen.getByLabelText(/EncodingAESKey/);
+
+    await userEvent.type(secretInput, 'wc-sec-1');
+    await userEvent.type(webhookInput, 'https://qyapi.weixin.qq.com/hook?key=k1');
+    await userEvent.type(tokenInput, 'wc-tok-1');
+    await userEvent.type(aesInput, 'wc-aes-1');
+
+    await userEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认保存' }),
+    );
+
+    expect(api.config.save).toHaveBeenCalledWith(
+      'tok-verify',
+      expect.objectContaining({
+        config: expect.objectContaining({ wecomBotId: 'bot-wecom-1' }),
+        secrets: expect.objectContaining({
+          wecomBotSecret: 'wc-sec-1',
+          wecomWebhookUrl: 'https://qyapi.weixin.qq.com/hook?key=k1',
+          wecomCallbackToken: 'wc-tok-1',
+          wecomCallbackEncodingAesKey: 'wc-aes-1',
+        }),
+      }),
+    );
+    expect(secretInput).toHaveValue('');
+    expect(webhookInput).toHaveValue('');
+    expect(tokenInput).toHaveValue('');
+    expect(aesInput).toHaveValue('');
+    expect(await screen.findByText(/智能机器人 Secret（WECOM_BOT_SECRET，状态：已配置）/)).toBeInTheDocument();
   });
 });

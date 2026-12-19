@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ProvidersResponse, QqStatusResponse } from '../../shared/api';
+import type { ProvidersResponse, QqStatusResponse, WecomStatusResponse } from '../../shared/api';
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
@@ -10,21 +10,30 @@ import {
 } from '../../shared/config';
 import { getDesktopAPI } from '../api/desktop';
 import { ipcErrorMessage, toUserMessage } from '../api/errors';
-import { getLlmProviders, getQqStatus, switchLlmProvider } from '../api/settings';
+import { getLlmProviders, getQqStatus, getWecomStatus, switchLlmProvider } from '../api/settings';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PasswordGate from '../components/PasswordGate';
+import WecomSettingsForm, { type WecomSecretInputs } from '../components/WecomSettingsForm';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 
-type SettingsTab = 'llm' | 'qq' | 'general' | 'security';
+type SettingsTab = 'llm' | 'qq' | 'wecom' | 'general' | 'security';
 type SaveMode = 'save' | 'save-and-restart' | null;
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'llm', label: 'LLM 配置' },
   { id: 'qq', label: 'QQ Bot 配置' },
+  { id: 'wecom', label: '企业微信 Bot 配置' },
   { id: 'general', label: '通用配置' },
   { id: 'security', label: '安全' },
 ];
+
+const EMPTY_WECOM_SECRET_INPUTS: WecomSecretInputs = {
+  botSecret: '',
+  webhookUrl: '',
+  callbackToken: '',
+  callbackEncodingAesKey: '',
+};
 
 type ProviderKeyField = { name: string; envName: string; model: string };
 
@@ -63,11 +72,18 @@ export default function SettingsPage() {
   const [secrets, setSecrets] = useState<SecretStatus>({
     llmApiKeyConfigured: false,
     qqBotSecretConfigured: false,
+    wecomBotSecretConfigured: false,
+    wecomWebhookUrlConfigured: false,
+    wecomCallbackTokenConfigured: false,
+    wecomCallbackEncodingAesKeyConfigured: false,
   });
   // 密钥输入框留空表示不修改，保存成功后立即清空
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [llmProviderKeysInput, setLlmProviderKeysInput] = useState<Record<string, string>>({});
   const [qqBotSecretInput, setQqBotSecretInput] = useState('');
+  const [wecomSecretInputs, setWecomSecretInputs] = useState<WecomSecretInputs>(
+    EMPTY_WECOM_SECRET_INPUTS,
+  );
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [saveMode, setSaveMode] = useState<SaveMode>(null);
   const [saving, setSaving] = useState(false);
@@ -77,6 +93,7 @@ export default function SettingsPage() {
   // 后端运行态信息（只读 + 供应商切换）
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [qqStatus, setQqStatus] = useState<QqStatusResponse | null>(null);
+  const [wecomStatus, setWecomStatus] = useState<WecomStatusResponse | null>(null);
 
   // 安全 Tab：修改管理密码
   const [currentPwd, setCurrentPwd] = useState('');
@@ -97,6 +114,7 @@ export default function SettingsPage() {
       setLlmApiKeyInput('');
       setLlmProviderKeysInput({});
       setQqBotSecretInput('');
+      setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
       setCurrentPwd('');
       setNewPwd('');
       setConfirmPwd('');
@@ -164,6 +182,11 @@ export default function SettingsPage() {
         if (active) setQqStatus(res);
       })
       .catch(() => undefined);
+    void getWecomStatus(controller.signal)
+      .then((res) => {
+        if (active) setWecomStatus(res);
+      })
+      .catch(() => undefined);
 
     return () => {
       active = false;
@@ -188,6 +211,10 @@ export default function SettingsPage() {
             Object.entries(llmProviderKeysInput).filter(([, value]) => value.trim() !== ''),
           ),
           qqBotSecret: qqBotSecretInput || undefined,
+          wecomBotSecret: wecomSecretInputs.botSecret || undefined,
+          wecomWebhookUrl: wecomSecretInputs.webhookUrl || undefined,
+          wecomCallbackToken: wecomSecretInputs.callbackToken || undefined,
+          wecomCallbackEncodingAesKey: wecomSecretInputs.callbackEncodingAesKey || undefined,
         },
       });
       if (!result.ok) {
@@ -200,6 +227,7 @@ export default function SettingsPage() {
       setLlmApiKeyInput('');
       setLlmProviderKeysInput({});
       setQqBotSecretInput('');
+      setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
 
       if (shouldRestart) {
         const restarted = await api.backend.restart();
@@ -207,6 +235,9 @@ export default function SettingsPage() {
           toast.error(`配置已保存，但重启后端失败：${ipcErrorMessage(restarted.code)}`);
         } else if (restarted.data.phase === 'ready') {
           toast.success('配置已保存，本地服务已重启生效');
+          void getWecomStatus()
+            .then((res) => setWecomStatus(res))
+            .catch(() => undefined);
         } else {
           toast.error(`配置已保存，后端未就绪：${restarted.data.message}`);
         }
@@ -767,6 +798,19 @@ export default function SettingsPage() {
                 </div>
               )}
             </div>
+          )}
+
+          {activeTab === 'wecom' && (
+            <WecomSettingsForm
+              config={config}
+              secrets={secrets}
+              secretInputs={wecomSecretInputs}
+              wecomStatus={wecomStatus}
+              onConfigChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+              onSecretInputChange={(patch) =>
+                setWecomSecretInputs((prev) => ({ ...prev, ...patch }))
+              }
+            />
           )}
 
           {activeTab === 'general' && (

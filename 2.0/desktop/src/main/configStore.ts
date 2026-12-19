@@ -32,6 +32,10 @@ export class ConfigValidationError extends Error {
 interface EncryptedSecrets {
   llmApiKey?: string;
   qqBotSecret?: string;
+  wecomBotSecret?: string;
+  wecomWebhookUrl?: string;
+  wecomCallbackToken?: string;
+  wecomCallbackEncodingAesKey?: string;
   adminPasswordHash?: string;
   /** 供应商 JSON 中 api_key_env -> 密钥；只在加密 secrets.bin 中保存。 */
   llmProviderKeys?: Record<string, string>;
@@ -51,6 +55,11 @@ const STRING_LIMITS = {
   qqApiBase: 512,
   qqTokenUrl: 512,
   qqWsUrl: 512,
+  wecomBotId: 128,
+  wecomTargetChatId: 256,
+  wecomAdminUserIds: 2048,
+  wecomWsUrl: 512,
+  wecomCallbackReceiveId: 128,
   redisUrl: 512,
   replyRulesPath: 512,
   auditLogPath: 512,
@@ -66,6 +75,11 @@ const BOOL_KEYS = [
   'qqNlEnabled',
   'qqChatEnabled',
   'qqChatContextEnabled',
+  'wecomAllowAllGroupMembers',
+  'wecomWsEnabled',
+  'wecomNlEnabled',
+  'wecomChatEnabled',
+  'wecomChatContextEnabled',
   'learningEnabled',
   'humanlikeTypingEnabled',
   'dashboardEnabled',
@@ -82,6 +96,14 @@ const NUMBER_RULES = {
   qqChatMaxChars: { min: 50, max: 2000, integer: true },
   qqChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
   qqChatGroupPerMinute: { min: 1, max: 300, integer: true },
+  wecomWsHeartbeatSeconds: { min: 5, max: 300, integer: false },
+  wecomMaxSendAttempts: { min: 1, max: 3, integer: true },
+  wecomSendTimeoutSeconds: { min: 1, max: 120, integer: false },
+  wecomNotifyTextLimit: { min: 50, max: 20480, integer: true },
+  wecomNlConfirmTtlSeconds: { min: 10, max: 3600, integer: false },
+  wecomChatMaxChars: { min: 50, max: 2000, integer: true },
+  wecomChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
+  wecomChatGroupPerMinute: { min: 1, max: 300, integer: true },
   sessionHistoryLimit: { min: 1, max: 100, integer: true },
   playbookMaxEntries: { min: 1, max: 500, integer: true },
   playbookInjectChars: { min: 100, max: 5000, integer: true },
@@ -149,6 +171,18 @@ export class ConfigStore {
       secrets.qqBotSecret = payload.secrets.qqBotSecret.trim();
       secretsDirty = true;
     }
+    for (const secretKey of [
+      'wecomBotSecret',
+      'wecomWebhookUrl',
+      'wecomCallbackToken',
+      'wecomCallbackEncodingAesKey',
+    ] as const) {
+      const incoming = payload.secrets?.[secretKey];
+      if (incoming !== undefined && incoming.trim() !== '') {
+        secrets[secretKey] = incoming.trim();
+        secretsDirty = true;
+      }
+    }
     if (payload.secrets?.llmProviderKeys !== undefined) {
       const providerKeys = validateProviderKeys(payload.secrets.llmProviderKeys, nextConfig.llmProvidersJson);
       if (Object.keys(providerKeys).length > 0) {
@@ -205,6 +239,20 @@ export class ConfigStore {
       QQ_CHAT_MAX_CHARS: String(cfg.qqChatMaxChars),
       QQ_CHAT_MIN_INTERVAL_SECONDS: String(cfg.qqChatMinIntervalSeconds),
       QQ_CHAT_GROUP_PER_MINUTE: String(cfg.qqChatGroupPerMinute),
+      WECOM_ALLOW_ALL_GROUP_MEMBERS: String(cfg.wecomAllowAllGroupMembers),
+      WECOM_WS_ENABLED: String(cfg.wecomWsEnabled),
+      WECOM_WS_HEARTBEAT_SECONDS: String(cfg.wecomWsHeartbeatSeconds),
+      WECOM_NOTIFY_TRANSPORT: cfg.wecomNotifyTransport,
+      WECOM_MAX_SEND_ATTEMPTS: String(cfg.wecomMaxSendAttempts),
+      WECOM_SEND_TIMEOUT_SECONDS: String(cfg.wecomSendTimeoutSeconds),
+      WECOM_NOTIFY_TEXT_LIMIT: String(cfg.wecomNotifyTextLimit),
+      WECOM_NL_ENABLED: String(cfg.wecomNlEnabled),
+      WECOM_NL_CONFIRM_TTL_SECONDS: String(cfg.wecomNlConfirmTtlSeconds),
+      WECOM_CHAT_ENABLED: String(cfg.wecomChatEnabled),
+      WECOM_CHAT_CONTEXT_ENABLED: String(cfg.wecomChatContextEnabled),
+      WECOM_CHAT_MAX_CHARS: String(cfg.wecomChatMaxChars),
+      WECOM_CHAT_MIN_INTERVAL_SECONDS: String(cfg.wecomChatMinIntervalSeconds),
+      WECOM_CHAT_GROUP_PER_MINUTE: String(cfg.wecomChatGroupPerMinute),
       XIANYU_BACKEND: cfg.xianyuBackend,
       SESSION_BACKEND: cfg.sessionBackend,
       SESSION_HISTORY_LIMIT: String(cfg.sessionHistoryLimit),
@@ -238,6 +286,17 @@ export class ConfigStore {
     if (cfg.qqApiBase) env.QQ_API_BASE = cfg.qqApiBase;
     if (cfg.qqTokenUrl) env.QQ_TOKEN_URL = cfg.qqTokenUrl;
     if (cfg.qqWsUrl) env.QQ_WS_URL = cfg.qqWsUrl;
+    if (cfg.wecomBotId) env.WECOM_BOT_ID = cfg.wecomBotId;
+    if (secrets.wecomBotSecret) env.WECOM_BOT_SECRET = secrets.wecomBotSecret;
+    if (cfg.wecomTargetChatId) env.WECOM_TARGET_CHAT_ID = cfg.wecomTargetChatId;
+    if (cfg.wecomAdminUserIds) env.WECOM_ADMIN_USER_IDS = cfg.wecomAdminUserIds;
+    if (cfg.wecomWsUrl) env.WECOM_WS_URL = cfg.wecomWsUrl;
+    if (secrets.wecomWebhookUrl) env.WECOM_WEBHOOK_URL = secrets.wecomWebhookUrl;
+    if (secrets.wecomCallbackToken) env.WECOM_CALLBACK_TOKEN = secrets.wecomCallbackToken;
+    if (secrets.wecomCallbackEncodingAesKey) {
+      env.WECOM_CALLBACK_ENCODING_AES_KEY = secrets.wecomCallbackEncodingAesKey;
+    }
+    if (cfg.wecomCallbackReceiveId) env.WECOM_CALLBACK_RECEIVE_ID = cfg.wecomCallbackReceiveId;
     if (cfg.redisUrl) env.REDIS_URL = cfg.redisUrl;
     if (cfg.replyRulesPath) env.REPLY_RULES_PATH = cfg.replyRulesPath;
     if (cfg.auditLogPath) env.AUDIT_LOG_PATH = cfg.auditLogPath;
@@ -265,6 +324,14 @@ export class ConfigStore {
       return {
         llmApiKey: typeof raw.llmApiKey === 'string' ? raw.llmApiKey : undefined,
         qqBotSecret: typeof raw.qqBotSecret === 'string' ? raw.qqBotSecret : undefined,
+        wecomBotSecret: typeof raw.wecomBotSecret === 'string' ? raw.wecomBotSecret : undefined,
+        wecomWebhookUrl: typeof raw.wecomWebhookUrl === 'string' ? raw.wecomWebhookUrl : undefined,
+        wecomCallbackToken:
+          typeof raw.wecomCallbackToken === 'string' ? raw.wecomCallbackToken : undefined,
+        wecomCallbackEncodingAesKey:
+          typeof raw.wecomCallbackEncodingAesKey === 'string'
+            ? raw.wecomCallbackEncodingAesKey
+            : undefined,
         adminPasswordHash: typeof raw.adminPasswordHash === 'string' ? raw.adminPasswordHash : undefined,
         ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeys: providerKeys } : {}),
       };
@@ -296,6 +363,10 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
   return {
     llmApiKeyConfigured: Boolean(secrets.llmApiKey),
     qqBotSecretConfigured: Boolean(secrets.qqBotSecret),
+    wecomBotSecretConfigured: Boolean(secrets.wecomBotSecret),
+    wecomWebhookUrlConfigured: Boolean(secrets.wecomWebhookUrl),
+    wecomCallbackTokenConfigured: Boolean(secrets.wecomCallbackToken),
+    wecomCallbackEncodingAesKeyConfigured: Boolean(secrets.wecomCallbackEncodingAesKey),
     // 没有声明任何供应商密钥时省略该字段，保持旧快照形状不变
     ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeysConfigured: providerKeys } : {}),
   };
@@ -363,6 +434,13 @@ function sanitizeStoredConfig(raw: Record<string, unknown>): AppConfig {
   if (raw.sessionBackend === 'memory' || raw.sessionBackend === 'redis') {
     cfg.sessionBackend = raw.sessionBackend;
   }
+  if (
+    raw.wecomNotifyTransport === 'auto' ||
+    raw.wecomNotifyTransport === 'webhook' ||
+    raw.wecomNotifyTransport === 'bot'
+  ) {
+    cfg.wecomNotifyTransport = raw.wecomNotifyTransport;
+  }
   if (typeof raw.dailySummaryAt === 'string' && TIME_PATTERN.test(raw.dailySummaryAt)) {
     cfg.dailySummaryAt = raw.dailySummaryAt;
   }
@@ -370,6 +448,7 @@ function sanitizeStoredConfig(raw: Record<string, unknown>): AppConfig {
   if (!cfg.qqApiBase.trim()) cfg.qqApiBase = DEFAULT_APP_CONFIG.qqApiBase;
   if (!cfg.qqTokenUrl.trim()) cfg.qqTokenUrl = DEFAULT_APP_CONFIG.qqTokenUrl;
   if (!cfg.qqWsUrl.trim()) cfg.qqWsUrl = DEFAULT_APP_CONFIG.qqWsUrl;
+  if (!cfg.wecomWsUrl.trim()) cfg.wecomWsUrl = DEFAULT_APP_CONFIG.wecomWsUrl;
 
   return cfg;
 }
@@ -428,6 +507,17 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
     next.sessionBackend = patch.sessionBackend;
   }
 
+  if (patch.wecomNotifyTransport !== undefined) {
+    if (
+      patch.wecomNotifyTransport !== 'auto' &&
+      patch.wecomNotifyTransport !== 'webhook' &&
+      patch.wecomNotifyTransport !== 'bot'
+    ) {
+      throw new ConfigValidationError('企业微信通知传输方式不合法');
+    }
+    next.wecomNotifyTransport = patch.wecomNotifyTransport;
+  }
+
   if (patch.dailySummaryAt !== undefined) {
     if (typeof patch.dailySummaryAt !== 'string' || !TIME_PATTERN.test(patch.dailySummaryAt)) {
       throw new ConfigValidationError('每日总结时间需为 HH:MM 格式');
@@ -463,6 +553,7 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
   if (!next.qqApiBase) next.qqApiBase = DEFAULT_APP_CONFIG.qqApiBase;
   if (!next.qqTokenUrl) next.qqTokenUrl = DEFAULT_APP_CONFIG.qqTokenUrl;
   if (!next.qqWsUrl) next.qqWsUrl = DEFAULT_APP_CONFIG.qqWsUrl;
+  if (!next.wecomWsUrl) next.wecomWsUrl = DEFAULT_APP_CONFIG.wecomWsUrl;
 
   return next;
 }

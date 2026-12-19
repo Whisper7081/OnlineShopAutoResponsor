@@ -52,6 +52,10 @@ describe('ConfigStore', () => {
     expect(snapshot.secrets).toEqual({
       llmApiKeyConfigured: true,
       qqBotSecretConfigured: true,
+      wecomBotSecretConfigured: false,
+      wecomWebhookUrlConfigured: false,
+      wecomCallbackTokenConfigured: false,
+      wecomCallbackEncodingAesKeyConfigured: false,
     });
 
     const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
@@ -142,6 +146,76 @@ describe('ConfigStore', () => {
       store.save({
         config: { llmProvidersJson: providersJson },
         secrets: { llmProviderKeys: { 'bad-name': 'sk-x' } },
+      }),
+    ).toThrow(ConfigValidationError);
+  });
+
+  it('企业微信配置与敏感密钥加密保存、留空保留并注入 WECOM_* 环境变量', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const snapshot = store.save({
+      config: {
+        wecomBotId: 'bot-100',
+        wecomTargetChatId: 'chat-ops',
+        wecomAdminUserIds: 'admin-a,admin-b',
+        wecomAllowAllGroupMembers: false,
+        wecomWsEnabled: false,
+        wecomNotifyTransport: 'webhook',
+        wecomCallbackReceiveId: 'recv-1',
+        wecomNlEnabled: true,
+        wecomChatEnabled: true,
+      },
+      secrets: {
+        wecomBotSecret: 'wecom-secret-val',
+        wecomWebhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=hook-secret',
+        wecomCallbackToken: 'cb-token-secret',
+        wecomCallbackEncodingAesKey: 'cb-aes-key-secret',
+      },
+    });
+
+    expect(snapshot.secrets.wecomBotSecretConfigured).toBe(true);
+    expect(snapshot.secrets.wecomWebhookUrlConfigured).toBe(true);
+    expect(snapshot.secrets.wecomCallbackTokenConfigured).toBe(true);
+    expect(snapshot.secrets.wecomCallbackEncodingAesKeyConfigured).toBe(true);
+
+    const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
+    expect(rawConfig).not.toContain('wecom-secret-val');
+    expect(rawConfig).not.toContain('hook-secret');
+    expect(rawConfig).not.toContain('cb-token-secret');
+    expect(rawConfig).not.toContain('cb-aes-key-secret');
+
+    const env = store.toBackendEnv();
+    expect(env.WECOM_BOT_ID).toBe('bot-100');
+    expect(env.WECOM_BOT_SECRET).toBe('wecom-secret-val');
+    expect(env.WECOM_TARGET_CHAT_ID).toBe('chat-ops');
+    expect(env.WECOM_ADMIN_USER_IDS).toBe('admin-a,admin-b');
+    expect(env.WECOM_ALLOW_ALL_GROUP_MEMBERS).toBe('false');
+    expect(env.WECOM_WS_ENABLED).toBe('false');
+    expect(env.WECOM_NOTIFY_TRANSPORT).toBe('webhook');
+    expect(env.WECOM_WEBHOOK_URL).toContain('hook-secret');
+    expect(env.WECOM_CALLBACK_TOKEN).toBe('cb-token-secret');
+    expect(env.WECOM_CALLBACK_ENCODING_AES_KEY).toBe('cb-aes-key-secret');
+    expect(env.WECOM_CALLBACK_RECEIVE_ID).toBe('recv-1');
+    expect(env.WECOM_NL_ENABLED).toBe('true');
+    expect(env.WECOM_CHAT_ENABLED).toBe('true');
+
+    // 留空保存不覆盖既有企微密钥
+    store.save({
+      config: { wecomBotId: 'bot-101' },
+      secrets: { wecomBotSecret: '', wecomWebhookUrl: '' },
+    });
+    const nextEnv = store.toBackendEnv();
+    expect(nextEnv.WECOM_BOT_ID).toBe('bot-101');
+    expect(nextEnv.WECOM_BOT_SECRET).toBe('wecom-secret-val');
+    expect(nextEnv.WECOM_WEBHOOK_URL).toContain('hook-secret');
+
+    expect(() =>
+      store.save({
+        config: { wecomNotifyTransport: 'invalid' as 'auto' },
+      }),
+    ).toThrow(ConfigValidationError);
+    expect(() =>
+      store.save({
+        config: { wecomMaxSendAttempts: 4 },
       }),
     ).toThrow(ConfigValidationError);
   });

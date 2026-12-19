@@ -18,7 +18,7 @@
 | `GET /api/wecom/status` 与 `/healthz.wecom_configured` | ✅ 已实现 |
 | URL 回调模式（`GET/POST /api/wecom/events`，Token 签名 + AES-256-CBC 加解密） | ✅ 已实现（`service/wecom/crypto.py`、`service/main.py`） |
 | 群机器人图片通知（base64 + md5，≤2MB）、智能机器人分片上传与发送 `image`/`file`、单聊媒体提取与 AES 解密辅助 | ✅ 已实现（`service/wecom/media.py`、`client.py`、`notify.py`、`events.py`） |
-| 桌面端企业微信配置页（`WecomSettingsForm` / `configStore` 注入） | ⏳ 下一阶段前端任务（未实现） |
+| 桌面端企业微信配置页（`WecomSettingsForm` / `configStore` 注入 `WECOM_*` 与 `safeStorage` 加密） | ✅ 已实现（设置页「企业微信 Bot 配置」Tab） |
 | 微信公众号 / 微信客服 / 小程序客服（1 对 1 会话） | ⏳ P3 可选评估 |
 | 个人微信 / 个人微信群 | ❌ 不做 |
 

@@ -195,7 +195,7 @@
 - [x] `wecom_check.py`
 - [x] 全部 `test_wecom_*.py`、`test_core_*.py`；现有 `test_qq_*` 零回归（已补齐 `test_core_notify.py`、`test_core_dispatcher.py`、`test_wecom_runtime.py`、`test_wecom_api.py`）
 - [x] `docs/wecom-bot.md`
-- [ ] 桌面端 `shared/config.ts`、`main/configStore.ts`、`shared/api.ts`、`renderer/api/settings.ts`、`components/WecomSettingsForm.tsx`、`pages/SettingsPage.tsx`、测试
+- [x] 桌面端 `shared/config.ts`、`main/configStore.ts`、`shared/api.ts`、`renderer/api/settings.ts`、`components/WecomSettingsForm.tsx`、`pages/SettingsPage.tsx`、测试
 - [x] README / AGENTS / `.env.example` / `日志.md` 更新为「后端已实现」及当前边界
 - [ ] 后端 `uv run ruff check . && uv run mypy . && uv run pytest`；桌面端 `pnpm lint && pnpm tsc --noEmit && pnpm test`；打包冒烟（后端 `ruff` 与 `pytest` 已通过；`mypy` 仍余 2 条既有问题：`wecom/notify.py:16` 缺参数类型标注、`monitor/dashboard.py:113` 缺可选 `playwright` stub）
 - [ ] 真实企业群联调（[`wecom-integration-design.md`](wecom-integration-design.md) §10 清单）
@@ -207,7 +207,7 @@
 - [ ] 图片 `copysend`（先验证群聊入站限制；若不可行，文档明确降级）
 - [x] `GET/POST /api/wecom/events`：URL 回调验证、Token 签名、AES-256-CBC 加解密、验签失败 401/审计
 - [x] `WECOM_WS_ENABLED=false` 与 URL 回调并存时的启动校验
-- [ ] 桌面端企微设置页与可选「测试连接」（下一阶段前端任务）
+- [x] 桌面端企微设置页（不提供会踢掉在线连接的「测试连接」按钮，避免连接唯一性冲突）
 
 ### P3（可选，微信 1 对 1）
 - [ ] 评估微信客服（`service/wecom_kf/`）或公众号（`service/wechat_mp/`）

@@ -1,4 +1,4 @@
-import type { ProvidersResponse, QqStatusResponse } from '../../shared/api';
+import type { ProvidersResponse, QqStatusResponse, WecomStatusResponse } from '../../shared/api';
 import { request } from './client';
 
 export function getLlmProviders(signal?: AbortSignal): Promise<ProvidersResponse> {
@@ -14,4 +14,8 @@ export function switchLlmProvider(name: string): Promise<ProvidersResponse> {
 
 export function getQqStatus(signal?: AbortSignal): Promise<QqStatusResponse> {
   return request<QqStatusResponse>('/api/qq/status', { signal });
+}
+
+export function getWecomStatus(signal?: AbortSignal): Promise<WecomStatusResponse> {
+  return request<WecomStatusResponse>('/api/wecom/status', { signal });
 }

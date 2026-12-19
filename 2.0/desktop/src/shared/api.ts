@@ -16,6 +16,7 @@ export interface HealthResponse {
   xianyu_backend: string;
   llm_active: string;
   qq_configured: boolean;
+  wecom_configured?: boolean;
   learning_enabled: boolean;
 }
 
@@ -123,6 +124,23 @@ export interface QqStatusResponse {
   ws_connected: boolean;
   last_ws_event_at: string | null;
   last_ws_error: string | null;
+}
+
+/** GET /api/wecom/status */
+export interface WecomStatusResponse {
+  configured: boolean;
+  bot_configured: boolean;
+  webhook_configured: boolean;
+  callback_configured?: boolean;
+  target_chat_configured: boolean;
+  admin_count: number;
+  commands_ready: boolean;
+  ws_enabled: boolean;
+  ws_connected: boolean;
+  last_ws_event_at: string | null;
+  last_ws_error: string | null;
+  notify_transport: string;
+  transport: string;
 }
 
 /** GET /api/xianyu/status */
