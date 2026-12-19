@@ -198,3 +198,15 @@ def parse_command(text: str) -> Command:
             error='参数过多：买家昵称含空格时请用双引号包裹，例如 pause "小 明"',
         )
     return Command(kind=kind, buyer_id=buyer_id, target_is_quoted=is_quoted)
+
+
+__all__ = [
+    "BUYER_TARGET_PATTERN",
+    "MAX_CONTENT_CHARS",
+    "QUOTED_BUYER_TARGET_PATTERN",
+    "USAGE_TEXT",
+    "Command",
+    "CommandKind",
+    "parse_command",
+    "strip_leading_mentions",
+]

@@ -26,6 +26,7 @@ class WecomStatusView(BaseModel):
     configured: bool
     bot_configured: bool
     webhook_configured: bool
+    callback_configured: bool = False
     target_chat_configured: bool
     admin_count: int
     commands_ready: bool

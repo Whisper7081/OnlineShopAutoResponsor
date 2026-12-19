@@ -11,7 +11,9 @@
 | POST | `/api/llm/switch` | 运行时切换供应商；未知名称返回 404 |
 | GET | `/api/qq/status` | QQ 配置、白名单、WebSocket 状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） |
 | POST | `/api/qq/events` | QQ webhook 事件入口；支持 op=13 Ed25519 回调校验与请求验签，验签失败返回 401 |
-| GET | `/api/wecom/status` | 企业微信配置、白名单和长连接状态；不返回 Secret 或 webhook URL |
+| GET | `/api/wecom/status` | 企业微信配置、白名单、长连接/回调与传输状态；不返回 Secret、Token、AES Key 或 webhook URL |
+| GET | `/api/wecom/events` | 企业微信 URL 回调地址校验（Token 签名 + AES-256-CBC 解密 `echostr`）；未配置返回 409，验签/解密失败返回 401 |
+| POST | `/api/wecom/events` | 企业微信 URL 回调事件入口（Token 签名 + AES-256-CBC 加解密），复用共享指令派发并返回加密 `stream` 回复 |
 | GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |
 | POST | `/api/xianyu/login` | 提交浏览器 Cookie：校验并调用真实通道验证后写入系统钥匙串；真实通道会尝试重连 |
 | POST | `/api/xianyu/logout` | 删除系统钥匙串中的闲鱼 Cookie 与登录态元数据；真实通道会断开连接 |
@@ -41,9 +43,7 @@
 
 ## 规划接口（未实现）
 
-| 建议接口 | 用途 | 备注 |
-|---|---|---|
-| `POST /api/wecom/events` | 企业微信 URL 回调入口，Token 签名与 AES 加解密 | P2 规划；当前不注册该路由 |
+暂无（企业微信 URL 回调 `GET/POST /api/wecom/events` 已迁入上表）。
 
 ## 契约规则
 

@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     wecom_admin_user_ids: str = ""
     wecom_allow_all_group_members: bool = False
     wecom_webhook_url: SecretStr = SecretStr("")
+    wecom_callback_token: SecretStr = SecretStr("")
+    wecom_callback_encoding_aes_key: SecretStr = SecretStr("")
+    wecom_callback_receive_id: str = ""
     wecom_ws_enabled: bool = True
     wecom_ws_url: str = "wss://openws.work.weixin.qq.com"
     wecom_ws_heartbeat_seconds: float = 30.0
@@ -201,8 +204,26 @@ class Settings(BaseSettings):
         )
 
     @property
+    def wecom_callback_configured(self) -> bool:
+        return bool(
+            self.wecom_callback_token.get_secret_value().strip()
+            and self.wecom_callback_encoding_aes_key.get_secret_value().strip()
+        )
+
+    @property
+    def wecom_callback_any_configured(self) -> bool:
+        return bool(
+            self.wecom_callback_token.get_secret_value().strip()
+            or self.wecom_callback_encoding_aes_key.get_secret_value().strip()
+        )
+
+    @property
     def wecom_configured(self) -> bool:
-        return self.wecom_bot_configured or bool(self.wecom_webhook_url.get_secret_value().strip())
+        return (
+            self.wecom_bot_configured
+            or self.wecom_callback_any_configured
+            or bool(self.wecom_webhook_url.get_secret_value().strip())
+        )
 
     def require_wecom(self) -> None:
         missing = [
@@ -214,10 +235,47 @@ class Settings(BaseSettings):
             )
             if not value
         ]
-        if self.wecom_bot_configured and missing:
+        ws_bot_any = bool(
+            self.wecom_bot_id.strip() or self.wecom_bot_secret.get_secret_value().strip()
+        )
+        if ws_bot_any and missing:
             raise ConfigError("企业微信智能机器人配置不完整，缺少: " + ", ".join(missing))
-        if self.wecom_bot_configured and not self.wecom_ws_enabled:
-            raise ConfigError("企业微信 URL 回调模式尚未实现；请启用 WECOM_WS_ENABLED")
+        if (
+            self.wecom_target_chat_id.strip()
+            and not ws_bot_any
+            and not self.wecom_callback_any_configured
+        ):
+            raise ConfigError("企业微信智能机器人配置不完整，缺少: " + ", ".join(missing))
+        if self.wecom_callback_any_configured:
+            cb_missing = [
+                name
+                for name, value in (
+                    ("WECOM_CALLBACK_TOKEN", self.wecom_callback_token.get_secret_value().strip()),
+                    (
+                        "WECOM_CALLBACK_ENCODING_AES_KEY",
+                        self.wecom_callback_encoding_aes_key.get_secret_value().strip(),
+                    ),
+                )
+                if not value
+            ]
+            if cb_missing:
+                raise ConfigError("企业微信 URL 回调配置不完整，缺少: " + ", ".join(cb_missing))
+            from wecom.crypto import decode_encoding_aes_key
+
+            try:
+                decode_encoding_aes_key(self.wecom_callback_encoding_aes_key.get_secret_value())
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+            if not self.wecom_target_chat_id.strip():
+                raise ConfigError("企业微信 URL 回调模式缺少: WECOM_TARGET_CHAT_ID")
+        if (
+            self.wecom_bot_configured
+            and not self.wecom_ws_enabled
+            and not self.wecom_callback_configured
+        ):
+            raise ConfigError(
+                "企业微信 URL 回调模式未配置；请启用 WECOM_WS_ENABLED 或配置回调凭据"
+            )
 
     def require_qq(self) -> None:
         """QQ Bot 启动校验：三项必须齐全，半配置一律启动失败，不做静默降级。"""

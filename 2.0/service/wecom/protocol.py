@@ -66,3 +66,68 @@ def send_frame(
         "markdown": {"content": truncate_utf8(text)},
     }
     return frame("aibot_send_msg", body, req_id=req_id or new_req_id())
+
+
+def upload_media_init_frame(
+    media_type: str,
+    filename: str,
+    total_size: int,
+    total_chunks: int,
+    md5: str,
+    *,
+    req_id: str | None = None,
+) -> str:
+    body: dict[str, object] = {
+        "type": media_type,
+        "filename": filename,
+        "total_size": total_size,
+        "total_chunks": total_chunks,
+        "md5": md5,
+    }
+    return frame("aibot_upload_media_init", body, req_id=req_id or new_req_id())
+
+
+def upload_media_chunk_frame(
+    upload_id: str,
+    chunk_index: int,
+    base64_data: str,
+    *,
+    req_id: str | None = None,
+) -> str:
+    body: dict[str, object] = {
+        "upload_id": upload_id,
+        "chunk_index": chunk_index,
+        "base64_data": base64_data,
+    }
+    return frame("aibot_upload_media_chunk", body, req_id=req_id or new_req_id())
+
+
+def upload_media_finish_frame(upload_id: str, *, req_id: str | None = None) -> str:
+    return frame(
+        "aibot_upload_media_finish", {"upload_id": upload_id}, req_id=req_id or new_req_id()
+    )
+
+
+def send_media_frame(
+    chat_id: str,
+    media_type: str,
+    media_id: str,
+    *,
+    chat_type: int = 2,
+    req_id: str | None = None,
+) -> str:
+    body: dict[str, object] = {
+        "chatid": chat_id,
+        "chat_type": chat_type,
+        "msgtype": media_type,
+        media_type: {"media_id": media_id},
+    }
+    return frame("aibot_send_msg", body, req_id=req_id or new_req_id())
+
+
+def respond_media_frame(req_id: str, media_type: str, media_id: str) -> str:
+    body: dict[str, object] = {
+        "msgtype": media_type,
+        media_type: {"media_id": media_id},
+    }
+    return frame("aibot_respond_msg", body, req_id=req_id)

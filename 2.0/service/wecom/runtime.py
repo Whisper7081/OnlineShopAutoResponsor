@@ -16,6 +16,7 @@ from core.intent import IntentParser
 from core.learning import JournalSink
 from session.machine import SessionMachine
 from wecom.client import WecomClient
+from wecom.crypto import WecomCallbackCrypto
 from wecom.gateway import WecomGateway
 from wecom.notify import WecomBotNotifier, WecomWebhookNotifier
 from wecom.worker import WecomWorker
@@ -28,6 +29,9 @@ class WecomRuntime:
     dispatcher: CommandDispatcher | None
     gateway: WecomGateway | None
     worker: WecomWorker | None
+    callback_crypto: WecomCallbackCrypto | None = None
+    target_chat_id: str = ""
+    bot_id: str = ""
     gateway_task: asyncio.Task[None] | None = None
     worker_task: asyncio.Task[None] | None = None
     http: httpx.AsyncClient | None = None
@@ -68,7 +72,18 @@ def build_wecom_runtime(
     settings.require_wecom()
     if not settings.wecom_configured:
         return None
-    if not settings.wecom_bot_configured:
+
+    callback_crypto = (
+        WecomCallbackCrypto(
+            token=settings.wecom_callback_token.get_secret_value(),
+            encoding_aes_key=settings.wecom_callback_encoding_aes_key.get_secret_value(),
+            receive_id=settings.wecom_callback_receive_id,
+        )
+        if settings.wecom_callback_configured
+        else None
+    )
+
+    if not settings.wecom_bot_configured and callback_crypto is None:
         notifier: WecomWebhookNotifier | WecomBotNotifier = WecomWebhookNotifier(
             webhook_url=settings.wecom_webhook_url.get_secret_value(),
             audit=audit,
@@ -78,19 +93,6 @@ def build_wecom_runtime(
         return WecomRuntime(None, notifier, None, None, None, http=http)
 
     shared_http = http or httpx.AsyncClient(timeout=settings.wecom_send_timeout_seconds)
-    gateway = WecomGateway(
-        bot_id=settings.wecom_bot_id,
-        secret=settings.wecom_bot_secret.get_secret_value(),
-        audit=audit,
-        url=settings.wecom_ws_url,
-        heartbeat_seconds=settings.wecom_ws_heartbeat_seconds,
-        timeout=settings.wecom_send_timeout_seconds,
-    )
-    client = WecomClient(
-        gateway=gateway,
-        audit=audit,
-        max_attempts=settings.wecom_max_send_attempts,
-    )
     dispatcher = CommandDispatcher(
         machine=machine,
         admin_ids=settings.wecom_admin_ids,
@@ -108,28 +110,66 @@ def build_wecom_runtime(
         journal=journal,
         profile=WECOM_PROFILE,
     )
-    bot_notifier = WecomBotNotifier(
-        client=client,
-        target_chat_id=settings.wecom_target_chat_id,
-        audit=audit,
-        text_limit=settings.wecom_notify_text_limit,
+
+    gateway: WecomGateway | None = None
+    client: WecomClient | None = None
+    worker: WecomWorker | None = None
+    bot_notifier: WecomBotNotifier | None = None
+    ws_bot_configured = bool(
+        settings.wecom_bot_id.strip() and settings.wecom_bot_secret.get_secret_value().strip()
     )
+    if ws_bot_configured and settings.wecom_ws_enabled:
+        gateway = WecomGateway(
+            bot_id=settings.wecom_bot_id,
+            secret=settings.wecom_bot_secret.get_secret_value(),
+            audit=audit,
+            url=settings.wecom_ws_url,
+            heartbeat_seconds=settings.wecom_ws_heartbeat_seconds,
+            timeout=settings.wecom_send_timeout_seconds,
+        )
+        client = WecomClient(
+            gateway=gateway,
+            audit=audit,
+            max_attempts=settings.wecom_max_send_attempts,
+        )
+        bot_notifier = WecomBotNotifier(
+            client=client,
+            target_chat_id=settings.wecom_target_chat_id,
+            audit=audit,
+            text_limit=settings.wecom_notify_text_limit,
+            http=shared_http,
+        )
+        worker = WecomWorker(
+            gateway=gateway,
+            client=client,
+            dispatcher=dispatcher,
+            audit=audit,
+            target_chat_id=settings.wecom_target_chat_id,
+            bot_id=settings.wecom_bot_id,
+        )
+
     webhook_url = settings.wecom_webhook_url.get_secret_value()
-    if webhook_url and settings.wecom_notify_transport in {"auto", "webhook"}:
-        notifier = WecomWebhookNotifier(
+    chosen_notifier: WecomWebhookNotifier | WecomBotNotifier | None
+    if webhook_url and (
+        settings.wecom_notify_transport in {"auto", "webhook"} or bot_notifier is None
+    ):
+        chosen_notifier = WecomWebhookNotifier(
             webhook_url=webhook_url,
             audit=audit,
             text_limit=settings.wecom_notify_text_limit,
             http=shared_http,
         )
     else:
-        notifier = bot_notifier
-    worker = WecomWorker(
-        gateway=gateway,
-        client=client,
-        dispatcher=dispatcher,
-        audit=audit,
-        target_chat_id=settings.wecom_target_chat_id,
-        bot_id=settings.wecom_bot_id,
+        chosen_notifier = bot_notifier
+
+    return WecomRuntime(
+        client,
+        chosen_notifier,
+        dispatcher,
+        gateway,
+        worker,
+        callback_crypto=callback_crypto,
+        target_chat_id=settings.wecom_target_chat_id.strip(),
+        bot_id=settings.wecom_bot_id.strip(),
+        http=shared_http,
     )
-    return WecomRuntime(client, notifier, dispatcher, gateway, worker, http=shared_http)

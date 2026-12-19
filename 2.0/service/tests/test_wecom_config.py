@@ -49,8 +49,42 @@ def test_bot_configuration_requires_websocket_mode() -> None:
         wecom_ws_enabled=False,
     )
 
-    with pytest.raises(ConfigError, match="URL 回调模式尚未实现"):
+    with pytest.raises(ConfigError, match="URL 回调模式未配置"):
         settings.require_wecom()
+
+
+def test_callback_configuration_validation() -> None:
+    import base64
+
+    valid_key = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii").rstrip("=")
+    valid = make_settings(
+        wecom_callback_token="tok",
+        wecom_callback_encoding_aes_key=valid_key,
+        wecom_target_chat_id="chat-1",
+        wecom_ws_enabled=False,
+    )
+    valid.require_wecom()
+    assert valid.wecom_callback_configured is True
+    assert valid.wecom_configured is True
+
+    partial = make_settings(wecom_callback_token="tok", wecom_target_chat_id="chat-1")
+    with pytest.raises(ConfigError, match="WECOM_CALLBACK_ENCODING_AES_KEY"):
+        partial.require_wecom()
+
+    bad_key = make_settings(
+        wecom_callback_token="tok",
+        wecom_callback_encoding_aes_key="c2hvcnQ",
+        wecom_target_chat_id="chat-1",
+    )
+    with pytest.raises(ConfigError, match="32 字节"):
+        bad_key.require_wecom()
+
+    no_chat = make_settings(
+        wecom_callback_token="tok",
+        wecom_callback_encoding_aes_key=valid_key,
+    )
+    with pytest.raises(ConfigError, match="WECOM_TARGET_CHAT_ID"):
+        no_chat.require_wecom()
 
 
 def test_admin_ids_are_trimmed_and_empty_values_removed() -> None:

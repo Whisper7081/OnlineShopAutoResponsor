@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import pytest
+
+from core.audit import InMemoryAuditLog
+from core.channel import QQ_PROFILE, WECOM_PROFILE, ChannelAttachment, ChannelEvent
+from core.dispatcher import CommandDispatcher
+from core.intent import IntentKind, ProposedAction
+from session.machine import SessionMachine
+from session.models import SessionState
+from session.store import InMemorySessionStore
+
+
+class FakeSender:
+    def __init__(self) -> None:
+        self.texts: list[tuple[str, str]] = []
+        self.images: list[tuple[str, str]] = []
+
+    async def send_to(self, buyer_id: str, text: str) -> str:
+        self.texts.append((buyer_id, text))
+        return "mid-text-1"
+
+    async def send_image_to(
+        self, buyer_id: str, image_url: str, *, width: int = 0, height: int = 0
+    ) -> str:
+        self.images.append((buyer_id, image_url))
+        return "mid-img-1"
+
+
+class FakeIntentParser:
+    def __init__(self, action: ProposedAction) -> None:
+        self.action = action
+        self.calls: list[str] = []
+
+    async def parse(self, text: str) -> ProposedAction:
+        self.calls.append(text)
+        return self.action
+
+
+class FakeChatResponder:
+    def __init__(self, reply: str = "这是答疑回复") -> None:
+        self.reply = reply
+        self.calls: list[str] = []
+
+    async def answer(self, question: str) -> str:
+        self.calls.append(question)
+        return self.reply
+
+
+def _event(
+    event_id: str,
+    text: str,
+    *,
+    sender_id: str = "admin-1",
+    channel: str = "wecom",
+    attachments: tuple[ChannelAttachment, ...] = (),
+) -> ChannelEvent:
+    return ChannelEvent(
+        channel=channel,
+        event_id=event_id,
+        conversation_id="chat-1",
+        sender_id=sender_id,
+        text=text,
+        attachments=attachments,
+        is_group=True,
+        reply_token=f"req-{event_id}",
+        raw_type="text",
+    )
+
+
+def _make_dispatcher(
+    *,
+    profile=WECOM_PROFILE,
+    admin_ids: frozenset[str] = frozenset({"admin-1"}),
+    allow_all_members: bool = False,
+    intent_parser: FakeIntentParser | None = None,
+    nl_enabled: bool = False,
+    chat_responder: FakeChatResponder | None = None,
+    chat_enabled: bool = False,
+) -> tuple[CommandDispatcher, SessionMachine, InMemoryAuditLog, FakeSender]:
+    audit = InMemoryAuditLog()
+    machine = SessionMachine(InMemorySessionStore(), audit=audit)
+    sender = FakeSender()
+    dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=admin_ids,
+        allow_all_members=allow_all_members,
+        audit=audit,
+        sender=sender,
+        intent_parser=intent_parser,
+        nl_enabled=nl_enabled,
+        chat_responder=chat_responder,
+        chat_enabled=chat_enabled,
+        profile=profile,
+    )
+    return dispatcher, machine, audit, sender
+
+
+@pytest.mark.asyncio
+async def test_wecom_profile_commands_and_audit_prefixes() -> None:
+    dispatcher, machine, audit, sender = _make_dispatcher(profile=WECOM_PROFILE)
+
+    help_out = await dispatcher.handle(_event("e-help", "/help"))
+    assert help_out.handled is False
+    assert help_out.reason == "help"
+    assert help_out.reply and "pause" in help_out.reply
+
+    pause_out = await dispatcher.handle(_event("e-pause", "/pause buyer-1"))
+    assert pause_out.handled is True
+    assert (await machine.get("buyer-1")).state is SessionState.PAUSED
+    assert (await machine.get("buyer-1")).pause_reason == "wecom_command"
+
+    status_out = await dispatcher.handle(_event("e-status", "/status buyer-1"))
+    assert status_out.handled is True
+    assert status_out.reply and "paused" in status_out.reply
+
+    resume_out = await dispatcher.handle(_event("e-resume", "/resume buyer-1"))
+    assert resume_out.handled is True
+    assert (await machine.get("buyer-1")).state is SessionState.AUTO
+
+    reply_out = await dispatcher.handle(_event("e-reply", "/reply buyer-1 马上为您发货"))
+    assert reply_out.handled is True
+    assert sender.texts == [("buyer-1", "马上为您发货")]
+    assert (await machine.get("buyer-1")).pause_reason == "wecom_human_reply"
+
+    await machine.resume("buyer-1", actor="test")
+    note_out = await dispatcher.handle(_event("e-note", "/note buyer-1 已电话确认"))
+    assert note_out.handled is True
+    assert (await machine.get("buyer-1")).pause_reason == "wecom_human_note"
+
+    await machine.resume("buyer-1", actor="test")
+    copy_out = await dispatcher.handle(
+        _event(
+            "e-copy",
+            "/copysend buyer-1 效果图如下",
+            attachments=(
+                ChannelAttachment(url="https://example.invalid/a.png", content_type="image/png"),
+            ),
+        )
+    )
+    assert copy_out.handled is True
+    assert sender.texts[-1] == ("buyer-1", "效果图如下")
+    assert sender.images == [("buyer-1", "https://example.invalid/a.png")]
+    assert (await machine.get("buyer-1")).pause_reason == "wecom_human_copy"
+
+    command_entries = [e for e in audit.read_all() if e.event == "wecom.command"]
+    assert command_entries
+    assert all(e.actor == "wecom:admin-1" for e in command_entries)
+    assert "qq.command" not in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_qq_profile_keeps_qq_prefixes() -> None:
+    dispatcher, machine, audit, _sender = _make_dispatcher(profile=QQ_PROFILE)
+
+    out = await dispatcher.handle(_event("q-1", "/pause buyer-q", channel="qq"))
+    assert out.handled is True
+    assert (await machine.get("buyer-q")).pause_reason == "qq_command"
+    entries = [e for e in audit.read_all() if e.event == "qq.command"]
+    assert entries
+    assert entries[0].actor == "qq:admin-1"
+    assert "wecom.command" not in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_wecom_profile_whitelist_and_allow_all() -> None:
+    dispatcher, machine, audit, _sender = _make_dispatcher(
+        profile=WECOM_PROFILE,
+        admin_ids=frozenset({"admin-1"}),
+        allow_all_members=False,
+    )
+
+    denied = await dispatcher.handle(_event("e-deny", "/pause buyer-1", sender_id="guest-1"))
+    assert denied.handled is False
+    assert denied.reason == "not_admin"
+    assert "wecom.command.denied" in audit.events()
+    denied_entry = next(e for e in audit.read_all() if e.event == "wecom.command.denied")
+    assert denied_entry.actor == "wecom:guest-1"
+    assert (await machine.get("buyer-1")).state is SessionState.AUTO
+
+    open_dispatcher, open_machine, _open_audit, _open_sender = _make_dispatcher(
+        profile=WECOM_PROFILE,
+        admin_ids=frozenset(),
+        allow_all_members=True,
+    )
+    allowed = await open_dispatcher.handle(_event("e-allow", "/pause buyer-2", sender_id="guest-1"))
+    assert allowed.handled is True
+    assert (await open_machine.get("buyer-2")).pause_reason == "wecom_command"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_event_id_is_ignored() -> None:
+    dispatcher, _machine, audit, _sender = _make_dispatcher(profile=WECOM_PROFILE)
+
+    first = await dispatcher.handle(_event("dup-1", "/pause buyer-1"))
+    second = await dispatcher.handle(_event("dup-1", "/pause buyer-1"))
+
+    assert first.handled is True
+    assert second.handled is False
+    assert second.reason == "duplicate"
+    assert "wecom.command.duplicate" in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_wecom_natural_language_confirm_flow() -> None:
+    parser = FakeIntentParser(
+        ProposedAction(kind=IntentKind.PAUSE, buyer_id="buyer-nl", reason="管理员要求暂停")
+    )
+    dispatcher, machine, audit, _sender = _make_dispatcher(
+        profile=WECOM_PROFILE,
+        intent_parser=parser,
+        nl_enabled=True,
+    )
+
+    proposed = await dispatcher.handle(_event("nl-1", "帮我把 buyer-nl 先停一下"))
+    assert proposed.handled is False
+    assert proposed.reason == "nl_proposed"
+    assert proposed.reply and "buyer-nl" in proposed.reply
+    assert (await machine.get("buyer-nl")).state is SessionState.AUTO
+
+    confirmed = await dispatcher.handle(_event("nl-2", "yes"))
+    assert confirmed.handled is True
+    assert (await machine.get("buyer-nl")).state is SessionState.PAUSED
+    assert (await machine.get("buyer-nl")).pause_reason == "wecom_command"
+    assert "wecom.nl.confirmed" in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_wecom_group_chat_answers_without_mutating_session() -> None:
+    responder = FakeChatResponder(reply="定制工期请以店铺页面为准")
+    dispatcher, machine, audit, _sender = _make_dispatcher(
+        profile=WECOM_PROFILE,
+        chat_responder=responder,
+        chat_enabled=True,
+    )
+
+    out = await dispatcher.handle(_event("chat-1", "这个商品能定制吗"))
+    assert out.handled is False
+    assert out.reason == "chat"
+    assert out.reply == "定制工期请以店铺页面为准"
+    assert responder.calls == ["这个商品能定制吗"]
+    assert "wecom.chat" in audit.events()
+    assert await machine.list_sessions() == []

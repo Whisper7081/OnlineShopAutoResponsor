@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from datetime import datetime
 from typing import Any, Literal, cast
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from agent.chat import GroupChatResponder
@@ -71,6 +72,7 @@ from qq.ws_worker import QQWebSocketWorker
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
+from wecom.events import parse_message as parse_wecom_message
 from wecom.models import WecomStatusView
 from wecom.runtime import WecomRuntime, build_wecom_runtime
 from worker import InboundWorker
@@ -925,24 +927,175 @@ def create_app(
         runtime = _wecom(request)
         gateway = runtime.gateway if runtime is not None else None
         bot_configured = resolved.wecom_bot_configured
+        ws_bot_configured = bool(
+            resolved.wecom_bot_id.strip() and resolved.wecom_bot_secret.get_secret_value().strip()
+        )
         webhook_configured = bool(resolved.wecom_webhook_url.get_secret_value().strip())
+        callback_configured = resolved.wecom_callback_configured
+        ws_active = ws_bot_configured and resolved.wecom_ws_enabled
+        commands_enabled = ws_active or callback_configured
+        if ws_active:
+            transport = "websocket"
+        elif callback_configured:
+            transport = "callback"
+        elif webhook_configured:
+            transport = "webhook"
+        else:
+            transport = "disabled"
         return WecomStatusView(
             configured=runtime is not None,
             bot_configured=bot_configured,
             webhook_configured=webhook_configured,
+            callback_configured=callback_configured,
             target_chat_configured=bool(resolved.wecom_target_chat_id.strip()),
             admin_count=len(resolved.wecom_admin_ids),
-            commands_ready=bot_configured
+            commands_ready=commands_enabled
             and (resolved.wecom_allow_all_group_members or bool(resolved.wecom_admin_ids)),
             ws_enabled=resolved.wecom_ws_enabled,
             ws_connected=bool(gateway is not None and gateway.connected),
             last_ws_event_at=gateway.last_event_at if gateway is not None else None,
             last_ws_error=gateway.last_error if gateway is not None else None,
             notify_transport=resolved.wecom_notify_transport,
-            transport=(
-                "websocket" if bot_configured else "webhook" if webhook_configured else "disabled"
-            ),
+            transport=transport,
         )
+
+    @app.get("/api/wecom/events", response_model=None)
+    async def wecom_events_verify(
+        request: Request,
+        msg_signature: str = "",
+        timestamp: str = "",
+        nonce: str = "",
+        echostr: str = "",
+    ) -> PlainTextResponse:
+        """企业微信 URL 回调地址校验（GET）。"""
+        runtime = _wecom(request)
+        if runtime is None or runtime.callback_crypto is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "企业微信 URL 回调未配置"
+                    "（WECOM_CALLBACK_TOKEN / WECOM_CALLBACK_ENCODING_AES_KEY）"
+                ),
+            )
+        audit = cast(AuditSink, request.app.state.audit)
+        if not msg_signature or not timestamp or not nonce or not echostr:
+            raise HTTPException(status_code=400, detail="回调校验参数缺失")
+        crypto = runtime.callback_crypto
+        if not crypto.verify(timestamp, nonce, echostr, msg_signature):
+            audit.write(
+                AuditEntry(
+                    event="wecom.webhook.signature_denied",
+                    actor="wecom.callback",
+                    summary="GET 回调签名校验失败",
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=401, detail="回调签名校验失败")
+        try:
+            plain = crypto.decrypt(echostr)
+        except ValueError as exc:
+            audit.write(
+                AuditEntry(
+                    event="wecom.webhook.signature_denied",
+                    actor="wecom.callback",
+                    summary=f"echostr 解密失败: {exc}"[:160],
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=401, detail="回调密文解密失败") from exc
+        audit.write(
+            AuditEntry(
+                event="wecom.webhook.validation",
+                actor="wecom.callback",
+                summary="URL 回调地址校验通过",
+                result="ok",
+            )
+        )
+        return PlainTextResponse(content=plain)
+
+    @app.post("/api/wecom/events", response_model=None)
+    async def wecom_events(
+        request: Request,
+        msg_signature: str = "",
+        timestamp: str = "",
+        nonce: str = "",
+    ) -> dict[str, Any]:
+        """企业微信 URL 回调事件入口（POST，Token 签名 + AES-256-CBC 加解密）。"""
+        runtime = _wecom(request)
+        if runtime is None or runtime.callback_crypto is None or runtime.dispatcher is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "企业微信 URL 回调未配置"
+                    "（WECOM_CALLBACK_TOKEN / WECOM_CALLBACK_ENCODING_AES_KEY）"
+                ),
+            )
+        audit = cast(AuditSink, request.app.state.audit)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="回调请求体不是合法 JSON") from exc
+        encrypt_b64 = body.get("encrypt") if isinstance(body, dict) else None
+        if not isinstance(encrypt_b64, str) or not encrypt_b64.strip():
+            raise HTTPException(status_code=400, detail="缺少 encrypt 字段")
+        crypto = runtime.callback_crypto
+        if not crypto.verify(timestamp, nonce, encrypt_b64, msg_signature):
+            audit.write(
+                AuditEntry(
+                    event="wecom.webhook.signature_denied",
+                    actor="wecom.callback",
+                    summary="POST 回调签名校验失败",
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=401, detail="回调签名校验失败")
+        try:
+            decrypted_text = crypto.decrypt(encrypt_b64)
+            decoded = json.loads(decrypted_text)
+        except Exception as exc:
+            audit.write(
+                AuditEntry(
+                    event="wecom.webhook.signature_denied",
+                    actor="wecom.callback",
+                    summary=f"POST 回调解密失败: {type(exc).__name__}",
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=401, detail="回调密文解密失败") from exc
+        if not isinstance(decoded, dict):
+            return {"errcode": 0, "errmsg": "ok"}
+
+        frame_payload: dict[str, Any]
+        if "cmd" in decoded and "body" in decoded:
+            frame_payload = decoded
+        else:
+            frame_payload = {
+                "cmd": "aibot_msg_callback",
+                "headers": {"req_id": str(decoded.get("msgid") or "")},
+                "body": decoded,
+            }
+        event = parse_wecom_message(
+            frame_payload,
+            target_chat_id=runtime.target_chat_id,
+            bot_id=runtime.bot_id,
+        )
+        if event is None:
+            return {"errcode": 0, "errmsg": "ok"}
+        outcome = await runtime.dispatcher.handle(event)
+        if outcome.reply:
+            reply_payload = json.dumps(
+                {
+                    "msgtype": "stream",
+                    "stream": {
+                        "id": event.event_id,
+                        "finish": True,
+                        "content": outcome.reply,
+                    },
+                },
+                ensure_ascii=False,
+            )
+            return crypto.encrypt(reply_payload, timestamp=timestamp, nonce=nonce)
+        return {"errcode": 0, "errmsg": "ok"}
 
     @app.post("/api/qq/events", response_model=None)
     async def qq_events(
