@@ -50,6 +50,11 @@ from learning import (
 )
 from learning.models import BuyerProfile
 from monitor.dashboard import DashboardSnapshot, scrape_dashboard
+from monitor.overview import (
+    OVERVIEW_MAX_DAYS,
+    OVERVIEW_MIN_DAYS,
+    build_overview_snapshot,
+)
 from monitor.questions import (
     MAX_DAYS as MONITOR_MAX_DAYS,
 )
@@ -172,6 +177,69 @@ class MonitorQuestionsResponse(BaseModel):
     item_id: str | None = None
     item_found: bool | None = None
     generated_at: str
+
+
+class DailyStatView(BaseModel):
+    date: str
+    inbound_messages: int
+    auto_replies: int
+    customizations: int
+    escalations: int
+    rate_limited: int
+    alerts: int
+
+
+class ReasonCountView(BaseModel):
+    reason: str
+    count: int
+
+
+class ChannelMetricsView(BaseModel):
+    channel: str
+    notify_ok: int
+    notify_failed: int
+    commands: int
+    chat_answers: int
+    nl_confirmed: int
+
+
+class HotItemStatView(BaseModel):
+    item_id: str
+    title: str
+    buyer_count: int
+    has_notes: bool
+    image_count: int
+
+
+class SessionSummaryView(BaseModel):
+    total: int
+    auto: int
+    paused: int
+    closed: int
+
+
+class CustomerSummaryView(BaseModel):
+    total_profiles: int
+    with_customization: int
+    received: int
+    deletable: int
+    playbook_entries: int
+    total_playbook_hits: int
+
+
+class MonitorOverviewResponse(BaseModel):
+    days: int
+    generated_at: str
+    data_note: str
+    sessions: SessionSummaryView
+    customers: CustomerSummaryView
+    today: DailyStatView
+    window_totals: DailyStatView
+    auto_reply_rate: float
+    daily: list[DailyStatView]
+    escalation_reasons: list[ReasonCountView]
+    channels: list[ChannelMetricsView]
+    hot_items: list[HotItemStatView]
 
 
 class DashboardMetricView(BaseModel):
@@ -1182,6 +1250,102 @@ def create_app(
             limit=limit,
         )
         return AlertsResponse(count=count, alerts=[_alert_view(item) for item in alerts])
+
+    @app.get("/api/monitor/overview")
+    async def monitor_overview(request: Request, days: int = 7) -> MonitorOverviewResponse:
+        """运营总览只读聚合（基于本地审计日志、会话、客户档案与商品资料）。"""
+        audit = cast(AuditSink, request.app.state.audit)
+        reader = getattr(audit, "read_all", None)
+        entries = list(reader()) if callable(reader) else []
+        machine = cast(SessionMachine, request.app.state.machine)
+        sessions = await machine.list_sessions()
+        learning_store = _learning_store(request)
+        profiles = list(learning_store.load_profiles().values())
+        playbook_entries = learning_store.load_playbook()
+        items = cast(ItemKnowledgeStore, request.app.state.items_kb).list_items()
+        snapshot = build_overview_snapshot(
+            entries=entries,
+            sessions=sessions,
+            profiles=profiles,
+            playbook_entries=playbook_entries,
+            items=items,
+            days=max(OVERVIEW_MIN_DAYS, min(days, OVERVIEW_MAX_DAYS)),
+        )
+        return MonitorOverviewResponse(
+            days=snapshot.days,
+            generated_at=snapshot.generated_at,
+            data_note=snapshot.data_note,
+            sessions=SessionSummaryView(
+                total=snapshot.sessions.total,
+                auto=snapshot.sessions.auto,
+                paused=snapshot.sessions.paused,
+                closed=snapshot.sessions.closed,
+            ),
+            customers=CustomerSummaryView(
+                total_profiles=snapshot.customers.total_profiles,
+                with_customization=snapshot.customers.with_customization,
+                received=snapshot.customers.received,
+                deletable=snapshot.customers.deletable,
+                playbook_entries=snapshot.customers.playbook_entries,
+                total_playbook_hits=snapshot.customers.total_playbook_hits,
+            ),
+            today=DailyStatView(
+                date=snapshot.today.date,
+                inbound_messages=snapshot.today.inbound_messages,
+                auto_replies=snapshot.today.auto_replies,
+                customizations=snapshot.today.customizations,
+                escalations=snapshot.today.escalations,
+                rate_limited=snapshot.today.rate_limited,
+                alerts=snapshot.today.alerts,
+            ),
+            window_totals=DailyStatView(
+                date=snapshot.window_totals.date,
+                inbound_messages=snapshot.window_totals.inbound_messages,
+                auto_replies=snapshot.window_totals.auto_replies,
+                customizations=snapshot.window_totals.customizations,
+                escalations=snapshot.window_totals.escalations,
+                rate_limited=snapshot.window_totals.rate_limited,
+                alerts=snapshot.window_totals.alerts,
+            ),
+            auto_reply_rate=snapshot.auto_reply_rate,
+            daily=[
+                DailyStatView(
+                    date=row.date,
+                    inbound_messages=row.inbound_messages,
+                    auto_replies=row.auto_replies,
+                    customizations=row.customizations,
+                    escalations=row.escalations,
+                    rate_limited=row.rate_limited,
+                    alerts=row.alerts,
+                )
+                for row in snapshot.daily
+            ],
+            escalation_reasons=[
+                ReasonCountView(reason=row.reason, count=row.count)
+                for row in snapshot.escalation_reasons
+            ],
+            channels=[
+                ChannelMetricsView(
+                    channel=row.channel,
+                    notify_ok=row.notify_ok,
+                    notify_failed=row.notify_failed,
+                    commands=row.commands,
+                    chat_answers=row.chat_answers,
+                    nl_confirmed=row.nl_confirmed,
+                )
+                for row in snapshot.channels
+            ],
+            hot_items=[
+                HotItemStatView(
+                    item_id=row.item_id,
+                    title=row.title,
+                    buyer_count=row.buyer_count,
+                    has_notes=row.has_notes,
+                    image_count=row.image_count,
+                )
+                for row in snapshot.hot_items
+            ],
+        )
 
     @app.get("/api/monitor/questions")
     async def monitor_questions(

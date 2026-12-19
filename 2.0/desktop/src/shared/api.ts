@@ -415,3 +415,67 @@ export interface DashboardResponse {
   note: string;
   error: string | null;
 }
+
+/** GET /api/monitor/overview?days=（只读本地聚合，不含闲鱼官方交易/物流数据） */
+export interface DailyStatView {
+  date: string;
+  inbound_messages: number;
+  auto_replies: number;
+  customizations: number;
+  escalations: number;
+  rate_limited: number;
+  alerts: number;
+}
+
+export interface ReasonCountView {
+  reason: string;
+  count: number;
+}
+
+export interface ChannelMetricsView {
+  channel: string;
+  notify_ok: number;
+  notify_failed: number;
+  commands: number;
+  chat_answers: number;
+  nl_confirmed: number;
+}
+
+export interface HotItemStatView {
+  item_id: string;
+  title: string;
+  buyer_count: number;
+  has_notes: boolean;
+  image_count: number;
+}
+
+export interface SessionSummaryView {
+  total: number;
+  auto: number;
+  paused: number;
+  closed: number;
+}
+
+export interface CustomerSummaryView {
+  total_profiles: number;
+  with_customization: number;
+  received: number;
+  deletable: number;
+  playbook_entries: number;
+  total_playbook_hits: number;
+}
+
+export interface MonitorOverviewResponse {
+  days: number;
+  generated_at: string;
+  data_note: string;
+  sessions: SessionSummaryView;
+  customers: CustomerSummaryView;
+  today: DailyStatView;
+  window_totals: DailyStatView;
+  auto_reply_rate: number;
+  daily: DailyStatView[];
+  escalation_reasons: ReasonCountView[];
+  channels: ChannelMetricsView[];
+  hot_items: HotItemStatView[];
+}

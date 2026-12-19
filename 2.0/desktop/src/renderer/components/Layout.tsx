@@ -14,6 +14,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: '日常运营',
     items: [
+      { to: '/overview', label: '运营总览' },
       { to: '/sessions', label: '会话监控' },
       { to: '/alerts', label: '告警与捞人' },
       { to: '/learning', label: '档案与总结' },

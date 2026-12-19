@@ -31,6 +31,7 @@
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复自动回复并返回最近历史；409 表示非 paused |
 | GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询，按时间倒序；`event` 精确匹配，`buyer_id` 匹配目标或操作者 |
 | GET | `/api/alerts?limit=&kind=&include_system=` | 从审计派生捞人、定制、告警与系统记录；默认不含 system |
+| GET | `/api/monitor/overview?days=` | 运营总览只读聚合：会话分布、今日/窗口趋势、护栏原因分布、QQ/企微通道指标、热门咨询商品与客户/话术汇总（不含闲鱼官方交易/物流数据） |
 | GET | `/api/monitor/questions?days=&limit=&item_id=` | 从本地互动流水只读聚合高频问题，并检查规则或商品资料覆盖缺口 |
 | GET | `/api/monitor/dashboard` | P3 看板只读抓取（experimental）；未启用或失败时返回 `ok=false` 与可读原因 |
 | GET | `/api/learning/profiles?q=` | 客户档案列表，支持搜索及收货、可删除状态 |
