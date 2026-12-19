@@ -1,7 +1,7 @@
 # 企业微信 / 微信 Bot 接入 — 实施任务清单
 
 > 配套文档：[`wecom-integration-design.md`](wecom-integration-design.md)（技术调研与方案依据）。
-> 当前状态：**P1 后端已实现**（`service/wecom/`、`service/core/channel.py`、共享指令派发、配置、状态接口、自检脚本），但企业微信桌面端设置页、P2 媒体与 URL 回调、P3 微信 1 对 1 通道以及真实企业群联调仍待完成。
+> 当前状态：**P1 后端与桌面端设置页已实现，P2 媒体与 URL 回调已实现**（`service/wecom/`、`service/core/channel.py`、共享指令派发、配置、状态接口、自检脚本、`WecomSettingsForm`）；剩余为真实企业群联调、群内图片 `copysend` 平台限制验证以及 P3 微信 1 对 1 通道（可选）。
 > 本文回答三个问题：**要补什么、每块写在哪个文件/文件夹、怎么验收**。
 > 规则：未实现的能力在 README / AGENTS / 桌面端一律标注「规划 / 待实现」，不得写成已可用；新增依赖、改 QQ 封装、改 `.env.example`、改 README/AGENTS、改桌面端主进程均按 [`AGENTS.md`](../AGENTS.md) 的变更与验证规则先取得确认。
 
@@ -186,7 +186,7 @@
 - [x] `日志.md` 追加
 - [ ] 维护者审查；是否提交由维护者决定（不自动 push）
 
-### P1（后端已实现；桌面端设置页与真实群联调待办）
+### P1（后端与桌面端设置页已实现；真实群联调待办）
 - [x] `core/channel.py`、`core/commands.py`、`core/dispatcher.py` 抽取；QQ 兼容层与现有测试全绿
 - [x] `core/notify.py` 组合通知器；`core/notify_format.py` 可选
 - [x] `wecom/models.py`、`protocol.py`、`events.py`、`gateway.py`、`client.py`、`worker.py`、`notify.py`、`runtime.py`（入站处理由 `worker.py` 承担）
@@ -196,8 +196,8 @@
 - [x] 全部 `test_wecom_*.py`、`test_core_*.py`；现有 `test_qq_*` 零回归（已补齐 `test_core_notify.py`、`test_core_dispatcher.py`、`test_wecom_runtime.py`、`test_wecom_api.py`）
 - [x] `docs/wecom-bot.md`
 - [x] 桌面端 `shared/config.ts`、`main/configStore.ts`、`shared/api.ts`、`renderer/api/settings.ts`、`components/WecomSettingsForm.tsx`、`pages/SettingsPage.tsx`、测试
-- [x] README / AGENTS / `.env.example` / `日志.md` 更新为「后端已实现」及当前边界
-- [ ] 后端 `uv run ruff check . && uv run mypy . && uv run pytest`；桌面端 `pnpm lint && pnpm tsc --noEmit && pnpm test`；打包冒烟（后端 `ruff` 与 `pytest` 已通过；`mypy` 仍余 2 条既有问题：`wecom/notify.py:16` 缺参数类型标注、`monitor/dashboard.py:113` 缺可选 `playwright` stub）
+- [x] README / AGENTS / `.env.example` / `日志.md` 更新为实现状态及当前边界
+- [x] 后端 `ruff check . && mypy . && pytest`；桌面端 `tsc --noEmit && eslint . && vitest run` 全部通过（`mypy` 79 个源文件 0 报错，原先 2 条遗留已消除）；打包冒烟通过（明细见 [`日志.md`](../../日志.md) 2026-12-19 条目）
 - [ ] 真实企业群联调（[`wecom-integration-design.md`](wecom-integration-design.md) §10 清单）
 
 ### P2（后端媒体与 URL 回调已完成）

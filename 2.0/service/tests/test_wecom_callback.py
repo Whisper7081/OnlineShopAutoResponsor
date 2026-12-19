@@ -99,7 +99,9 @@ def test_wecom_callback_get_verify_and_bad_signature(tmp_path: Path) -> None:
         assert ok.status_code == 200
         assert ok.text == "echo-ok"
 
-        audit_events = [item["event"] for item in client.get("/api/audit?limit=20").json()["entries"]]
+        audit_events = [
+            item["event"] for item in client.get("/api/audit?limit=20").json()["entries"]
+        ]
         assert "wecom.webhook.signature_denied" in audit_events
         assert "wecom.webhook.validation" in audit_events
 

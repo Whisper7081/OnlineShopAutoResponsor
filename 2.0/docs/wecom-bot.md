@@ -41,7 +41,10 @@
 | `WECOM_ADMIN_USER_IDS` | `""` | 允许执行群指令的成员 `userid`，逗号分隔；**留空且未开启全员开关时拒绝所有指令** |
 | `WECOM_ALLOW_ALL_GROUP_MEMBERS` | `false` | 是否允许目标群所有成员执行指令；默认 `false`（仅白名单） |
 | `WECOM_WEBHOOK_URL` | `""` | 企业微信群机器人 webhook URL（`SecretStr`；仅配置本项时，通知可用但指令关闭） |
-| `WECOM_WS_ENABLED` | `true` | 是否启用 WebSocket 长连接；Bot 已配置但设为 `false` 时启动失败（URL 回调尚未实现） |
+| `WECOM_CALLBACK_TOKEN` | `""` | URL 回调模式的 Token（`SecretStr`，用于 SHA-1 签名校验） |
+| `WECOM_CALLBACK_ENCODING_AES_KEY` | `""` | URL 回调模式的 EncodingAESKey（`SecretStr`，43 字符，启动时校验可解码） |
+| `WECOM_CALLBACK_RECEIVE_ID` | `""` | URL 回调模式用于校验解密结果的 `receive_id`（可选，留空则不校验） |
+| `WECOM_WS_ENABLED` | `true` | 是否启用 WebSocket 长连接；Bot 已配置、关闭长连接且未配置 URL 回调凭据时启动失败 |
 | `WECOM_WS_URL` | `wss://openws.work.weixin.qq.com` | 官方 WebSocket 地址 |
 | `WECOM_WS_HEARTBEAT_SECONDS` | `30.0` | 心跳间隔（秒）；连续 2 次心跳超时判死并触发重连 |
 | `WECOM_MAX_SEND_ATTEMPTS` | `3` | 发送重试上限（代码钳制为 1–3） |
@@ -61,7 +64,9 @@
 1. `WECOM_BOT_ID`、`WECOM_BOT_SECRET`、`WECOM_TARGET_CHAT_ID` 与 `WECOM_WEBHOOK_URL` 全空 → 企微整体关闭，不影响服务启动。
 2. 仅配置 `WECOM_WEBHOOK_URL` → 合法；仅启用通知能力，`commands_ready=false`，不建立长连接。
 3. 填写了 Bot 三项中的任意一项但未填全 → 启动抛出 `ConfigError` 并列出缺少的变量名。
-4. Bot 已配置但 `WECOM_WS_ENABLED=false` → 启动抛出 `ConfigError`（提示 URL 回调模式尚未实现）。
+4. 配置了 `WECOM_CALLBACK_TOKEN` 或 `WECOM_CALLBACK_ENCODING_AES_KEY` 之一 → 视为启用回调模式，两者必须齐全且 `WECOM_CALLBACK_ENCODING_AES_KEY` 可解码，否则启动失败。
+5. 启用回调模式时必须配置 `WECOM_TARGET_CHAT_ID`，否则启动失败。
+6. Bot 已配置、`WECOM_WS_ENABLED=false` 且未配置完整回调凭据 → 启动抛出 `ConfigError`（提示启用长连接或补齐回调凭据）。
 
 状态检查：
 
@@ -106,7 +111,7 @@ curl -s http://127.0.0.1:8000/api/wecom/status # 配置、白名单数、长连�
 5. 收到 `aibot_event_callback` 的 `disconnected_event` 时，记录 `last_disconnect_reason="disconnected_event"` 并停止重连，写入 `wecom.ws.disconnected` 审计。
 6. `WecomClient` 对超时或非 4xx 错误最多尝试 `WECOM_MAX_SEND_ATTEMPTS` 次（上限 3）；`40000 <= errcode < 50000` 的平台业务错误不重试。
 
-> URL 回调入口 `POST /api/wecom/events` 属于 P2 规划，当前未注册该路由（见 [`api-contracts.md`](api-contracts.md)）。
+> **URL 回调模式**：`GET /api/wecom/events` 做回调地址校验（`msg_signature` / `timestamp` / `nonce` 验签后解密 `echostr` 并原样返回），`POST /api/wecom/events` 接收加密消息、复用共享 `CommandDispatcher` 并返回加密 `stream` 回复。两处路由始终注册：未配置回调凭据返回 409，验签或解密失败返回 401 并写 `wecom.webhook.signature_denied` / `wecom.webhook.validation` 审计；启用回调模式需配齐 `WECOM_CALLBACK_TOKEN`、`WECOM_CALLBACK_ENCODING_AES_KEY` 与 `WECOM_TARGET_CHAT_ID`。接口登记见 [`api-contracts.md`](api-contracts.md)。
 
 ## 6. 审计事件与安全
 
@@ -120,6 +125,8 @@ curl -s http://127.0.0.1:8000/api/wecom/status # 配置、白名单数、长连�
 | `wecom.nl.*` / `wecom.chat` | 自然语言提议与确认 / 群内答疑 |
 | `wecom.send.reply` / `wecom.send.push` / `wecom.send.failed` | 被动回复成功 / 主动推送成功 / 发送失败 |
 | `wecom.notify` / `wecom.notify.failed` | 通知送达 / 通知失败或超过 webhook 20 条/分钟限频 |
+| `wecom.webhook.signature_denied` / `wecom.webhook.validation` | URL 回调验签失败 / 回调参数缺失或解密失败 |
+| `wecom.media.upload` / `wecom.media.failed` | 智能机器人媒体分片上传成功 / 失败 |
 
 凭据安全：Bot Secret 与 webhook URL 均以 `SecretStr` 存储，不会出现在 `/api/wecom/status` 响应或审计 `summary` 中。
 
@@ -154,9 +161,11 @@ uv run python scripts/wecom_check.py --send "企微自检"
 - `test_wecom_notify.py`：webhook 请求体、20 条/分钟限频、Bot 主动推送、无密钥泄漏
 - `test_wecom_runtime.py`：全空/半配置/仅 webhook/完整 Bot 与通知传输方式装配
 - `test_wecom_api.py`：`/healthz.wecom_configured` 与 `/api/wecom/status`（未配置与仅 webhook，不泄漏 URL）
+- `test_wecom_callback.py`：URL 回调 GET 校验、验签失败 401 + 审计、POST 指令执行与加密 `stream` 回复
+- `test_wecom_media.py`：AES-256-CBC 媒体加解密、图片 payload（base64 + md5）、分片切分、上传 `init → chunk*N → finish`
 
 ## 9. 遗留项
 
-1. **桌面端企微设置页**：`desktop/` 中的 `WecomSettingsForm`、`SettingsPage` 新 Tab 与 `configStore` 环境变量注入尚未实现。
-2. **P2 媒体与 URL 回调**：群机器人图片通知、智能机器人媒体上传、单聊媒体下载解密、`POST /api/wecom/events`。
-3. **真实企业群联调**：需维护者在真实企业微信内部群中验证 `BotID` / `Secret` / `chatid`、管理员 `userid`、主动推送与频率限制。
+1. **群内图片 `copysend`**：群聊入站图片已按附件解析（`service/wecom/events.py`），但官方文档称群聊只推送文本/图文混排；需在真实企业群验证能否收到，再决定保留或降级。
+2. **真实企业群联调**：需维护者在真实企业微信内部群验证 `BotID` / `Secret` / `chatid`、管理员 `userid`、主动推送前提与频率限制，以及 URL 回调模式（需公网可达地址）。
+3. **微信 1 对 1 通道（P3）**：公众号 / 微信客服 / 小程序客服尚未实现，且不接入个人微信或个人微信群。

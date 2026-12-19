@@ -5,7 +5,7 @@
 ## 项目概览
 
 - Electron + React/TypeScript 桌面端，Python 3.11+ / FastAPI 后端；闲鱼消息通道由 `service/xianyu/` 管理，QQ 官方 Bot 已实现。
-- 企业微信 2.0 后端已接入官方智能机器人长连接与群机器人 webhook，见 [`docs/wecom-integration-design.md`](docs/wecom-integration-design.md) 与 [`docs/wecom-implementation-plan.md`](docs/wecom-implementation-plan.md)；企业微信桌面端设置页尚未实现。不接入个人微信或个人微信群，不使用逆向/外挂方案。
+- 企业微信 2.0 后端已接入官方智能机器人长连接、群机器人 webhook 与 URL 回调模式，桌面端已提供「企业微信 Bot 配置」Tab（密钥经 `safeStorage` 加密），见 [`docs/wecom-integration-design.md`](docs/wecom-integration-design.md) 与 [`docs/wecom-implementation-plan.md`](docs/wecom-implementation-plan.md)。不接入个人微信或个人微信群，不使用逆向/外挂方案。
 - 项目层次和依赖边界见 [`docs/architecture.md`](docs/architecture.md)；桌面端安全边界见 [`docs/desktop-development.md`](docs/desktop-development.md)。
 
 ## 必须遵守

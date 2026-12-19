@@ -1,6 +1,6 @@
 # 企业微信 / 微信接入 Bot 技术方案（调研依据）
 
-> 状态：**调研与方案；2.0 已实现 P1 后端**（`service/wecom/` 智能机器人长连接、共享指令派发、群机器人 webhook/机器人推送、状态接口与自检脚本）。桌面端企微设置页、P2 媒体与 URL 回调、P3 微信 1 对 1 通道尚未实现。
+> 状态：**调研与方案；2.0 已实现 P1 后端、桌面端设置页与 P2 媒体 / URL 回调**（`service/wecom/` 智能机器人长连接、共享指令派发、群机器人 webhook/机器人推送、媒体上传与图片通知、URL 回调、状态接口与自检脚本）。剩余：真实企业群联调、群内图片 `copysend` 平台限制验证、P3 微信 1 对 1 通道。
 > 本文是 [`wecom-implementation-plan.md`](wecom-implementation-plan.md) 中任务拆分的依据；任何标注「规划 / 待实现」的能力在代码落地并通过测试前，不得在 README、桌面端或接口文档中当作已可用。
 >
 > 调研时间：2026-12-17（Asia/Hong_Kong）。平台接口与限制会变化，真正接入前请按文末官方链接再复核一次。
@@ -315,11 +315,11 @@ service/
 
 > 具体每个文件写什么、依赖顺序、验收点见 [`wecom-implementation-plan.md`](wecom-implementation-plan.md)。
 
-### 7.3 桌面端结构（规划）
+### 7.3 桌面端结构（已实现）
 
 - `desktop/src/shared/config.ts`：新增 `wecom*` 配置字段、`SecretStatus` 增加企微密钥状态。
 - `desktop/src/shared/api.ts`：新增 `WecomStatusResponse`（与后端 `/api/wecom/status` 对齐）。
-- `desktop/src/main/configStore.ts`：敏感字段（`wecomBotSecret`、`wecomWebhookUrl`）走 `safeStorage`；`toBackendEnv` 注入 `WECOM_*`；`toSecretStatus` 返回是否已配置；字段校验。
+- `desktop/src/main/configStore.ts`：敏感字段（`wecomBotSecret`、`wecomWebhookUrl`、`wecomCallbackToken`、`wecomCallbackEncodingAesKey`）走 `safeStorage`；`toBackendEnv` 注入 `WECOM_*`；`toSecretStatus` 返回是否已配置；字段校验。
 - `desktop/src/renderer/components/WecomSettingsForm.tsx`（新增）：企业微信 Bot 配置表单，避免继续膨胀 `SettingsPage.tsx`。
 - `desktop/src/renderer/pages/SettingsPage.tsx`：新增「企业微信 Bot 配置」Tab，接入状态查询。
 - `desktop/src/renderer/api/settings.ts`：新增 `getWecomStatus`。
