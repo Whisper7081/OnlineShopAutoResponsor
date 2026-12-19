@@ -138,3 +138,57 @@ async def test_bridge_status_and_network_error_are_reported_without_details() ->
     assert failed.ok is False
     assert failed.logged_in is False
     assert failed.error == "ConnectError"
+
+
+@pytest.mark.asyncio
+async def test_bridge_send_rejects_target_outside_whitelist_without_http_request() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"ok": True})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = WechatBridgeClient(
+        base_url="http://bridge.invalid",
+        token="bridge-test-token",
+        http=http,
+        allowed_targets=(TARGET,),
+    )
+    other = WechatTarget(kind=WechatTargetKind.CONTACT, target="未授权联系人")
+
+    result = await client.send(other, "不应发出", request_id="req-blocked")
+    await client.aclose()
+
+    assert result.ok is False
+    assert result.attempts == 0
+    assert result.error == "target_not_allowed"
+    assert calls == 0
+
+
+@pytest.mark.asyncio
+async def test_bridge_logout_requires_token_and_maps_failure() -> None:
+    requests: list[httpx.Request] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True, "logged_in": False})
+
+    client = _client(ok_handler)
+    result = await client.logout()
+    await client.aclose()
+
+    assert result.ok is True
+    assert requests[0].method == "POST"
+    assert requests[0].url.path == "/logout"
+    assert requests[0].headers["authorization"] == "Bearer bridge-test-token"
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json={"ok": False, "error": "logout_failed"})
+
+    client = _client(fail_handler)
+    failed = await client.logout()
+    await client.aclose()
+    assert failed.ok is False
+    assert failed.error == "http_502"

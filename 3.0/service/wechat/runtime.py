@@ -11,7 +11,12 @@ from core.audit import AuditSink
 from core.channel import WECHAT_PROFILE
 from core.dispatcher import CommandDispatcher, HumanReplySender
 from session.machine import SessionMachine
-from wechat.bridge import WechatBridge, WechatBridgeClient, WechatBridgeStatus
+from wechat.bridge import (
+    WechatBridge,
+    WechatBridgeClient,
+    WechatBridgeStatus,
+    WechatLogoutResult,
+)
 from wechat.notify import WechatNotifier
 from wechat.targets import WechatTarget, parse_wechat_targets
 
@@ -28,6 +33,9 @@ class WechatRuntime:
 
     async def status(self) -> WechatBridgeStatus:
         return await self.client.status()
+
+    async def logout(self) -> WechatLogoutResult:
+        return await self.client.logout()
 
     @property
     def commands_ready(self) -> bool:
@@ -63,6 +71,7 @@ def build_wechat_runtime(
                 timeout=settings.wechat_bridge_timeout_seconds,
                 max_attempts=settings.wechat_bridge_max_attempts,
                 http=http,
+                allowed_targets=targets,
             )
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc

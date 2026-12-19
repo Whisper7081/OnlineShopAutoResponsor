@@ -1,6 +1,7 @@
 import type {
   ProvidersResponse,
   QqStatusResponse,
+  WechatLogoutResponse,
   WechatStatusResponse,
   WecomStatusResponse,
 } from '../../shared/api';
@@ -27,4 +28,8 @@ export function getWecomStatus(signal?: AbortSignal): Promise<WecomStatusRespons
 
 export function getWechatStatus(signal?: AbortSignal): Promise<WechatStatusResponse> {
   return request<WechatStatusResponse>('/api/wechat/status', { signal });
+}
+
+export function logoutWechat(): Promise<WechatLogoutResponse> {
+  return request<WechatLogoutResponse>('/api/wechat/logout', { method: 'POST' });
 }

@@ -145,7 +145,12 @@ describe('LoginPage', () => {
         testQq: vi.fn(),
       },
       xianyu: { openLogin },
-      wechat: { openLogin: vi.fn() },
+      wechat: {
+        openLogin: vi.fn(),
+        bridgeStatus: vi.fn(),
+        startBridge: vi.fn(),
+        stopBridge: vi.fn(),
+      },
     };
 
     try {

@@ -49,6 +49,9 @@ describe('BackendBanner', () => {
       },
       wechat: {
         openLogin: vi.fn(),
+        bridgeStatus: vi.fn(),
+        startBridge: vi.fn(),
+        stopBridge: vi.fn(),
       },
     };
   });

@@ -18,6 +18,7 @@ let ready = false;
 let lastError = null;
 let qrImage = '';
 let qrAt = 0;
+let loginRestarting = false;
 const sentCache = new Map();
 
 function errorCode(error) {
@@ -246,6 +247,45 @@ async function handleSend(req, res) {
   return sendJson(res, 200, { ok: true, request_id: requestId, deduplicated: false });
 }
 
+async function restartLoginFlow() {
+  if (!bot || loginRestarting) return;
+  loginRestarting = true;
+  try {
+    await bot.stop();
+    await bot.start();
+  } catch (error) {
+    lastError = errorCode(error);
+    console.error(`[wechat-bridge] login restart failed: ${lastError}`);
+  } finally {
+    loginRestarting = false;
+  }
+}
+
+async function handleLogout(req, res) {
+  if (!authorized(req)) {
+    return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  }
+  const wasLoggedIn = loggedIn;
+  if (bot && wasLoggedIn) {
+    try {
+      await bot.logout();
+    } catch (error) {
+      console.error(`[wechat-bridge] logout failed: ${errorCode(error)}`);
+      return sendJson(res, 502, { ok: false, error: 'logout_failed' });
+    }
+  }
+  loggedIn = false;
+  ready = false;
+  qrImage = '';
+  qrAt = 0;
+  lastError = null;
+  if (bot && wasLoggedIn) {
+    // 退出后重新进入扫码流程，用户无需重启整个桥接进程即可再次登录。
+    void restartLoginFlow();
+  }
+  return sendJson(res, 200, { ok: true, logged_in: false });
+}
+
 function loginPage() {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -313,6 +353,9 @@ async function handleRequest(req, res) {
   }
   if (req.method === 'POST' && url.pathname === '/send') {
     return handleSend(req, res);
+  }
+  if (req.method === 'POST' && url.pathname === '/logout') {
+    return handleLogout(req, res);
   }
   return sendJson(res, 404, { ok: false, error: 'not_found' });
 }

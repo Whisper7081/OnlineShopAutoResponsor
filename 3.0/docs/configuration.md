@@ -17,7 +17,7 @@
 | 企业微信 Bot Secret | `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
 | 企业微信 URL 回调 Token / EncodingAESKey | `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
 | 企业微信群机器人 webhook URL | `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
-| 个人微信桥接口令 / 通知目标与会话白名单 / 指令管理员 sender ID | `safeStorage` | `WECHAT_BRIDGE_TOKEN` / `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
+| 个人微信桥接口令 / 发送白名单与会话 / 指令管理员 sender ID | `safeStorage` | `WECHAT_BRIDGE_TOKEN` / `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
 | 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
@@ -54,7 +54,7 @@
 | `WECOM_NL_*` / `WECOM_CHAT_*` | 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
 | `WECHAT_BRIDGE_URL` | 个人微信 Wechaty 桥接地址（如 `http://127.0.0.1:8787`） | 已支持；留空表示个人微信通知关闭 |
 | `WECHAT_BRIDGE_TOKEN` | 后端调用桥接 `/send` 的 Bearer 口令（`SecretStr`） | 已支持；只在环境变量和桥接进程中使用，不写日志 |
-| `WECHAT_NOTIFY_TARGETS` | 个人微信通知目标，逗号分隔的 `room:<群>` / `contact:<联系人>` | 已支持；至少一个目标，标识不回显到日志 |
+| `WECHAT_NOTIFY_TARGETS` | 个人微信发送白名单与允许会话，逗号分隔的 `room:<群>` / `contact:<联系人>` | 已支持；至少一个目标，发送前客户端硬校验、入站只接受白名单会话，标识不回显到日志 |
 | `WECHAT_NOTIFY_TEXT_LIMIT` / `WECHAT_BRIDGE_TIMEOUT_SECONDS` / `WECHAT_BRIDGE_MAX_ATTEMPTS` | 通知文本上限、桥接超时与重试次数（上限 3） | 已支持；默认 2000 / 10s / 3 |
 | `WECHAT_ADMIN_USER_IDS` / `WECHAT_ALLOW_ALL_MEMBERS` | 个人微信指令授权 | 已支持；`WECHAT_ADMIN_USER_IDS` 为 sender ID 白名单，默认空时拒绝所有指令 |
 
@@ -88,7 +88,7 @@
 
 当前支持后端向个人微信群/联系人发送捞人、定制订单与告警通知，也支持个人微信入站文本消息经 `POST /api/wechat/events` 进入共享指令派发器（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）。`WECHAT_NOTIFY_TARGETS` 同时是允许执行入站指令的会话白名单；`GET /api/wechat/status` 返回桥接登录态、目标数量、指令就绪状态与最近错误，`/healthz.wechat_configured` 表示是否启用。详细启动步骤、桥接协议和已知边界见[个人微信接入说明](wechat-personal.md)。
 
-桌面端的「系统设置 → 个人微信配置」页可填写桥接地址、口令、通知目标/会话白名单、管理员与高级参数，并保存后重启后端生效。`WECHAT_BRIDGE_URL`、通知长度、超时、重试和全员开关属于普通配置；口令、通知目标/会话白名单和 `WECHAT_ADMIN_USER_IDS` 含凭据或个人标识，只经 `safeStorage` 加密保存并注入后端环境变量，页面只显示“已配置”状态与后端返回的数量。配置页不会自行启动桥接进程，独立 `wechat-bridge/` 仍需按接入说明启动。
+桌面端的「系统设置 → 个人微信配置」页可填写桥接地址、口令、发送白名单/允许会话、管理员与高级参数，保存并重启后端生效；还可通过受限 IPC 启动/停止由桌面托管的独立桥接进程、在系统浏览器打开扫码登录页，并通过后端 `POST /api/wechat/logout` 退出登录。`WECHAT_BRIDGE_URL`、通知长度、超时、重试和全员开关属于普通配置；口令、发送白名单/允许会话和 `WECHAT_ADMIN_USER_IDS` 含凭据或个人标识，只经 `safeStorage` 加密保存并注入后端环境变量，页面只显示“已配置”状态与后端返回的数量。桌面启动要求已保存的 `127.0.0.1:<端口>` HTTP 地址和桥接口令，登录态放在 userData，不进入仓库。
 
 ## 本地数据
 

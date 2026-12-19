@@ -304,6 +304,7 @@ describe('ConfigStore', () => {
         wechatAdminUserIdsConfigured: true,
       }),
     );
+    expect(store.getWechatBridgeToken()).toBe('bridge-secret-test');
     const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
     expect(rawConfig).not.toContain('bridge-secret-test');
     expect(rawConfig).not.toContain('ops-test');

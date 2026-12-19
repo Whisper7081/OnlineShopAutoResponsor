@@ -41,3 +41,7 @@ class WechatEventResponse(BaseModel):
     handled: bool = False
     reason: str | None = None
     reply: str | None = None
+
+
+class WechatLogoutResponse(BaseModel):
+    ok: bool = True

@@ -8,7 +8,13 @@ import type {
   TestQqRequest,
   TestQqResult,
 } from '../shared/config';
-import { IPC_CHANNELS, type BackendStatus, type DesktopAPI, type IpcResult } from '../shared/ipc';
+import {
+  IPC_CHANNELS,
+  type BackendStatus,
+  type DesktopAPI,
+  type IpcResult,
+  type WechatBridgeProcessStatus,
+} from '../shared/ipc';
 
 /**
  * 白名单 API（AGENTS.md §11.3）：每个方法独立、类型明确；不暴露 ipcRenderer 本身。
@@ -64,6 +70,18 @@ const desktopAPI: DesktopAPI = {
   wechat: {
     openLogin: (token: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.wechatOpenLogin, token) as Promise<IpcResult<null>>,
+    bridgeStatus: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStatus, token) as Promise<
+        IpcResult<WechatBridgeProcessStatus>
+      >,
+    startBridge: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStart, token) as Promise<
+        IpcResult<WechatBridgeProcessStatus>
+      >,
+    stopBridge: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStop, token) as Promise<
+        IpcResult<WechatBridgeProcessStatus>
+      >,
   },
 };
 

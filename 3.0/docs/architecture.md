@@ -29,7 +29,7 @@ service/main.py ── runtime assembly / routes / lifecycle
 1. `service/xianyu/` receives an inbound message and normalizes it for the service pipeline.
 2. The pipeline deduplicates and updates session history/state. A paused session is recorded without generating an automatic reply.
 3. `service/agent/` builds a response using `agent/reply-rules.md`, available item/context data and the configured LLM provider. Output passes the reply guard before sending.
-4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ、企业微信与个人微信桥接通知器可并行组合。
+4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ、企业微信与个人微信桥接通知器可并行组合，个人微信只向配置的发送白名单目标发送。人工接管由共享会话锁在 QQ、企业微信、个人微信之间互斥，冲突写入 `<channel>.channel.conflict` 审计。
 5. State changes and outbound actions are recorded through the audit interface. Learning and monitor modules consume local interaction/audit data for their supported functions.
 
 ## Module responsibilities

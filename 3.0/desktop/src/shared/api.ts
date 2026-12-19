@@ -155,6 +155,11 @@ export interface WechatStatusResponse {
   admin_count: number;
 }
 
+/** POST /api/wechat/logout */
+export interface WechatLogoutResponse {
+  ok: boolean;
+}
+
 /** GET /api/xianyu/status */
 export interface ChannelStatus {
   backend: string;
@@ -451,6 +456,7 @@ export interface ChannelMetricsView {
   commands: number;
   chat_answers: number;
   nl_confirmed: number;
+  conflicts: number;
 }
 
 export interface HotItemStatView {

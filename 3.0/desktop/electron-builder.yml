@@ -13,6 +13,12 @@ extraResources:
       - '**/*'
   - from: ../agent/reply-rules.md
     to: agent/reply-rules.md
+  - from: ../wechat-bridge
+    to: bridge
+    filter:
+      - bridge.mjs
+      - package.json
+      - node_modules/**/*
 win:
   icon: build/icon.ico
   target:

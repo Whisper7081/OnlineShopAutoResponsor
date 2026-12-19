@@ -64,6 +64,7 @@ class ChannelMetrics:
     commands: int = 0
     chat_answers: int = 0
     nl_confirmed: int = 0
+    conflicts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +187,7 @@ def build_overview_snapshot(
             "commands": 0,
             "chat_answers": 0,
             "nl_confirmed": 0,
+            "conflicts": 0,
         },
         "wecom": {
             "notify_ok": 0,
@@ -193,6 +195,15 @@ def build_overview_snapshot(
             "commands": 0,
             "chat_answers": 0,
             "nl_confirmed": 0,
+            "conflicts": 0,
+        },
+        "wechat": {
+            "notify_ok": 0,
+            "notify_failed": 0,
+            "commands": 0,
+            "chat_answers": 0,
+            "nl_confirmed": 0,
+            "conflicts": 0,
         },
     }
 
@@ -243,6 +254,19 @@ def build_overview_snapshot(
             ch_stats["wecom"]["chat_answers"] += 1
         elif event == "wecom.nl.confirmed":
             ch_stats["wecom"]["nl_confirmed"] += 1
+        elif event == "wechat.notify":
+            if entry.result == "ok":
+                ch_stats["wechat"]["notify_ok"] += 1
+            else:
+                ch_stats["wechat"]["notify_failed"] += 1
+        elif event == "wechat.notify.failed":
+            ch_stats["wechat"]["notify_failed"] += 1
+        elif event == "wechat.command":
+            ch_stats["wechat"]["commands"] += 1
+
+        for channel in ch_stats:
+            if event == f"{channel}.channel.conflict":
+                ch_stats[channel]["conflicts"] += 1
 
     daily_list = tuple(_make_daily(key, buckets[key]) for key in date_keys)
     today_stat = daily_list[-1]
@@ -330,6 +354,7 @@ def build_overview_snapshot(
                 commands=stats["commands"],
                 chat_answers=stats["chat_answers"],
                 nl_confirmed=stats["nl_confirmed"],
+                conflicts=stats["conflicts"],
             )
             for name, stats in ch_stats.items()
         ),

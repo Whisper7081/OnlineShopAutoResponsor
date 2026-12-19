@@ -11,6 +11,7 @@ import type {
   PlaybookEntryView,
   ProvidersResponse,
   QqStatusResponse,
+  WechatStatusResponse,
   WecomStatusResponse,
 } from '../../shared/api';
 import { listAlerts } from '../api/alerts';
@@ -18,7 +19,12 @@ import { toUserMessage } from '../api/errors';
 import { listPlaybook } from '../api/learning';
 import { getMonitorOverview } from '../api/overview';
 import { getDashboard, getMonitorQuestions } from '../api/rules';
-import { getLlmProviders, getQqStatus, getWecomStatus } from '../api/settings';
+import {
+  getLlmProviders,
+  getQqStatus,
+  getWechatStatus,
+  getWecomStatus,
+} from '../api/settings';
 import { getXianyuStatus } from '../api/xianyu';
 import { toast } from '../stores/toastStore';
 import { cn, formatTime } from '../utils/format';
@@ -35,6 +41,7 @@ const TRANSPORT_LABELS: Record<string, string> = {
 const CHANNEL_LABELS: Record<string, string> = {
   qq: 'QQ 官方 Bot',
   wecom: '企业微信 Bot',
+  wechat: '个人微信',
 };
 
 function formatPercent(ratio: number): string {
@@ -162,6 +169,7 @@ export default function OverviewPage() {
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [qqStatus, setQqStatus] = useState<QqStatusResponse | null>(null);
   const [wecomStatus, setWecomStatus] = useState<WecomStatusResponse | null>(null);
+  const [wechatStatus, setWechatStatus] = useState<WechatStatusResponse | null>(null);
   const [questions, setQuestions] = useState<MonitorQuestionsResponse | null>(null);
   const [playbook, setPlaybook] = useState<PlaybookEntryView[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -176,20 +184,23 @@ export default function OverviewPage() {
       if (signal?.aborted) return;
       setOverview(ov);
 
-      const [xyRes, llmRes, qqRes, wcRes, qRes, pbRes, alRes] = await Promise.allSettled([
-        getXianyuStatus(signal),
-        getLlmProviders(signal),
-        getQqStatus(signal),
-        getWecomStatus(signal),
-        getMonitorQuestions({ days: targetDays, limit: 8 }, signal),
-        listPlaybook(signal),
-        listAlerts({ limit: 5 }, signal),
-      ]);
+      const [xyRes, llmRes, qqRes, wcRes, wxRes, qRes, pbRes, alRes] =
+        await Promise.allSettled([
+          getXianyuStatus(signal),
+          getLlmProviders(signal),
+          getQqStatus(signal),
+          getWecomStatus(signal),
+          getWechatStatus(signal),
+          getMonitorQuestions({ days: targetDays, limit: 8 }, signal),
+          listPlaybook(signal),
+          listAlerts({ limit: 5 }, signal),
+        ]);
       if (signal?.aborted) return;
       if (xyRes.status === 'fulfilled') setXianyu(xyRes.value);
       if (llmRes.status === 'fulfilled') setProviders(llmRes.value);
       if (qqRes.status === 'fulfilled') setQqStatus(qqRes.value);
       if (wcRes.status === 'fulfilled') setWecomStatus(wcRes.value);
+      if (wxRes.status === 'fulfilled') setWechatStatus(wxRes.value);
       if (qRes.status === 'fulfilled') setQuestions(qRes.value);
       if (pbRes.status === 'fulfilled') {
         const sorted = [...pbRes.value.entries].sort((a, b) => b.hits - a.hits).slice(0, 5);
@@ -275,7 +286,7 @@ export default function OverviewPage() {
       )}
 
       {/* 核心 KPI */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Link
           to="/sessions"
           className="rounded-lg border border-slate-200 bg-white p-4 transition hover:border-slate-400"
@@ -435,6 +446,38 @@ export default function OverviewPage() {
             <p className="mt-0.5 truncate text-rose-600">{wecomStatus.last_ws_error}</p>
           )}
         </Link>
+
+        <Link
+          to="/settings"
+          className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs hover:border-slate-400"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-slate-700">个人微信</span>
+            <span
+              className={cn(
+                'rounded px-1.5 py-0.5',
+                wechatStatus?.ready
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-slate-100 text-slate-600',
+              )}
+            >
+              {wechatStatus?.ready
+                ? '已就绪'
+                : wechatStatus?.logged_in
+                  ? '已登录'
+                  : wechatStatus?.configured
+                    ? '已配置'
+                    : '未配置'}
+            </span>
+          </div>
+          <p className="mt-1.5 text-slate-500">
+            发送白名单 {wechatStatus?.notify_target_count ?? 0} 个 · 指令管理员{' '}
+            {wechatStatus?.admin_count ?? 0} 人
+          </p>
+          {wechatStatus?.last_error && (
+            <p className="mt-0.5 truncate text-rose-600">{wechatStatus.last_error}</p>
+          )}
+        </Link>
       </section>
 
       {/* 趋势图 + 转人工原因 */}
@@ -487,7 +530,12 @@ export default function OverviewPage() {
       {/* 双通道效率 + 高频问题缺口 */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <h2 className="mb-3 text-sm font-semibold text-slate-800">QQ / 企业微信通道统计</h2>
+          <h2 className="mb-1 text-sm font-semibold text-slate-800">
+            QQ / 企业微信 / 个人微信通道统计
+          </h2>
+          <p className="mb-3 text-[11px] text-slate-400">
+            共享会话锁按买家接管渠道拦截跨渠道写入；“冲突拦截”为窗口内被阻止的跨渠道操作。
+          </p>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -496,6 +544,7 @@ export default function OverviewPage() {
                   <th className="pb-2 font-medium">通知成功/失败</th>
                   <th className="pb-2 font-medium">送达率</th>
                   <th className="pb-2 font-medium">指令</th>
+                  <th className="pb-2 font-medium">冲突拦截</th>
                   <th className="pb-2 font-medium">NL 确认</th>
                   <th className="pb-2 font-medium">群答疑</th>
                 </tr>
@@ -511,6 +560,7 @@ export default function OverviewPage() {
                     </td>
                     <td className="py-2 text-slate-600">{deliveryRate(ch)}</td>
                     <td className="py-2 text-slate-600">{ch.commands}</td>
+                    <td className="py-2 text-slate-600">{ch.conflicts}</td>
                     <td className="py-2 text-slate-600">{ch.nl_confirmed}</td>
                     <td className="py-2 text-slate-600">{ch.chat_answers}</td>
                   </tr>

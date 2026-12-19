@@ -13,6 +13,7 @@ import {
   type SessionBackendOption,
   type XianyuBackendOption,
 } from '../../shared/config';
+import type { WechatBridgeProcessStatus } from '../../shared/ipc';
 import { getDesktopAPI } from '../api/desktop';
 import { ipcErrorMessage, toUserMessage } from '../api/errors';
 import {
@@ -20,6 +21,7 @@ import {
   getQqStatus,
   getWechatStatus,
   getWecomStatus,
+  logoutWechat,
   switchLlmProvider,
 } from '../api/settings';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -116,12 +118,17 @@ export default function SettingsPage() {
   const [qqTestMessage, setQqTestMessage] = useState<string | null>(null);
   const [refreshingWechat, setRefreshingWechat] = useState(false);
   const [openingWechatLogin, setOpeningWechatLogin] = useState(false);
+  const [startingWechatBridge, setStartingWechatBridge] = useState(false);
+  const [stoppingWechatBridge, setStoppingWechatBridge] = useState(false);
+  const [loggingOutWechat, setLoggingOutWechat] = useState(false);
 
   // 后端运行态信息（只读 + 供应商切换）
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [qqStatus, setQqStatus] = useState<QqStatusResponse | null>(null);
   const [wecomStatus, setWecomStatus] = useState<WecomStatusResponse | null>(null);
   const [wechatStatus, setWechatStatus] = useState<WechatStatusResponse | null>(null);
+  const [wechatProcessStatus, setWechatProcessStatus] =
+    useState<WechatBridgeProcessStatus | null>(null);
 
   // 安全 Tab：修改管理密码
   const [currentPwd, setCurrentPwd] = useState('');
@@ -221,6 +228,17 @@ export default function SettingsPage() {
         if (active) setWechatStatus(res);
       })
       .catch(() => undefined);
+    void api.wechat
+      .bridgeStatus(session.token)
+      .then((result) => {
+        if (!active) return;
+        if (result.ok) {
+          setWechatProcessStatus(result.data);
+        } else if (result.code === 'unauthorized') {
+          lockOut(ipcErrorMessage(result.code));
+        }
+      })
+      .catch(() => undefined);
 
     return () => {
       active = false;
@@ -315,10 +333,14 @@ export default function SettingsPage() {
     }
   };
 
+  const reloadWechatStatus = async (): Promise<void> => {
+    setWechatStatus(await getWechatStatus());
+  };
+
   const handleRefreshWechatStatus = async (): Promise<void> => {
     setRefreshingWechat(true);
     try {
-      setWechatStatus(await getWechatStatus());
+      await reloadWechatStatus();
     } catch (error) {
       toast.error(toUserMessage(error));
     } finally {
@@ -340,6 +362,70 @@ export default function SettingsPage() {
       }
     } finally {
       setOpeningWechatLogin(false);
+    }
+  };
+
+  const handleStartWechatBridge = async (): Promise<void> => {
+    if (!api) return;
+    setStartingWechatBridge(true);
+    try {
+      const result = await api.wechat.startBridge(session.token);
+      if (!result.ok) {
+        if (result.code === 'unauthorized') lockOut(ipcErrorMessage(result.code));
+        else toast.error(ipcErrorMessage(result.code));
+        return;
+      }
+      setWechatProcessStatus(result.data);
+      if (result.data.phase === 'running') toast.success(result.data.message);
+      else toast.error(result.data.message);
+      try {
+        await reloadWechatStatus();
+      } catch (error) {
+        toast.error(toUserMessage(error));
+      }
+    } finally {
+      setStartingWechatBridge(false);
+    }
+  };
+
+  const handleStopWechatBridge = async (): Promise<void> => {
+    if (!api) return;
+    setStoppingWechatBridge(true);
+    try {
+      const result = await api.wechat.stopBridge(session.token);
+      if (!result.ok) {
+        if (result.code === 'unauthorized') lockOut(ipcErrorMessage(result.code));
+        else toast.error(ipcErrorMessage(result.code));
+        return;
+      }
+      setWechatProcessStatus(result.data);
+      toast.info(result.data.message);
+      try {
+        await reloadWechatStatus();
+      } catch (error) {
+        toast.error(toUserMessage(error));
+      }
+    } finally {
+      setStoppingWechatBridge(false);
+    }
+  };
+
+  const handleLogoutWechat = async (): Promise<boolean> => {
+    setLoggingOutWechat(true);
+    try {
+      await logoutWechat();
+      toast.success('已退出个人微信登录');
+      try {
+        await reloadWechatStatus();
+      } catch (error) {
+        toast.error(toUserMessage(error));
+      }
+      return true;
+    } catch (error) {
+      toast.error(toUserMessage(error));
+      return false;
+    } finally {
+      setLoggingOutWechat(false);
     }
   };
 
@@ -888,14 +974,21 @@ export default function SettingsPage() {
               secrets={secrets}
               secretInputs={wechatSecretInputs}
               wechatStatus={wechatStatus}
+              processStatus={wechatProcessStatus}
               refreshing={refreshingWechat}
               openingLogin={openingWechatLogin}
+              startingBridge={startingWechatBridge}
+              stoppingBridge={stoppingWechatBridge}
+              loggingOut={loggingOutWechat}
               onConfigChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
               onSecretInputChange={(patch) =>
                 setWechatSecretInputs((prev) => ({ ...prev, ...patch }))
               }
               onRefreshStatus={() => void handleRefreshWechatStatus()}
               onOpenLogin={() => void handleOpenWechatLogin()}
+              onStartBridge={() => void handleStartWechatBridge()}
+              onStopBridge={() => void handleStopWechatBridge()}
+              onLogout={handleLogoutWechat}
             />
           )}
 

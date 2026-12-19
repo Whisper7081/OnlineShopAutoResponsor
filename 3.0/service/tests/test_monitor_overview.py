@@ -49,7 +49,7 @@ def test_overview_empty_snapshot() -> None:
     assert snap.auto_reply_rate == 0.0
     assert snap.sessions.total == 0
     assert snap.customers.total_profiles == 0
-    assert [c.channel for c in snap.channels] == ["qq", "wecom"]
+    assert [c.channel for c in snap.channels] == ["qq", "wecom", "wechat"]
     assert "不含闲鱼官方交易" in snap.data_note
 
 
@@ -192,6 +192,50 @@ def test_overview_aggregates_trends_reasons_channels_and_items() -> None:
     assert snap.customers.deletable == 1
     assert snap.customers.playbook_entries == 2
     assert snap.customers.total_playbook_hits == 7
+
+
+def test_overview_includes_wechat_metrics_and_cross_channel_conflicts() -> None:
+    today = "2026-12-19"
+    entries = [
+        AuditEntry(
+            event="wechat.notify",
+            actor="wechat.notify",
+            result="ok",
+            ts=f"{today}T10:00:00",
+        ),
+        AuditEntry(
+            event="wechat.notify.failed",
+            actor="wechat.notify",
+            result="failed",
+            ts=f"{today}T10:01:00",
+        ),
+        AuditEntry(event="wechat.command", actor="wechat:u", result="ok", ts=f"{today}T10:02:00"),
+        AuditEntry(
+            event="wechat.channel.conflict",
+            actor="wechat:u",
+            result="blocked",
+            ts=f"{today}T10:03:00",
+        ),
+        AuditEntry(event="qq.channel.conflict", actor="qq:u", ts=f"{today}T10:04:00"),
+    ]
+
+    snap = build_overview_snapshot(
+        entries=entries,
+        sessions=[],
+        profiles=[],
+        playbook_entries=[],
+        items=[],
+        days=7,
+        today=date(2026, 12, 19),
+    )
+
+    channels = {row.channel: row for row in snap.channels}
+    assert channels["wechat"].notify_ok == 1
+    assert channels["wechat"].notify_failed == 1
+    assert channels["wechat"].commands == 1
+    assert channels["wechat"].conflicts == 1
+    assert channels["qq"].conflicts == 1
+    assert channels["wecom"].conflicts == 0
 
 
 def test_monitor_overview_endpoint_and_clamping(tmp_path: Path) -> None:

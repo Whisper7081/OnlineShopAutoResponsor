@@ -79,6 +79,36 @@ function createDesktopMock(): DesktopAPI {
     },
     wechat: {
       openLogin: vi.fn(async () => ({ ok: true as const, data: null })),
+      bridgeStatus: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          phase: 'stopped' as const,
+          managed: false,
+          port: null,
+          message: '个人微信桥接未启动',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      })),
+      startBridge: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          phase: 'running' as const,
+          managed: true,
+          port: 8787,
+          message: '个人微信桥接已启动，等待扫码登录或就绪',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      })),
+      stopBridge: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          phase: 'stopped' as const,
+          managed: false,
+          port: 8787,
+          message: '个人微信桥接已停止',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      })),
     },
   };
 }
@@ -376,7 +406,7 @@ describe('SettingsPage & PasswordGate', () => {
 
     await userEvent.type(screen.getByLabelText(/桥接地址（WECHAT_BRIDGE_URL）/), 'http://127.0.0.1:8787');
     const tokenInput = screen.getByLabelText(/桥接口令（WECHAT_BRIDGE_TOKEN/);
-    const targetsInput = screen.getByLabelText(/通知目标与会话白名单/);
+    const targetsInput = screen.getByLabelText(/发送白名单 \/ 允许的会话/);
     const adminInput = screen.getByLabelText(/指令管理员（WECHAT_ADMIN_USER_IDS/);
     await userEvent.type(tokenInput, 'bridge-token-test');
     await userEvent.type(targetsInput, 'room:ops-test,contact:owner-test');
@@ -411,7 +441,7 @@ describe('SettingsPage & PasswordGate', () => {
     expect(targetsInput).toHaveValue('');
     expect(adminInput).toHaveValue('');
     expect(await screen.findByText(/桥接口令（WECHAT_BRIDGE_TOKEN，状态：已配置）/)).toBeInTheDocument();
-    expect(screen.getByText(/通知目标与会话白名单（WECHAT_NOTIFY_TARGETS，状态：已配置）/)).toBeInTheDocument();
+    expect(screen.getByText(/发送白名单 \/ 允许的会话（WECHAT_NOTIFY_TARGETS，状态：已配置）/)).toBeInTheDocument();
     expect(screen.getByText(/指令管理员（WECHAT_ADMIN_USER_IDS，状态：已配置）/)).toBeInTheDocument();
 
     vi.mocked(settingsApi.getWechatStatus).mockResolvedValueOnce({
@@ -424,11 +454,70 @@ describe('SettingsPage & PasswordGate', () => {
       admin_count: 1,
     });
     await userEvent.click(screen.getByRole('button', { name: '刷新桥接状态' }));
-    expect(await screen.findByText(/后端当前状态：已启用 · 通知目标 2 个/)).toBeInTheDocument();
+    expect(await screen.findByText(/后端当前状态：已启用 · 发送白名单 2 个/)).toBeInTheDocument();
     expect(screen.getByText(/登录 已登录 · 发送就绪 是/)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '打开扫码登录页' }));
     expect(api.wechat.openLogin).toHaveBeenCalledWith('tok-verify');
     expect(await screen.findByText('已在本机浏览器打开个人微信扫码登录页')).toBeInTheDocument();
+  });
+
+  it('个人微信控制面板可启动、停止桥接并确认退出登录', async () => {
+    let loggedIn = true;
+    vi.mocked(api.config.read).mockResolvedValue({
+      ok: true as const,
+      data: {
+        config: { ...DEFAULT_APP_CONFIG, wechatBridgeUrl: 'http://127.0.0.1:8787' },
+        secrets: {
+          llmApiKeyConfigured: false,
+          qqBotSecretConfigured: false,
+          wecomBotSecretConfigured: false,
+          wecomWebhookUrlConfigured: false,
+          wecomCallbackTokenConfigured: false,
+          wecomCallbackEncodingAesKeyConfigured: false,
+          wechatBridgeTokenConfigured: true,
+          wechatNotifyTargetsConfigured: true,
+          wechatAdminUserIdsConfigured: true,
+        },
+      },
+    });
+    vi.mocked(settingsApi.getWechatStatus).mockImplementation(async () => ({
+      configured: true,
+      notify_target_count: 2,
+      logged_in: loggedIn,
+      ready: loggedIn,
+      last_error: null,
+      commands_ready: true,
+      admin_count: 1,
+    }));
+    vi.mocked(settingsApi.logoutWechat).mockImplementation(async () => {
+      loggedIn = false;
+      return { ok: true };
+    });
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await screen.findByText('系统设置');
+    await userEvent.click(screen.getByRole('tab', { name: '个人微信配置' }));
+    expect(await screen.findByText(/发送白名单 2 个/)).toBeInTheDocument();
+
+    const startButton = screen.getByRole('button', { name: '启动桥接' });
+    expect(startButton).toBeEnabled();
+    await userEvent.click(startButton);
+    expect(api.wechat.startBridge).toHaveBeenCalledWith('tok-verify');
+    expect(
+      await screen.findByText(/桌面托管进程：运行中 · 端口 8787 · 由桌面管理/),
+    ).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '停止桥接' }));
+    expect(api.wechat.stopBridge).toHaveBeenCalledWith('tok-verify');
+    expect(await screen.findByText(/桌面托管进程：未启动 · 端口 8787/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    expect(screen.getByText('退出个人微信登录？')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认退出登录' }));
+    expect(settingsApi.logoutWechat).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/登录 未登录/)).toBeInTheDocument();
+    expect(await screen.findByText('已退出个人微信登录')).toBeInTheDocument();
   });
 });

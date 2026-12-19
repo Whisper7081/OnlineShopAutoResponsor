@@ -33,6 +33,10 @@ export const IPC_CHANNELS = {
   xianyuOpenLogin: 'xianyu:open-login',
   // 在系统浏览器打开本机个人微信桥接的扫码页（二维码不经过渲染进程）
   wechatOpenLogin: 'wechat:open-login',
+  // 桌面端托管的独立个人微信桥接进程
+  wechatBridgeStatus: 'wechat:bridge-status',
+  wechatBridgeStart: 'wechat:bridge-start',
+  wechatBridgeStop: 'wechat:bridge-stop',
 } as const;
 
 /** 允许渲染进程 invoke 的通道白名单（主进程注册时逐一校验） */
@@ -50,6 +54,9 @@ export const INVOKE_CHANNELS = [
   IPC_CHANNELS.configTestQq,
   IPC_CHANNELS.xianyuOpenLogin,
   IPC_CHANNELS.wechatOpenLogin,
+  IPC_CHANNELS.wechatBridgeStatus,
+  IPC_CHANNELS.wechatBridgeStart,
+  IPC_CHANNELS.wechatBridgeStop,
 ] as const;
 
 export type InvokeChannel = (typeof INVOKE_CHANNELS)[number];
@@ -74,6 +81,18 @@ export interface BackendStatus {
   /** 面向用户的可读文案，不含堆栈与文件路径 */
   message: string;
   exitCode: number | null;
+  updatedAt: string;
+}
+
+export type WechatBridgePhase = 'stopped' | 'starting' | 'running' | 'failed';
+
+/** 桌面端托管的个人微信桥接进程状态；不包含口令、二维码或联系人标识 */
+export interface WechatBridgeProcessStatus {
+  phase: WechatBridgePhase;
+  /** 是否由当前桌面端进程启动并管理 */
+  managed: boolean;
+  port: number | null;
+  message: string;
   updatedAt: string;
 }
 
@@ -128,5 +147,8 @@ export interface DesktopAPI {
   };
   wechat: {
     openLogin(token: string): Promise<IpcResult<null>>;
+    bridgeStatus(token: string): Promise<IpcResult<WechatBridgeProcessStatus>>;
+    startBridge(token: string): Promise<IpcResult<WechatBridgeProcessStatus>>;
+    stopBridge(token: string): Promise<IpcResult<WechatBridgeProcessStatus>>;
   };
 }

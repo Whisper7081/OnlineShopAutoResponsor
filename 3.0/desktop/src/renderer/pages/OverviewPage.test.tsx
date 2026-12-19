@@ -84,6 +84,7 @@ function mockOverview(days = 7) {
         commands: 3,
         chat_answers: 2,
         nl_confirmed: 1,
+        conflicts: 2,
       },
       {
         channel: 'wecom',
@@ -92,6 +93,16 @@ function mockOverview(days = 7) {
         commands: 2,
         chat_answers: 1,
         nl_confirmed: 1,
+        conflicts: 0,
+      },
+      {
+        channel: 'wechat',
+        notify_ok: 3,
+        notify_failed: 1,
+        commands: 2,
+        chat_answers: 0,
+        nl_confirmed: 0,
+        conflicts: 1,
       },
     ],
     hot_items: [
@@ -148,6 +159,15 @@ describe('OverviewPage', () => {
       last_ws_error: null,
       notify_transport: 'auto',
       transport: 'websocket',
+    });
+    vi.mocked(settingsApi.getWechatStatus).mockResolvedValue({
+      configured: true,
+      notify_target_count: 2,
+      logged_in: true,
+      ready: true,
+      last_error: null,
+      commands_ready: true,
+      admin_count: 1,
     });
     vi.mocked(rulesApi.getMonitorQuestions).mockResolvedValue({
       days: 7,
@@ -217,7 +237,7 @@ describe('OverviewPage', () => {
     });
   });
 
-  it('渲染运营总览 KPI、通道状态、趋势、原因分布、双通道统计与热门数据', async () => {
+  it('渲染运营总览 KPI、三通道状态、趋势、原因分布、防冲突统计与热门数据', async () => {
     render(
       <MemoryRouter>
         <OverviewPage />
@@ -230,6 +250,8 @@ describe('OverviewPage', () => {
     expect(screen.getByText('价格承诺拦截')).toBeInTheDocument();
     expect(screen.getAllByText('QQ 官方 Bot').length).toBe(2);
     expect(screen.getAllByText('企业微信 Bot').length).toBe(2);
+    expect(screen.getAllByText('个人微信').length).toBe(2);
+    expect(screen.getByText('冲突拦截')).toBeInTheDocument();
     expect(screen.getByText('手工皮具钱包')).toBeInTheDocument();
     expect(screen.getByText(/缺口：发货/)).toBeInTheDocument();
     expect(screen.getByText('定制刻字')).toBeInTheDocument();

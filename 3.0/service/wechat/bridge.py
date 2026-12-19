@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -33,6 +34,12 @@ class WechatBridgeStatus:
     error: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class WechatLogoutResult:
+    ok: bool
+    error: str | None = None
+
+
 class WechatBridge(Protocol):
     async def send(
         self,
@@ -43,6 +50,8 @@ class WechatBridge(Protocol):
     ) -> WechatSendResult: ...
 
     async def status(self) -> WechatBridgeStatus: ...
+
+    async def logout(self) -> WechatLogoutResult: ...
 
     async def aclose(self) -> None: ...
 
@@ -66,6 +75,7 @@ class WechatBridgeClient:
         max_attempts: int = 3,
         http: httpx.AsyncClient | None = None,
         retry_delay: float = 0.1,
+        allowed_targets: Iterable[WechatTarget] | None = None,
     ) -> None:
         url = base_url.strip().rstrip("/")
         if not url.startswith(("http://", "https://")):
@@ -77,6 +87,9 @@ class WechatBridgeClient:
         self._retry_delay = max(retry_delay, 0.0)
         self._http = http or httpx.AsyncClient(timeout=self._timeout)
         self._owns_http = http is None
+        self._allowed_targets = (
+            frozenset(allowed_targets) if allowed_targets is not None else None
+        )
 
     async def aclose(self) -> None:
         if self._owns_http:
@@ -93,6 +106,14 @@ class WechatBridgeClient:
         request_id: str | None = None,
     ) -> WechatSendResult:
         request_key = request_id or uuid.uuid4().hex
+        if self._allowed_targets is not None and target not in self._allowed_targets:
+            # 白名单是发送前的硬闸门：即使内部调用方传错目标，也不会发出 HTTP 请求。
+            return WechatSendResult(
+                ok=False,
+                attempts=0,
+                request_id=request_key,
+                error="target_not_allowed",
+            )
         payload = {
             "target_kind": target.kind.value,
             "target": target.target,
@@ -182,3 +203,21 @@ class WechatBridgeClient:
             ready=bool(body.get("ready", False)),
             error=_safe_error(body.get("error")),
         )
+
+    async def logout(self) -> WechatLogoutResult:
+        try:
+            response = await self._http.post(
+                f"{self._base_url}/logout", headers=self._headers()
+            )
+        except Exception as exc:
+            return WechatLogoutResult(ok=False, error=type(exc).__name__)
+        if response.status_code != 200:
+            return WechatLogoutResult(ok=False, error=f"http_{response.status_code}")
+        try:
+            body = response.json()
+        except ValueError:
+            return WechatLogoutResult(ok=False, error="invalid_response")
+        if isinstance(body, dict) and body.get("ok") is True:
+            return WechatLogoutResult(ok=True)
+        error = body.get("error") if isinstance(body, dict) else None
+        return WechatLogoutResult(ok=False, error=_safe_error(error) or "bridge_rejected")

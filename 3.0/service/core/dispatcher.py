@@ -32,7 +32,7 @@ from typing import Protocol
 from weakref import WeakKeyDictionary
 
 from core.audit import AuditEntry, AuditSink
-from core.channel import QQ_PROFILE, ChannelProfile
+from core.channel import QQ_PROFILE, WECHAT_PROFILE, WECOM_PROFILE, ChannelProfile
 from core.channel import CommandEvent as ChannelEvent
 from core.chat import ChatResponder
 from core.commands import USAGE_TEXT, Command, CommandKind, parse_command
@@ -82,10 +82,11 @@ _ACTION_LABELS: dict[CommandKind, str] = {
     CommandKind.TAKEOVER: "切换当前渠道接管该买家",
 }
 
-#: 参与多渠道互斥锁的已知人工渠道展示名（避免 QQ / 企业微信同时回同一买家）。
+#: 参与多渠道互斥锁的已知人工渠道展示名（避免多个渠道同时回同一买家）。
+#: 统一从 ChannelProfile 派生，避免新增渠道时漏掉跨渠道接管识别。
 _CHANNEL_DISPLAY_NAMES: dict[str, str] = {
-    "qq": "QQ",
-    "wecom": "企业微信",
+    profile.name: profile.display_name
+    for profile in (QQ_PROFILE, WECOM_PROFILE, WECHAT_PROFILE)
 }
 
 #: 跨渠道共享的进程内会话锁（按 SessionMachine 实例隔离，避免并发竞态同时发消息）。

@@ -79,7 +79,12 @@ from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
 from wechat.ingest import handle_wechat_event
-from wechat.models import WechatEventResponse, WechatInboundEvent, WechatStatusView
+from wechat.models import (
+    WechatEventResponse,
+    WechatInboundEvent,
+    WechatLogoutResponse,
+    WechatStatusView,
+)
 from wechat.runtime import WechatRuntime, build_wechat_runtime
 from wecom.events import parse_message as parse_wecom_message
 from wecom.models import WecomStatusView
@@ -206,6 +211,7 @@ class ChannelMetricsView(BaseModel):
     commands: int
     chat_answers: int
     nl_confirmed: int
+    conflicts: int = 0
 
 
 class HotItemStatView(BaseModel):
@@ -1092,6 +1098,27 @@ def create_app(
             payload=payload,
         )
 
+    @app.post("/api/wechat/logout")
+    async def wechat_logout(request: Request) -> WechatLogoutResponse:
+        """退出个人微信桥接当前登录态；不返回登录态、二维码或联系人标识。"""
+        runtime = _wechat(request)
+        if runtime is None:
+            raise HTTPException(status_code=409, detail="个人微信未配置")
+        result = await runtime.logout()
+        audit = cast(AuditSink, request.app.state.audit)
+        audit.write(
+            AuditEntry(
+                event="wechat.logout",
+                actor="wechat",
+                summary="个人微信退出登录成功" if result.ok else "个人微信退出登录失败",
+                result="ok" if result.ok else "failed",
+                extra={"error": (result.error or "")[:80]},
+            )
+        )
+        if not result.ok:
+            raise HTTPException(status_code=502, detail="个人微信退出登录失败")
+        return WechatLogoutResponse()
+
     @app.get("/api/wecom/events", response_model=None)
     async def wecom_events_verify(
         request: Request,
@@ -1397,6 +1424,7 @@ def create_app(
                     commands=row.commands,
                     chat_answers=row.chat_answers,
                     nl_confirmed=row.nl_confirmed,
+                    conflicts=row.conflicts,
                 )
                 for row in snapshot.channels
             ],

@@ -226,6 +226,11 @@ export class ConfigStore {
     return this.readSecrets().qqBotSecret ?? '';
   }
 
+  /** 仅主进程内部使用（启动独立桥接进程），绝不返回给渲染进程 */
+  getWechatBridgeToken(): string {
+    return this.readSecrets().wechatBridgeToken ?? '';
+  }
+
   /**
    * 构造注入给 Python 子进程的环境变量（AGENTS.md §12）：
    * 只在内存中传递，不写 `.env`；空路径不覆盖打包态默认路径。

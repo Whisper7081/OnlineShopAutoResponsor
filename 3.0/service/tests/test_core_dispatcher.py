@@ -5,7 +5,13 @@ import asyncio
 import pytest
 
 from core.audit import InMemoryAuditLog
-from core.channel import QQ_PROFILE, WECOM_PROFILE, ChannelAttachment, ChannelEvent
+from core.channel import (
+    QQ_PROFILE,
+    WECHAT_PROFILE,
+    WECOM_PROFILE,
+    ChannelAttachment,
+    ChannelEvent,
+)
 from core.dispatcher import CommandDispatcher
 from core.intent import IntentKind, ProposedAction
 from session.machine import SessionMachine
@@ -349,6 +355,76 @@ async def test_cross_channel_conflict_blocks_other_channel_and_allows_takeover()
     )
     assert qq_after_resume.reason == "ok"
     assert sender.texts[-1] == ("buyer-c", "恢复后再次介入")
+
+
+@pytest.mark.asyncio
+async def test_wechat_takeover_participates_in_shared_channel_lock() -> None:
+    audit = InMemoryAuditLog()
+    machine = SessionMachine(InMemorySessionStore(), audit=audit)
+    sender = FakeSender()
+    wechat_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"wx-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=WECHAT_PROFILE,
+    )
+    qq_dispatcher = CommandDispatcher(
+        machine=machine,
+        admin_ids=frozenset({"qq-admin"}),
+        audit=audit,
+        sender=sender,
+        profile=QQ_PROFILE,
+    )
+
+    first = await wechat_dispatcher.handle(
+        _event(
+            "wx-reply-1",
+            "/reply buyer-wx 个人微信先接管",
+            sender_id="wx-admin",
+            channel="wechat",
+        )
+    )
+    assert first.handled is True
+    assert first.reason == "ok"
+    assert sender.texts == [("buyer-wx", "个人微信先接管")]
+
+    status_out = await qq_dispatcher.handle(
+        _event("qq-status-wx", "/status buyer-wx", sender_id="qq-admin", channel="qq")
+    )
+    assert status_out.reply and "接管渠道：个人微信（wechat:wx-admin）" in status_out.reply
+
+    blocked = await qq_dispatcher.handle(
+        _event(
+            "qq-blocked-by-wx",
+            "/reply buyer-wx QQ 不应发出",
+            sender_id="qq-admin",
+            channel="qq",
+        )
+    )
+    assert blocked.handled is True
+    assert blocked.reason == "failed"
+    assert blocked.reply and "个人微信" in blocked.reply and "takeover buyer-wx" in blocked.reply
+    assert sender.texts == [("buyer-wx", "个人微信先接管")]
+    assert "qq.channel.conflict" in audit.events()
+
+    takeover = await qq_dispatcher.handle(
+        _event("qq-takeover-wx", "/takeover buyer-wx", sender_id="qq-admin", channel="qq")
+    )
+    assert takeover.reason == "ok"
+    assert takeover.reply and "原接管渠道：个人微信 已暂停" in takeover.reply
+
+    blocked_back = await wechat_dispatcher.handle(
+        _event(
+            "wx-blocked-by-qq",
+            "/reply buyer-wx 个人微信不应发出",
+            sender_id="wx-admin",
+            channel="wechat",
+        )
+    )
+    assert blocked_back.reason == "failed"
+    assert blocked_back.reply and "QQ" in blocked_back.reply
+    assert "wechat.channel.conflict" in audit.events()
 
 
 @pytest.mark.asyncio

@@ -12,8 +12,9 @@
 | GET | `/api/qq/status` | QQ 配置、白名单、WebSocket 状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） |
 | POST | `/api/qq/events` | QQ webhook 事件入口；支持 op=13 Ed25519 回调校验与请求验签，验签失败返回 401 |
 | GET | `/api/wecom/status` | 企业微信配置、白名单、长连接/回调与传输状态；不返回 Secret、Token、AES Key 或 webhook URL |
-| GET | `/api/wechat/status` | 个人微信桥接是否配置、通知目标数量、桥接登录态/就绪状态与最近错误；不返回 token、二维码或联系人标识 |
+| GET | `/api/wechat/status` | 个人微信桥接是否配置、发送白名单数量、桥接登录态/就绪状态与最近错误；不返回 token、二维码或联系人标识 |
 | POST | `/api/wechat/events` | 个人微信桥接转发入站文本消息；要求桥接 Bearer 口令，仅允许已配置个人微信会话，交给共享指令派发器并返回 `reply` |
+| POST | `/api/wechat/logout` | 退出个人微信桥接当前登录态并写审计；未配置返回 409，桥接调用失败返回 502 |
 | GET | `/api/wecom/events` | 企业微信 URL 回调地址校验（Token 签名 + AES-256-CBC 解密 `echostr`）；未配置返回 409，验签/解密失败返回 401 |
 | POST | `/api/wecom/events` | 企业微信 URL 回调事件入口（Token 签名 + AES-256-CBC 加解密），复用共享指令派发并返回加密 `stream` 回复 |
 | GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |
@@ -33,7 +34,7 @@
 | POST | `/api/sessions/{buyer_id}/resume` | 恢复自动回复并返回最近历史；409 表示非 paused |
 | GET | `/api/audit?limit=&event=&buyer_id=` | 审计查询，按时间倒序；`event` 精确匹配，`buyer_id` 匹配目标或操作者 |
 | GET | `/api/alerts?limit=&kind=&include_system=` | 从审计派生捞人、定制、告警与系统记录；默认不含 system |
-| GET | `/api/monitor/overview?days=` | 运营总览只读聚合：会话分布、今日/窗口趋势、护栏原因分布、QQ/企微通道指标、热门咨询商品与客户/话术汇总（不含闲鱼官方交易/物流数据） |
+| GET | `/api/monitor/overview?days=` | 运营总览只读聚合：会话分布、今日/窗口趋势、护栏原因分布、QQ/企微/个人微信通道指标（`channels[].conflicts` 为共享会话锁拦截次数）、热门咨询商品与客户/话术汇总（不含闲鱼官方交易/物流数据） |
 | GET | `/api/monitor/questions?days=&limit=&item_id=` | 从本地互动流水只读聚合高频问题，并检查规则或商品资料覆盖缺口 |
 | GET | `/api/monitor/dashboard` | P3 看板只读抓取（experimental）；未启用或失败时返回 `ok=false` 与可读原因 |
 | GET | `/api/learning/profiles?q=` | 客户档案列表，支持搜索及收货、可删除状态 |
@@ -52,6 +53,7 @@
 
 - `/api/simulate/*` 仅用于开发联调，生产 UI 不得依赖。
 - 桌面端个人微信扫码入口不是 HTTP 接口：它使用受限 preload IPC `wechat:open-login`，需要有效设置会话 token；主进程仅打开本机 loopback 桥接地址的 `/login` 页面，二维码和桥接口令不经过渲染进程或 IPC 返回值。
+- 桌面端托管的个人微信桥接进程使用受限 preload IPC `wechat:bridge-status` / `wechat:bridge-start` / `wechat:bridge-stop`（均需设置会话 token）；仅启动配置的 `127.0.0.1:<显式端口>` 本机 HTTP 桥接，状态不包含口令或二维码。
 - 接口新增或变更必须：后端实现与 pytest → 更新本页 → 前端共享类型与 vitest。
 - 错误码约定：409 状态冲突，404 未知资源或供应商，401/403 用于鉴权；前端在统一映射层转换为用户可读文案。
 - 前端类型与 `/docs` 不一致时，以运行中的接口文档为准并修正前端。

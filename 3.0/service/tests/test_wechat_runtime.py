@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from config import ConfigError, Settings
@@ -136,3 +137,35 @@ def test_wechat_runtime_builds_command_dispatcher_when_machine_supplied() -> Non
     assert runtime.dispatcher is not None
     assert runtime.dispatcher.admin_count == 2
     assert runtime.commands_ready is True
+
+
+@pytest.mark.asyncio
+async def test_wechat_runtime_enforces_recipient_whitelist_on_outbound_send() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"ok": True})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    runtime = build_wechat_runtime(
+        _settings(
+            wechat_bridge_url="http://127.0.0.1:8787",
+            wechat_notify_targets="room:允许群",
+        ),
+        audit=InMemoryAuditLog(),
+        http=http,
+    )
+    assert runtime is not None
+    result = await runtime.client.send(
+        WechatTarget(kind=WechatTargetKind.CONTACT, target="未在名单内"),
+        "不应发出",
+        request_id="allowlist-test",
+    )
+    await runtime.aclose()
+
+    assert result.ok is False
+    assert result.attempts == 0
+    assert result.error == "target_not_allowed"
+    assert calls == 0
