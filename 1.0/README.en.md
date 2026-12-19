@@ -79,7 +79,7 @@ The leading official candidate for porting the current QQ capabilities is a WeCo
 | [Learning module](docs/learning.md) | Daily summaries, playbook, and buyer records |
 | [Development plan](docs/development-plan.md) | Progress snapshot and next steps |
 | [Agent rules](AGENTS.md) | Repository rules agents must follow |
-| [Delivery log](日志.md) | Changes, verification, and open items |
+| [Delivery log](../日志.md) | Changes, verification, and open items |
 
 ## Project layout
 
@@ -88,13 +88,14 @@ agent/reply-rules.md   customer-service reply rules
 service/               FastAPI backend: Xianyu, QQ, agent, sessions, learning, monitoring
 desktop/               Electron + React desktop app
 docs/                  architecture, development, and platform topic docs
-使用区/                local usage build: packaged app + old source snapshot (not tracked)
 ```
 
-The WeCom adapter `service/wecom/` has not been created.
+This directory is the independent project root of version 1.0. The current development version is [`../2.0/`](../2.0/), and the shared delivery log is [`../日志.md`](../日志.md).
+
+The WeCom adapter `service/wecom/` has not been created in 1.0.
 
 ## Maintenance and delivery
 
-Changes are committed after maintainer review; pushing to the remote requires explicit maintainer approval. Append an entry to [`日志.md`](日志.md) for every delivery. Follow [`AGENTS.md`](AGENTS.md) for pre-commit checks, log format, and branch rules.
+Changes are committed after maintainer review; pushing to the remote requires explicit maintainer approval. Append an entry to [`日志.md`](../日志.md) for every delivery. Follow [`AGENTS.md`](AGENTS.md) for pre-commit checks, log format, and branch rules.
 
 > The topic docs and the delivery log are currently written in Chinese; this file is the English entry point only.

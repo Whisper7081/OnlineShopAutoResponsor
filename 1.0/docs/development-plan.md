@@ -50,7 +50,7 @@
 
 ## 6. 当前进度（截至 2026-12-15）
 
-> 本节为 2026-12-04 的进度快照，以下「代码 / 验证 / 未做」保留当时的实跑记录；最新状态见文末 §8 与 [`日志.md`](../日志.md)。
+> 本节为 2026-12-04 的进度快照，以下「代码 / 验证 / 未做」保留当时的实跑记录；最新状态见文末 §8 与 [`日志.md`](../../日志.md)。
 > 2026-12-15 复核：后端 `pytest` **566 passed, 1 skipped**、`mypy` 64 source files、`ruff` 通过；桌面端已实现全部 7 个页面（91 条单测，见 `日志.md`），`service/monitor/`、商品资料看板、独立打包均已完成；自动回复频率上限、闲鱼 Cookie 过期/登出、QQ webhook Ed25519 与 P3 看板抓取已实现；桌面端构建产物与 `backend.exe` 已生成。
 
 **环境**：`uv` + 受管 CPython 3.11.17（缓存与解释器都放在仓库内 `.uv-cache/`、`.uv-python/`）；fastapi 0.165、pydantic 2.14、pydantic-settings、redis 8.2、httpx 0.29、tenacity、pytest 9.2、fakeredis、ruff 0.17、mypy 2.4 已装。

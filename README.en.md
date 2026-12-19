@@ -2,99 +2,122 @@
 
 **English** | [中文](README.md)
 
-An Electron desktop app plus a Python backend that acts as a Xianyu customer-service agent: it replies using item and conversation context, supports human takeover, QQ group notifications and commands, anomaly alerts, daily summaries, and buyer records.
+This repository keeps the complete source of the Xianyu customer-service agent by version. The current development version is **2.0**; the previous version is archived under **1.0**. The repository root contains only the project overview, version directories, and the shared delivery log. Each version keeps its own README, AGENTS rules, and topic documentation inside its directory.
 
-> The official QQ Bot and the Xianyu pipeline are implemented. WeCom (WeChat Work) currently has research and a plan only — no code yet. Personal WeChat and personal WeChat groups have no official bot API, so this project does not use reverse-engineered or unofficial clients.
+> This repository uses only official platform capabilities. Personal WeChat and personal WeChat groups have no official bot API, so reverse-engineered, hooked, or simulated clients are not used. WeCom support is limited to official intelligent bots, group robot webhooks, and related official interfaces; see the 2.0 documentation for platform limits.
 
-## Current capabilities
+## Version overview
 
-- Automatic replies to Xianyu messages, reply guardrails, and manual pause/resume.
-- Official QQ Bot: group message ingestion; `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help` commands; notifications; optional in-group Q&A.
-- Electron desktop app: sign-in status, sessions, alerts, settings, item knowledge, and buyer records.
-- Local learning and monitoring: daily summaries, a response playbook, buyer records, frequent-question analysis, and alerts.
+| Version | Status | Summary |
+|---|---|---|
+| [2.0](2.0/README.en.md) | Current development version | Adds WeCom backend P1 on top of Xianyu auto-replies, the official QQ Bot, the desktop app, learning, and monitoring: an intelligent-bot WebSocket long connection, shared command dispatch, group-robot webhook and bot push notifications, `/api/wecom/status`, `wecom_check.py`, and offline tests. The desktop app also supports independent API keys for multiple LLM providers. |
+| [1.0](1.0/README.en.md) | Archived version | Complete snapshot of the previous version, retaining Xianyu auto-replies, the official QQ Bot, the desktop app, learning, and monitoring. It does not include the 2.0 WeCom backend or the independent multi-provider API-key changes. |
 
-See the topic docs below for platform limits, unfinished work, and risks. Planned capabilities are not configurable or usable today.
+Use **2.0** for development and deployment. Keep **1.0** for comparison, rollback, or reproducing older behavior. The versions are independent; do not mix their environment files, dependencies, or build artifacts.
+
+## Project overview
+
+The project combines an Electron desktop app with a Python/FastAPI backend for Xianyu customer service: it reads buyer messages, generates replies from item and conversation context, and supports reply guardrails, human takeover, QQ group commands, anomaly alerts, daily summaries, response learning, and buyer records.
+
+### Current 2.0 capabilities
+
+- Automatic Xianyu replies, reply guardrails, manual pause/resume, and session state handling.
+- Official QQ Bot: WebSocket/webhook ingestion, `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help` commands, natural-language proposals, in-group Q&A, and notifications.
+- WeCom backend P1: intelligent-bot API-mode WebSocket connection; @ messages in the configured internal group enter the shared command dispatcher; group-robot webhook notifications and intelligent-bot push; status API and self-check script.
+- Electron desktop app: sign-in status, sessions, alerts, settings, item knowledge, learning, and buyer records; independent API-key injection for multiple LLM providers.
+- Local learning and monitoring: daily summaries, a response playbook, buyer records, anomaly detection, bargaining frequency, and frequent-question aggregation.
+
+WeCom in 2.0 covers the P1 backend only. The desktop WeCom settings page, group media forwarding, URL callback mode, and WeChat one-to-one channels are not implemented. External groups and personal WeChat groups are outside the officially supported scope.
+
+## Repository layout
+
+```text
+.
+├── README.md                repository overview (Chinese)
+├── README.en.md             repository overview (English)
+├── 日志.md                  shared delivery log for the whole repository (append only)
+├── .gitignore               ignore rules for root-level local artifacts
+├── 1.0/                     complete previous version
+│   ├── README.md / README.en.md
+│   ├── AGENTS.md
+│   ├── agent/ desktop/ docs/ scripts/ service/
+│   └── .gitignore
+└── 2.0/                     complete current development version
+    ├── README.md / README.en.md
+    ├── AGENTS.md
+    ├── agent/ desktop/ docs/ scripts/ service/
+    └── .gitignore
+```
+
+Each version directory is an independent project root: `service/` is the FastAPI backend, `desktop/` is the Electron app, `agent/` contains reply rules, and `docs/` contains that version's topic documentation. The delivery log exists only at the repository root; version directories do not keep separate log files.
 
 ## Quick start
 
-Backend (Python 3.11+, uv):
+### 2.0
+
+From the repository root:
 
 ```bash
-cd service
+cd 2.0/service
 uv sync
 cp .env.example .env  # configure the LLM as needed; never commit secrets
 uv run uvicorn main:app --reload --port 8000
 ```
 
-The default is `XIANYU_BACKEND=mock`, so local development works without a real Xianyu login. The QQ channel is optional; read the QQ Bot configuration guide before enabling it.
-
-Desktop (Node.js, pnpm):
+Desktop:
 
 ```bash
-cd desktop
+cd 2.0/desktop
 pnpm install
 pnpm dev
 ```
 
-The desktop app starts the local backend. Sensitive settings are encrypted with Electron `safeStorage`; see [`docs/desktop-development.md`](docs/desktop-development.md) for desktop development and security rules.
+The default is `XIANYU_BACKEND=mock`, so local development works without a real Xianyu login. QQ and WeCom are optional channels; read the [2.0 README](2.0/README.en.md) before enabling them.
 
-Windows packaging: first run `powershell -ExecutionPolicy Bypass -File service\scripts\build_backend.ps1`, then run `pnpm run package:dir` or `pnpm run package:win` from `desktop/`.
+### 1.0
+
+From the repository root:
+
+```bash
+cd 1.0/service
+uv sync
+cp .env.example .env
+uv run uvicorn main:app --reload --port 8000
+```
+
+Install and start the desktop app from `1.0/desktop`. WeCom in 1.0 has research and planning documents only; no WeCom backend is implemented.
 
 ## Tests and checks
 
+For the current 2.0 version:
+
 ```bash
-cd service
+cd 2.0/service
 uv run ruff check .
 uv run mypy .
 uv run pytest
 ```
 
 ```bash
-cd desktop
+cd 2.0/desktop
 pnpm lint
 pnpm tsc --noEmit
 pnpm test
 ```
 
-Run the checks relevant to your change, and report what you actually ran.
-
-## WeCom / WeChat plan
-
-The leading official candidate for porting the current QQ capabilities is a WeCom intelligent bot (API mode) over a WebSocket long connection. A WeCom group robot webhook can send notifications but cannot receive group messages. Group media support, external groups, and proactive-push preconditions are all limited, so QQ's in-group image operations cannot be fully replicated. Personal WeChat and personal WeChat groups are out of scope. None of this is implemented, and the planned configuration keys have no effect.
-
-- [WeCom integration research](docs/wecom-integration-design.md)
-- [WeCom implementation plan](docs/wecom-implementation-plan.md)
+The 1.0 checks use the same commands with `1.0/...` directories. Run the checks relevant to your change and report what you actually ran.
 
 ## Documentation
 
-| Document | Contents |
-|---|---|
-| [Architecture](docs/architecture.md) | Module responsibilities, dependency direction, and message flow |
-| [Desktop development](docs/desktop-development.md) | Electron process isolation, security, and development commands |
-| [Configuration and secrets](docs/configuration.md) | Configuration sources, secret storage, and environment variables |
-| [API contracts](docs/api-contracts.md) | Registered backend routes and contract-update rules |
-| [QQ Bot](docs/qq-bot.md) | QQ platform setup, commands, event ingestion, and troubleshooting |
-| [Xianyu setup](docs/xianyu-setup.md) | Xianyu channel configuration and local sign-in |
-| [LLM providers](docs/llm-providers.md) | Multi-provider setup and failover |
-| [Learning module](docs/learning.md) | Daily summaries, playbook, and buyer records |
-| [Development plan](docs/development-plan.md) | Progress snapshot and next steps |
-| [Agent rules](AGENTS.md) | Repository rules agents must follow |
-| [Delivery log](日志.md) | Changes, verification, and open items |
+- [2.0 README](2.0/README.en.md) ([中文](2.0/README.md)) and [2.0 AGENTS](2.0/AGENTS.md)
+- [2.0 architecture](2.0/docs/architecture.md), [configuration and secrets](2.0/docs/configuration.md), and [API contracts](2.0/docs/api-contracts.md)
+- [2.0 WeCom research](2.0/docs/wecom-integration-design.md) and [implementation plan](2.0/docs/wecom-implementation-plan.md)
+- [1.0 README](1.0/README.en.md) ([中文](1.0/README.md)) and [1.0 AGENTS](1.0/AGENTS.md)
+- [Shared delivery log](日志.md)
 
-## Project layout
+## Version maintenance
 
-```text
-agent/reply-rules.md   customer-service reply rules
-service/               FastAPI backend: Xianyu, QQ, agent, sessions, learning, monitoring
-desktop/               Electron + React desktop app
-docs/                  architecture, development, and platform topic docs
-使用区/                local usage build: packaged app + old source snapshot (not tracked)
-```
-
-The WeCom adapter `service/wecom/` has not been created.
-
-## Maintenance and delivery
-
-Changes are committed after maintainer review; pushing to the remote requires explicit maintainer approval. Append an entry to [`日志.md`](日志.md) for every delivery. Follow [`AGENTS.md`](AGENTS.md) for pre-commit checks, log format, and branch rules.
-
-> The topic docs and the delivery log are currently written in Chinese; this file is the English entry point only.
+- `2.0/` is the current development version; `1.0/` is archived for comparison and rollback. Changes to `1.0/` require explicit maintainer approval.
+- Keep each version's README, AGENTS, topic docs, and runtime configuration inside its own directory. Do not copy one version's configuration or build artifacts into the other.
+- Append every delivery, fix, or repository migration to the root [日志.md](日志.md); never overwrite history. Do not add separate log files under version directories.
+- Follow the `AGENTS.md` inside the version you are changing. Secret handling, `.env`, and history rules remain in force for both versions.

@@ -171,7 +171,7 @@
 - 企微技术调研：[`wecom-integration-design.md`](wecom-integration-design.md)（原根目录 `tech.md` 迁移）。
 - 企微实施计划：[`wecom-implementation-plan.md`](wecom-implementation-plan.md)（原根目录 `add.md` 迁移，本文件）。
 - P1 实现时新增 `docs/wecom-bot.md`，登记接入说明、配置、协议、限制、排障与测试覆盖。
-- 接口与配置先更新对应专题文档，再同步 README / AGENTS 的必要入口；历史交付记录保存在 [`日志.md`](../日志.md)，不回改既有条目。
+- 接口与配置先更新对应专题文档，再同步 README / AGENTS 的必要入口；历史交付记录保存在 [`日志.md`](../../日志.md)，不回改既有条目。
 
 ---
 

@@ -6,11 +6,12 @@
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/healthz` | 健康检查：规则 SHA、会话后端、通道、激活供应商、`qq_configured`、`learning_enabled` |
+| GET | `/healthz` | 健康检查：规则 SHA、会话后端、通道、激活供应商、`qq_configured`、`wecom_configured`、`learning_enabled` |
 | GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） |
 | POST | `/api/llm/switch` | 运行时切换供应商；未知名称返回 404 |
 | GET | `/api/qq/status` | QQ 配置、白名单、WebSocket 状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） |
 | POST | `/api/qq/events` | QQ webhook 事件入口；支持 op=13 Ed25519 回调校验与请求验签，验签失败返回 401 |
+| GET | `/api/wecom/status` | 企业微信配置、白名单和长连接状态；不返回 Secret 或 webhook URL |
 | GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |
 | POST | `/api/xianyu/login` | 提交浏览器 Cookie：校验并调用真实通道验证后写入系统钥匙串；真实通道会尝试重连 |
 | POST | `/api/xianyu/logout` | 删除系统钥匙串中的闲鱼 Cookie 与登录态元数据；真实通道会断开连接 |
@@ -42,9 +43,7 @@
 
 | 建议接口 | 用途 | 备注 |
 |---|---|---|
-| `GET /api/wecom/status` | 企业微信配置、白名单和长连接状态，不返回 Secret 或 webhook URL | P1 规划；实现前前端不得调用或伪造 |
-| `POST /api/wecom/events` | 企业微信 URL 回调入口，Token 签名与 AES 加解密 | P2 规划；P1 不注册该路由 |
-| `/healthz` 的 `wecom_configured` 字段 | 健康检查暴露企业微信配置状态 | P1 规划；当前不存在 |
+| `POST /api/wecom/events` | 企业微信 URL 回调入口，Token 签名与 AES 加解密 | P2 规划；当前不注册该路由 |
 
 ## 契约规则
 

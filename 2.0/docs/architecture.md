@@ -1,6 +1,6 @@
 # 系统架构
 
-本文概览当前代码的职责和依赖边界。企微相关标记均为规划，不能当作已部署模块。
+本文概览当前代码的职责和依赖边界。企业微信 2.0 后端已实现；桌面端企微设置页尚未实现。
 
 ## 运行结构
 
@@ -17,6 +17,7 @@ service/main.py ── runtime assembly / routes / lifecycle
     ├── agent/        LLM response, rules, guardrails, intent/chat providers
     ├── core/         cross-layer protocols, audit and notification interfaces
     ├── qq/           implemented official QQ Bot adapter
+    ├── wecom/        implemented WeCom backend adapter
     ├── learning/     local summaries, playbook and buyer records
     └── monitor/      alerts and read-only operational analysis
 ```
@@ -38,16 +39,17 @@ service/main.py ── runtime assembly / routes / lifecycle
 | `service/xianyu/` | Mock and pyxianyu channel integration | Implemented; real account fields may need calibration |
 | `service/agent/` | LLM providers, reply rules, guards, group chat and intent parsing | Implemented |
 | `service/session/` | Session state machine and memory/Redis stores | Implemented |
-| `service/core/` | Cross-module protocols and shared infrastructure | Implemented; generic multi-channel command extraction is planned |
+| `service/core/` | Cross-module protocols and shared infrastructure | Implemented, including shared command parsing and dispatch |
 | `service/qq/` | Official QQ Bot events, commands, WebSocket, webhook and notifications | Implemented |
+| `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
 | `service/learning/` | Local playbook, buyer records and daily summaries | Implemented |
 | `service/monitor/` | Alerts, question aggregation and optional read-only dashboard capture | Implemented, with dashboard marked experimental |
-| `service/wecom/` | Proposed WeCom adapter | Not created; see the [technical design](wecom-integration-design.md) and [implementation plan](wecom-implementation-plan.md) |
+| `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
 
 ## Dependency rules
 
 - `desktop/` communicates with the backend through FastAPI; renderer UI cannot call platform APIs directly.
-- Platform adapters (`xianyu/`, `qq/`, planned `wecom/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
+- Platform adapters (`xianyu/`, `qq/`, `wecom/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
 - Cross-layer capabilities such as notification, chat, intent parsing and buyer context are expressed as `core/` protocols; implementations are injected at runtime.
 - The pipeline depends on protocols rather than platform-specific notification implementations.
 - API schemas are defined by the running FastAPI app and exposed at `/docs`; frontend shared types follow that contract.

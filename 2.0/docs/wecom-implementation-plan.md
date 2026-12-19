@@ -1,7 +1,7 @@
 # 企业微信 / 微信 Bot 接入 — 实施任务清单
 
 > 配套文档：[`wecom-integration-design.md`](wecom-integration-design.md)（技术调研与方案依据）。
-> 当前状态：**仅调研与规划**；`service/wecom/`、`service/core/channel.py` 等文件**尚未创建**，桌面端企微配置也**尚未实现**。
+> 当前状态：**P1 后端已实现**（`service/wecom/`、`service/core/channel.py`、共享指令派发、配置、状态接口、自检脚本），但企业微信桌面端设置页、P2 媒体与 URL 回调、P3 微信 1 对 1 通道以及真实企业群联调仍待完成。
 > 本文回答三个问题：**要补什么、每块写在哪个文件/文件夹、怎么验收**。
 > 规则：未实现的能力在 README / AGENTS / 桌面端一律标注「规划 / 待实现」，不得写成已可用；新增依赖、改 QQ 封装、改 `.env.example`、改 README/AGENTS、改桌面端主进程均按 [`AGENTS.md`](../AGENTS.md) 的变更与验证规则先取得确认。
 
@@ -171,7 +171,7 @@
 - 企微技术调研：[`wecom-integration-design.md`](wecom-integration-design.md)（原根目录 `tech.md` 迁移）。
 - 企微实施计划：[`wecom-implementation-plan.md`](wecom-implementation-plan.md)（原根目录 `add.md` 迁移，本文件）。
 - P1 实现时新增 `docs/wecom-bot.md`，登记接入说明、配置、协议、限制、排障与测试覆盖。
-- 接口与配置先更新对应专题文档，再同步 README / AGENTS 的必要入口；历史交付记录保存在 [`日志.md`](../日志.md)，不回改既有条目。
+- 接口与配置先更新对应专题文档，再同步 README / AGENTS 的必要入口；历史交付记录保存在 [`日志.md`](../../日志.md)，不回改既有条目。
 
 ---
 
@@ -186,17 +186,17 @@
 - [x] `日志.md` 追加
 - [ ] 维护者审查；是否提交由维护者决定（不自动 push）
 
-### P1（代码实现，需维护者确认后开始）
-- [ ] `core/channel.py`、`core/commands.py`、`core/dispatcher.py` 抽取；QQ 兼容层与现有测试全绿
-- [ ] `core/notify.py` 组合通知器；`core/notify_format.py` 可选
-- [ ] `wecom/models.py`、`protocol.py`、`events.py`、`gateway.py`、`client.py`、`ingest.py`、`worker.py`、`notify.py`、`runtime.py`
-- [ ] `config.py` `WECOM_*` + 启动校验
-- [ ] `main.py` 装配、`/api/wecom/status`、`healthz`
-- [ ] `wecom_check.py`
-- [ ] 全部 `test_wecom_*.py`、`test_core_*.py`；现有 `test_qq_*` 零回归
+### P1（后端已实现；桌面端设置页与真实群联调待办）
+- [x] `core/channel.py`、`core/commands.py`、`core/dispatcher.py` 抽取；QQ 兼容层与现有测试全绿
+- [x] `core/notify.py` 组合通知器；`core/notify_format.py` 可选
+- [x] `wecom/models.py`、`protocol.py`、`events.py`、`gateway.py`、`client.py`、`worker.py`、`notify.py`、`runtime.py`（入站处理由 `worker.py` 承担）
+- [x] `config.py` `WECOM_*` + 启动校验
+- [x] `main.py` 装配、`/api/wecom/status`、`healthz`
+- [x] `wecom_check.py`
+- [ ] 全部 `test_wecom_*.py`、`test_core_*.py`；现有 `test_qq_*` 零回归（已补充企微协议/网关/通知/worker/客户端/配置/运行时定向测试，整库回归与 `test_core_*` 待复核）
 - [ ] `docs/wecom-bot.md`
 - [ ] 桌面端 `shared/config.ts`、`main/configStore.ts`、`shared/api.ts`、`renderer/api/settings.ts`、`components/WecomSettingsForm.tsx`、`pages/SettingsPage.tsx`、测试
-- [ ] README / AGENTS / `.env.example` / `日志.md` 更新为「已实现」
+- [x] README / AGENTS / `.env.example` / `日志.md` 更新为「后端已实现」及当前边界
 - [ ] 后端 `uv run ruff check . && uv run mypy . && uv run pytest`；桌面端 `pnpm lint && pnpm tsc --noEmit && pnpm test`；打包冒烟
 - [ ] 真实企业群联调（[`wecom-integration-design.md`](wecom-integration-design.md) §10 清单）
 
