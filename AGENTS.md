@@ -18,11 +18,11 @@
 
 ### 架构与接口
 
-- 适配层（`3.0/service/xianyu/`、`3.0/service/qq/`、`3.0/service/wecom/`）不得直接依赖 `3.0/service/agent/`；跨层能力走 `3.0/service/core/` 协议及依赖注入。
+- 适配层（`3.0/service/xianyu/`、`3.0/service/qq/`、`3.0/service/wecom/`、`3.0/service/wechat/`）不得直接依赖 `3.0/service/agent/`；跨层能力走 `3.0/service/core/` 协议及依赖注入。
 - 桌面端与后端的运行期契约以 FastAPI `/docs` 为准；先实现并验证后端，再更新前端共享类型和调用方，不得调用或伪造未实现接口。
 - 闲鱼消息收发经过 `3.0/service/xianyu/`；会话处于 `paused` 时禁止自动回复；写操作须记录审计。
 - 客服回复规则从 `3.0/agent/reply-rules.md` 加载并经过护栏检查。
-- 不接入个人微信或个人微信群；不使用第三方逆向 QQ 协议或个人微信逆向/外挂方案。
+- 允许并推进个人微信号与个人微信群接入；个人微信桥接、协议或客户端实现必须隔离在 `3.0/service/wechat/` 或独立桥接进程，不得直接依赖 `3.0/service/agent/`。账号登录态、二维码、凭据与联系人标识仍不得写入代码、日志、审计或提交内容。
 
 ### 安全的桌面端实现
 

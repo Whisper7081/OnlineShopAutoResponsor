@@ -1,6 +1,7 @@
 # 企业微信 Bot 接入说明（`service/wecom/`）
 
 > 只使用企业微信官方接口（**智能机器人 WebSocket 长连接** + **群机器人 webhook**），**不接入个人微信或个人微信群，不使用任何逆向/外挂方案**（见 [`AGENTS.md`](../AGENTS.md)）。
+> 注：2026-12-19 起 3.0 另按维护者授权支持个人微信号/个人微信群，见 [`wechat-personal.md`](wechat-personal.md)；本文仅描述企业微信模块，以下“不接入个人微信”仅指本模块不处理个人微信。
 > 本文档说明 `2.0/service/wecom/` 的实际已实现能力、配置项、协议、通知、指令、审计、自检与待办事项；前期调研见 [`wecom-integration-design.md`](wecom-integration-design.md)，实施任务清单见 [`wecom-implementation-plan.md`](wecom-implementation-plan.md)。
 
 ## 1. 能力与平台边界

@@ -2,6 +2,7 @@
 
 > 配套文档：[`wecom-integration-design.md`](wecom-integration-design.md)（技术调研与方案依据）。
 > 当前状态：**P1 后端与桌面端设置页已实现，P2 媒体与 URL 回调已实现**（`service/wecom/`、`service/core/channel.py`、共享指令派发、配置、状态接口、自检脚本、`WecomSettingsForm`）；剩余为真实企业群联调、群内图片 `copysend` 平台限制验证以及 P3 微信 1 对 1 通道（可选）。
+> 注：2026-12-19 起 3.0 另按维护者授权新增个人微信号/个人微信群接入，见 [`wechat-personal.md`](wechat-personal.md)；本文以下“不做个人微信”仅指本企业微信实施清单的范围。
 > 本文回答三个问题：**要补什么、每块写在哪个文件/文件夹、怎么验收**。
 > 规则：未实现的能力在 README / AGENTS / 桌面端一律标注「规划 / 待实现」，不得写成已可用；新增依赖、改 QQ 封装、改 `.env.example`、改 README/AGENTS、改桌面端主进程均按 [`AGENTS.md`](../AGENTS.md) 的变更与验证规则先取得确认。
 

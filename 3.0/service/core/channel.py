@@ -86,3 +86,11 @@ WECOM_PROFILE = ChannelProfile(
     display_name="企业微信",
     admin_setting="WECOM_ADMIN_USER_IDS",
 )
+WECHAT_PROFILE = ChannelProfile(
+    name="wechat",
+    audit_prefix="wechat",
+    actor_prefix="wechat",
+    pause_reason_prefix="wechat_",
+    display_name="个人微信",
+    admin_setting="WECHAT_ADMIN_USER_IDS",
+)

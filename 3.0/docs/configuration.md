@@ -51,6 +51,11 @@
 | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY` / `WECOM_CALLBACK_RECEIVE_ID` | 企业微信 URL 回调签名与 AES-256-CBC 加解密 | 已支持；需同时配置 `WECOM_TARGET_CHAT_ID` |
 | `WECOM_WEBHOOK_URL` / `WECOM_NOTIFY_TRANSPORT` | 告警通知 webhook 或智能机器人主动推送 | 已支持；仅 webhook 时不启用指令接入 |
 | `WECOM_NL_*` / `WECOM_CHAT_*` | 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
+| `WECHAT_BRIDGE_URL` | 个人微信 Wechaty 桥接地址（如 `http://127.0.0.1:8787`） | 已支持；留空表示个人微信通知关闭 |
+| `WECHAT_BRIDGE_TOKEN` | 后端调用桥接 `/send` 的 Bearer 口令（`SecretStr`） | 已支持；只在环境变量和桥接进程中使用，不写日志 |
+| `WECHAT_NOTIFY_TARGETS` | 个人微信通知目标，逗号分隔的 `room:<群>` / `contact:<联系人>` | 已支持；至少一个目标，标识不回显到日志 |
+| `WECHAT_NOTIFY_TEXT_LIMIT` / `WECHAT_BRIDGE_TIMEOUT_SECONDS` / `WECHAT_BRIDGE_MAX_ATTEMPTS` | 通知文本上限、桥接超时与重试次数（上限 3） | 已支持；默认 2000 / 10s / 3 |
+| `WECHAT_ADMIN_USER_IDS` / `WECHAT_ALLOW_ALL_MEMBERS` | 个人微信指令授权 | 已支持；`WECHAT_ADMIN_USER_IDS` 为 sender ID 白名单，默认空时拒绝所有指令 |
 
 ### 学习、限流与监控
 
@@ -73,6 +78,14 @@
 首次接入可在 `service/` 目录运行 `uv run python scripts/wecom_check.py` 检查配置；使用 `--watch 60` 等待目标群消息，使用 `--send "自检"` 向目标群发送测试消息。
 
 字段默认值、启动校验建议与平台限制见[企业微信技术调研](wecom-integration-design.md)。实现任务见[企微实施清单](wecom-implementation-plan.md)。
+
+## 个人微信
+
+3.0 按维护者授权接入个人微信号与个人微信群。个人微信由独立 `3.0/wechat-bridge/` Wechaty 进程负责扫码登录和发送，后端不保存二维码或登录态。
+
+配置 `WECHAT_BRIDGE_URL` 和 `WECHAT_NOTIFY_TARGETS` 后启用；只填其中一项或只填 `WECHAT_BRIDGE_TOKEN` 会在启动时报 `ConfigError`。`WECHAT_BRIDGE_TOKEN` 应与桥接进程的 `WECHAT_BRIDGE_TOKEN` 一致。目标支持 `room:<个人微信群名或 ID>` 和 `contact:<个人联系人昵称、别名或 ID>`，也可以使用 `group:` 作为 `room:` 别名。
+
+当前支持后端向个人微信群/联系人发送捞人、定制订单与告警通知，也支持个人微信入站文本消息经 `POST /api/wechat/events` 进入共享指令派发器（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）。`WECHAT_NOTIFY_TARGETS` 同时是允许执行入站指令的会话白名单；`GET /api/wechat/status` 返回桥接登录态、目标数量、指令就绪状态与最近错误，`/healthz.wechat_configured` 表示是否启用。详细启动步骤、桥接协议和已知边界见[个人微信接入说明](wechat-personal.md)。
 
 ## 本地数据
 

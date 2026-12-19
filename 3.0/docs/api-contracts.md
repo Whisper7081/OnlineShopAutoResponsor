@@ -6,12 +6,14 @@
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/healthz` | 健康检查：规则 SHA、会话后端、通道、激活供应商、`qq_configured`、`wecom_configured`、`learning_enabled` |
+| GET | `/healthz` | 健康检查：规则 SHA、会话后端、通道、激活供应商、`qq_configured`、`wecom_configured`、`wechat_configured`、`learning_enabled` |
 | GET | `/api/llm/providers` | 各供应商状态（active / failures / last_error） |
 | POST | `/api/llm/switch` | 运行时切换供应商；未知名称返回 404 |
 | GET | `/api/qq/status` | QQ 配置、白名单、WebSocket 状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） |
 | POST | `/api/qq/events` | QQ webhook 事件入口；支持 op=13 Ed25519 回调校验与请求验签，验签失败返回 401 |
 | GET | `/api/wecom/status` | 企业微信配置、白名单、长连接/回调与传输状态；不返回 Secret、Token、AES Key 或 webhook URL |
+| GET | `/api/wechat/status` | 个人微信桥接是否配置、通知目标数量、桥接登录态/就绪状态与最近错误；不返回 token、二维码或联系人标识 |
+| POST | `/api/wechat/events` | 个人微信桥接转发入站文本消息；要求桥接 Bearer 口令，仅允许已配置个人微信会话，交给共享指令派发器并返回 `reply` |
 | GET | `/api/wecom/events` | 企业微信 URL 回调地址校验（Token 签名 + AES-256-CBC 解密 `echostr`）；未配置返回 409，验签/解密失败返回 401 |
 | POST | `/api/wecom/events` | 企业微信 URL 回调事件入口（Token 签名 + AES-256-CBC 加解密），复用共享指令派发并返回加密 `stream` 回复 |
 | GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |

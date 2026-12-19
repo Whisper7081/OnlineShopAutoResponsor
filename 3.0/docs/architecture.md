@@ -1,6 +1,6 @@
 # 系统架构
 
-本文概览当前代码的职责和依赖边界。企业微信 2.0 后端与桌面端企微设置页均已实现。
+本文概览当前代码的职责和依赖边界。企业微信 2.0 后端与桌面端企微设置页均已实现；3.0 按维护者授权新增个人微信号 / 个人微信群 Wechaty 桥接与捞人通知。
 
 ## 运行结构
 
@@ -18,6 +18,8 @@ service/main.py ── runtime assembly / routes / lifecycle
     ├── core/         cross-layer protocols, audit and notification interfaces
     ├── qq/           implemented official QQ Bot adapter
     ├── wecom/        implemented WeCom backend adapter
+    ├── wechat/       personal WeChat direction, HTTP bridge client and inbound command adapter
+    ├── wechat-bridge/ standalone Wechaty login and send process (Node)
     ├── learning/     local summaries, playbook and buyer records
     └── monitor/      alerts and read-only operational analysis
 ```
@@ -27,7 +29,7 @@ service/main.py ── runtime assembly / routes / lifecycle
 1. `service/xianyu/` receives an inbound message and normalizes it for the service pipeline.
 2. The pipeline deduplicates and updates session history/state. A paused session is recorded without generating an automatic reply.
 3. `service/agent/` builds a response using `agent/reply-rules.md`, available item/context data and the configured LLM provider. Output passes the reply guard before sending.
-4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ is the implemented notification adapter.
+4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ、企业微信与个人微信桥接通知器可并行组合。
 5. State changes and outbound actions are recorded through the audit interface. Learning and monitor modules consume local interaction/audit data for their supported functions.
 
 ## Module responsibilities
@@ -42,6 +44,8 @@ service/main.py ── runtime assembly / routes / lifecycle
 | `service/core/` | Cross-module protocols and shared infrastructure | Implemented, including shared command parsing and dispatch |
 | `service/qq/` | Official QQ Bot events, commands, WebSocket, webhook and notifications | Implemented |
 | `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
+| `service/wechat/` | Personal WeChat targets, HTTP bridge client, notifier and inbound command adapter | Implemented; outbound notifications and text commands |
+| `wechat-bridge/` | Standalone Wechaty process for personal WeChat QR login and room/contact send | Implemented; real account verification pending |
 | `service/learning/` | Local playbook, buyer records and daily summaries | Implemented |
 | `service/monitor/` | Alerts, question aggregation and optional read-only dashboard capture | Implemented, with dashboard marked experimental |
 | `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
@@ -49,7 +53,8 @@ service/main.py ── runtime assembly / routes / lifecycle
 ## Dependency rules
 
 - `desktop/` communicates with the backend through FastAPI; renderer UI cannot call platform APIs directly.
-- Platform adapters (`xianyu/`, `qq/`, `wecom/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
+- Platform adapters (`xianyu/`, `qq/`, `wecom/`, `wechat/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
+- Personal WeChat login state, QR image and bridge token stay in the standalone `wechat-bridge/` process or runtime environment; FastAPI only calls the localhost HTTP bridge.
 - Cross-layer capabilities such as notification, chat, intent parsing and buyer context are expressed as `core/` protocols; implementations are injected at runtime.
 - The pipeline depends on protocols rather than platform-specific notification implementations.
 - API schemas are defined by the running FastAPI app and exposed at `/docs`; frontend shared types follow that contract.

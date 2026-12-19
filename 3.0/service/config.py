@@ -112,6 +112,17 @@ class Settings(BaseSettings):
     wecom_chat_group_per_minute: int = 20
     wecom_chat_context_enabled: bool = False
 
+    # ---- 个人微信号 / 个人微信群（独立 Wechaty 桥接） ----
+    # 空 = 关闭；配置后通过 127.0.0.1 桥接通知个人群或联系人
+    wechat_bridge_url: str = ""
+    wechat_bridge_token: SecretStr = SecretStr("")
+    wechat_notify_targets: str = ""
+    wechat_notify_text_limit: int = 2000
+    wechat_bridge_timeout_seconds: float = 10.0
+    wechat_bridge_max_attempts: int = 3
+    wechat_admin_user_ids: str = ""
+    wechat_allow_all_members: bool = False
+
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）
     xianyu_backend: Literal["mock", "pyxianyu"] = "mock"
@@ -276,6 +287,32 @@ class Settings(BaseSettings):
             raise ConfigError(
                 "企业微信 URL 回调模式未配置；请启用 WECOM_WS_ENABLED 或配置回调凭据"
             )
+
+    @property
+    def wechat_configured(self) -> bool:
+        return bool(
+            self.wechat_bridge_url.strip()
+            or self.wechat_bridge_token.get_secret_value().strip()
+            or self.wechat_notify_targets.strip()
+        )
+
+    def require_wechat(self) -> None:
+        """个人微信配置校验：全空关闭；半配置启动失败，不做静默降级。"""
+        if not self.wechat_configured:
+            return
+        missing: list[str] = []
+        if not self.wechat_bridge_url.strip():
+            missing.append("WECHAT_BRIDGE_URL")
+        if not self.wechat_notify_targets.strip():
+            missing.append("WECHAT_NOTIFY_TARGETS")
+        if missing:
+            raise ConfigError("个人微信配置不完整，缺少: " + ", ".join(missing))
+
+    @property
+    def wechat_admin_ids(self) -> frozenset[str]:
+        return frozenset(
+            part.strip() for part in self.wechat_admin_user_ids.split(",") if part.strip()
+        )
 
     def require_qq(self) -> None:
         """QQ Bot 启动校验：三项必须齐全，半配置一律启动失败，不做静默降级。"""

@@ -1,0 +1,16 @@
+{
+  "name": "xianyu-wechat-personal-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人微信号 / 个人微信群 Wechaty 桥接进程（供 3.0 后端调用）",
+  "scripts": {
+    "start": "node bridge.mjs",
+    "check": "node --check bridge.mjs"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "wechaty": "^1.20.2",
+    "wechaty-puppet-wechat4u": "^1.14.14"
+  }
+}

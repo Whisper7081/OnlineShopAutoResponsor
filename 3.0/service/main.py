@@ -15,6 +15,7 @@ import base64
 import binascii
 import json
 import logging
+import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -77,6 +78,9 @@ from qq.ws_worker import QQWebSocketWorker
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
+from wechat.ingest import handle_wechat_event
+from wechat.models import WechatEventResponse, WechatInboundEvent, WechatStatusView
+from wechat.runtime import WechatRuntime, build_wechat_runtime
 from wecom.events import parse_message as parse_wecom_message
 from wecom.models import WecomStatusView
 from wecom.runtime import WecomRuntime, build_wecom_runtime
@@ -118,6 +122,7 @@ class HealthResponse(BaseModel):
     llm_active: str
     qq_configured: bool
     wecom_configured: bool = False
+    wechat_configured: bool = False
     learning_enabled: bool = False
 
 
@@ -798,11 +803,19 @@ def create_app(
             chat_responder=chat_responder,
             journal=recorder,
         )
+        wechat_runtime = build_wechat_runtime(
+            resolved,
+            audit=audit,
+            machine=machine,
+            human_sender=chat_channel,
+        )
         notifiers: list[Notifier] = []
         if qq_runtime is not None:
             notifiers.append(qq_runtime.notifier)
         if wecom_runtime is not None and wecom_runtime.notifier is not None:
             notifiers.append(wecom_runtime.notifier)
+        if wechat_runtime is not None and wechat_runtime.notifier is not None:
+            notifiers.append(wechat_runtime.notifier)
         combined_notifier: Notifier | None = (
             CompositeNotifier(tuple(notifiers)) if notifiers else None
         )
@@ -823,6 +836,7 @@ def create_app(
         app.state.secret_store = secret_store
         app.state.qq = qq_runtime
         app.state.wecom = wecom_runtime
+        app.state.wechat = wechat_runtime
         app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -897,6 +911,8 @@ def create_app(
                 await qq_runtime.aclose()
             if wecom_runtime is not None:
                 await wecom_runtime.aclose()
+            if wechat_runtime is not None:
+                await wechat_runtime.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -914,6 +930,9 @@ def create_app(
 
     def _wecom(request: Request) -> WecomRuntime | None:
         return cast(WecomRuntime | None, getattr(request.app.state, "wecom", None))
+
+    def _wechat(request: Request) -> WechatRuntime | None:
+        return cast(WechatRuntime | None, getattr(request.app.state, "wechat", None))
 
     def _learning_store(request: Request) -> LearningStore:
         store = getattr(request.app.state, "learning_store", None)
@@ -952,6 +971,7 @@ def create_app(
             llm_active=registry.active_name if registry is not None else "injected",
             qq_configured=_qq(request) is not None,
             wecom_configured=_wecom(request) is not None,
+            wechat_configured=_wechat(request) is not None,
             learning_enabled=resolved.learning_enabled,
         )
 
@@ -1025,6 +1045,51 @@ def create_app(
             last_ws_error=gateway.last_error if gateway is not None else None,
             notify_transport=resolved.wecom_notify_transport,
             transport=transport,
+        )
+
+    @app.get("/api/wechat/status")
+    async def wechat_status(request: Request) -> WechatStatusView:
+        """个人微信桥接状态；不返回 token、二维码或联系人标识。"""
+        runtime = _wechat(request)
+        if runtime is None:
+            return WechatStatusView(configured=False)
+        bridge_status = await runtime.status()
+        return WechatStatusView(
+            configured=True,
+            notify_target_count=len(runtime.targets),
+            logged_in=bridge_status.logged_in,
+            ready=bridge_status.ready,
+            last_error=bridge_status.error,
+            commands_ready=runtime.commands_ready,
+            admin_count=len(resolved.wechat_admin_ids),
+        )
+
+    @app.post("/api/wechat/events")
+    async def wechat_events(
+        request: Request, payload: WechatInboundEvent
+    ) -> WechatEventResponse:
+        """接收个人微信桥接转发的消息，交给共享指令派发器处理。"""
+        runtime = _wechat(request)
+        if runtime is None or runtime.dispatcher is None:
+            raise HTTPException(status_code=409, detail="个人微信指令未配置或未就绪")
+        expected = resolved.wechat_bridge_token.get_secret_value().strip()
+        if expected:
+            provided = request.headers.get("authorization", "")
+            if not secrets.compare_digest(provided, f"Bearer {expected}"):
+                audit = cast(AuditSink, request.app.state.audit)
+                audit.write(
+                    AuditEntry(
+                        event="wechat.event.denied",
+                        actor="wechat",
+                        summary="个人微信桥接入站口令校验失败",
+                        result="denied",
+                    )
+                )
+                raise HTTPException(status_code=401, detail="个人微信桥接口令校验失败")
+        return await handle_wechat_event(
+            runtime=runtime,
+            audit=cast(AuditSink, request.app.state.audit),
+            payload=payload,
         )
 
     @app.get("/api/wecom/events", response_model=None)
