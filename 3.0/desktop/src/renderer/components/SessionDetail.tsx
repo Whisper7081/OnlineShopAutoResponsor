@@ -1,0 +1,262 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { SessionView } from '../../shared/api';
+import { resolveMediaUrl } from '../api/client';
+import { ApiError, toUserMessage } from '../api/errors';
+import { getSession, pauseSession, resumeSession } from '../api/sessions';
+import { toast } from '../stores/toastStore';
+import { formatTime } from '../utils/format';
+import ConfirmDialog from './ConfirmDialog';
+import StateBadge from './StateBadge';
+
+type PendingAction = 'pause' | 'resume' | null;
+
+interface SessionDetailProps {
+  buyerId: string;
+  /** 写操作成功后通知列表刷新 */
+  onChanged(): void;
+}
+
+const ACTOR = 'desktop';
+
+/**
+ * 会话详情与人工接管。暂停 / 恢复是否允许由后端判断（409 = 当前状态不允许），
+ * 前端不根据状态自行禁用按钮（AGENTS.md §11.4）。
+ */
+export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps) {
+  const [session, setSession] = useState<SessionView | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState<PendingAction>(null);
+  const [pauseReason, setPauseReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      setLoading(true);
+      try {
+        setSession(await getSession(buyerId, signal));
+      } catch (error) {
+        if (error instanceof ApiError && error.kind === 'aborted') return;
+        toast.error(toUserMessage(error));
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [buyerId],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setSession(null);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  const confirm = async (): Promise<void> => {
+    if (!pending) return;
+    setSubmitting(true);
+    try {
+      if (pending === 'pause') {
+        const reason = pauseReason.trim() || 'manual';
+        setSession(await pauseSession(buyerId, { actor: ACTOR, reason }));
+        setPauseReason('');
+        toast.success('已暂停自动回复，后续消息只记录不回复');
+      } else {
+        const result = await resumeSession(buyerId, { actor: ACTOR });
+        setSession(result);
+        toast.success(`已恢复自动回复，已加载暂停期间的 ${result.history.length} 条历史`);
+      }
+      onChanged();
+    } catch (error) {
+      toast.error(toUserMessage(error));
+    } finally {
+      setSubmitting(false);
+      setPending(null);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col rounded-lg border border-slate-200 bg-white">
+      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-slate-900">
+            {session?.buyer_nick || buyerId}
+          </div>
+          {session?.buyer_nick && (
+            <div className="truncate font-mono text-xs text-slate-400">{buyerId}</div>
+          )}
+          {session && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <StateBadge state={session.state} />
+              {session.pause_reason && <span>暂停原因：{session.pause_reason}</span>}
+              {session.item_ids &&
+                session.item_ids.map((iid) => (
+                  <span
+                    key={iid}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                  >
+                    商品 {iid}
+                  </span>
+                ))}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="text-xs text-slate-500 hover:text-slate-900 disabled:opacity-50"
+          disabled={loading}
+          onClick={() => void load()}
+        >
+          {loading ? '加载中…' : '刷新'}
+        </button>
+      </div>
+      <div className="flex gap-2 border-b border-slate-100 px-4 py-3">
+        <button
+          type="button"
+          className="rounded-md bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500 disabled:opacity-50"
+          disabled={submitting}
+          onClick={() => setPending('pause')}
+        >
+          暂停自动回复
+        </button>
+        <button
+          type="button"
+          className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+          disabled={submitting}
+          onClick={() => setPending('resume')}
+        >
+          恢复自动回复
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+        <h3 className="mb-2 text-xs font-medium text-slate-500">最近消息</h3>
+        {session && session.messages.length === 0 && (
+          <p className="text-sm text-slate-400">暂无消息</p>
+        )}
+        {session?.rich_messages && session.rich_messages.length > 0 ? (
+          <ul className="space-y-2">
+            {session.rich_messages.map((msg, index) => {
+              const isHuman = msg.role === 'human';
+              const isAgent = msg.role === 'agent';
+              const rowClass = isHuman
+                ? 'border border-amber-200 bg-amber-50 text-amber-950'
+                : isAgent
+                  ? 'border border-sky-100 bg-sky-50 text-slate-800'
+                  : 'bg-slate-50 text-slate-800';
+              return (
+                <li
+                  key={`${msg.msg_id ?? index}-${index}`}
+                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                >
+                  <div className="mb-0.5 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>{msg.role}</span>
+                    <span>{msg.ts ? formatTime(msg.ts) : ''}</span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+                  {msg.image_urls.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {msg.image_urls.map((url, idx) => {
+                        const resolved = resolveMediaUrl(url);
+                        return (
+                          <button
+                            key={`${url}-${idx}`}
+                            type="button"
+                            className="overflow-hidden rounded border border-slate-200 bg-white"
+                            onClick={() => setPreviewUrl(resolved)}
+                          >
+                            <img
+                              src={resolved}
+                              alt={`消息图片 ${idx + 1}`}
+                              className="h-14 w-14 object-cover"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <ul className="space-y-2">
+            {session?.messages.map((message, index) => {
+              const isHuman = message.startsWith('human:');
+              const isAgent = message.startsWith('agent:');
+              const rowClass = isHuman
+                ? 'border border-amber-200 bg-amber-50 text-amber-950'
+                : isAgent
+                  ? 'border border-sky-100 bg-sky-50 text-slate-800'
+                  : 'bg-slate-50 text-slate-800';
+              return (
+                <li
+                  key={`${index}-${message}`}
+                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                >
+                  {message}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      {previewUrl && (
+        <div
+          role="dialog"
+          aria-label="图片预览"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+          onClick={() => setPreviewUrl(null)}
+        >
+          <div
+            className="max-h-full max-w-2xl rounded-lg bg-white p-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={previewUrl}
+              alt="消息大图"
+              className="max-h-[70vh] max-w-full rounded object-contain"
+            />
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                className="rounded bg-slate-900 px-3 py-1 text-xs text-white"
+                onClick={() => setPreviewUrl(null)}
+              >
+                关闭预览
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ConfirmDialog
+        open={pending !== null}
+        title={pending === 'pause' ? '暂停自动回复？' : '恢复自动回复？'}
+        confirmLabel={pending === 'pause' ? '确认暂停' : '确认恢复'}
+        loading={submitting}
+        onConfirm={() => void confirm()}
+        onCancel={() => {
+          setPending(null);
+          setPauseReason('');
+        }}
+      >
+        {pending === 'pause' ? (
+          <div className="space-y-2">
+            <p>暂停后该买家的新消息只记录、不自动回复，直到手动恢复。</p>
+            <label className="block text-xs text-slate-600">
+              暂停原因（可选，默认 manual）
+              <input
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1 text-sm text-slate-900"
+                placeholder="例如：定制单人工沟通中"
+                maxLength={100}
+                value={pauseReason}
+                onChange={(e) => setPauseReason(e.target.value)}
+              />
+            </label>
+          </div>
+        ) : (
+          '恢复后 Agent 会先加载暂停期间的全部历史，并以最近一条真人回复为口径。'
+        )}
+      </ConfirmDialog>
+    </div>
+  );
+}

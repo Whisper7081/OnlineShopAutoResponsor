@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md)
 
-本仓库按版本保存闲鱼客服 Agent 的完整源码。当前开发版本是 **2.0**，上一版本归档在 **1.0**。根目录只放项目总览、开发进度总览、协作规则、版本目录和统一交付日志；各版本自己的 README、PROCESS、AGENTS 与专题文档位于对应版本目录内。
+本仓库按版本保存闲鱼客服 Agent 的完整源码。当前开发版本是 **3.0**，2.0 为只读基线，1.0 为历史归档。根目录只放项目总览、开发进度总览、协作规则、版本目录和统一交付日志；3.0 的开发步骤见 [`3.0/STEP.MD`](3.0/STEP.MD)。
 
 > 本仓库只接入平台官方能力。个人微信、个人微信群没有官方 Bot API，不使用逆向、外挂或模拟客户端方案。企业微信只支持官方智能机器人、群机器人 webhook 等能力，具体限制见 2.0 文档。
 
@@ -10,8 +10,9 @@
 
 | 版本 | 状态 | 说明 |
 |---|---|---|
-| [2.0](2.0/README.md) | 当前开发版本 | 日常开发和部署使用的版本，详见 [2.0 PROCESS](2.0/PROCESS.md)。 |
-| [1.0](1.0/README.md) | 归档版本 | 上一版完整源码快照，仅用于对照旧实现、回退或复现旧行为，详见 [1.0 PROCESS](1.0/PROCESS.md)。 |
+| [3.0](3.0/README.md) | 当前开发版本 | 基于 2.0 非 Markdown 文件建立的微信发送开发工作区，详见 [3.0 PROCESS](3.0/PROCESS.md) 与 [3.0 STEP](3.0/STEP.MD)。 |
+| [2.0](2.0/README.md) | 只读基线 | 原有 2.0 完整源码快照，不再直接开发。 |
+| [1.0](1.0/README.md) | 归档版本 | 历史完整源码快照，仅用于对照旧实现。 |
 
 两个版本各自独立，不要混用它们的环境配置、依赖目录或构建产物。
 
@@ -47,14 +48,14 @@
 
 每个版本目录都是可独立运行的项目根：`service/` 为 FastAPI 后端，`desktop/` 为 Electron 桌面端，`agent/` 为回复规则，`docs/` 为本版本专题文档。交付日志只在仓库根目录保留一份，版本目录内不再维护单独的日志文件。
 
-## 快速开始
+## 快速开始（3.0）
 
 ### 2.0
 
 在仓库根目录执行：
 
 ```bash
-cd 2.0/service
+cd 3.0/service
 uv sync
 cp .env.example .env  # 按需配置 LLM；不要将密钥提交到仓库
 uv run uvicorn main:app --reload --port 10086
@@ -63,12 +64,12 @@ uv run uvicorn main:app --reload --port 10086
 桌面端：
 
 ```bash
-cd 2.0/desktop
+cd 3.0/desktop
 pnpm install
 pnpm dev
 ```
 
-默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可本地开发。QQ 和企业微信通道均为可选；启用前先阅读 [2.0 README](2.0/README.md) 中的对应说明。
+默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可本地开发。微信发送板块按官方能力优先；参考项目仅用于技术调研，不直接复制其个人微信逆向/外挂方案。详细步骤见 [3.0 STEP](3.0/STEP.MD)。
 
 ### 1.0
 
@@ -85,17 +86,17 @@ uv run uvicorn main:app --reload --port 8000
 
 ## 测试与检查
 
-对当前开发版本 2.0：
+对当前开发版本 3.0：
 
 ```bash
-cd 2.0/service
+cd 3.0/service
 uv run ruff check .
 uv run mypy .
 uv run pytest
 ```
 
 ```bash
-cd 2.0/desktop
+cd 3.0/desktop
 pnpm lint
 pnpm tsc --noEmit
 pnpm test
@@ -105,7 +106,8 @@ pnpm test
 
 ## 文档入口
 
-- [开发进度总览 PROCESS.md](PROCESS.md)（[2.0 进度](2.0/PROCESS.md) | [1.0 进度](1.0/PROCESS.md)）
+- [开发进度总览 PROCESS.md](PROCESS.md)（[3.0 进度](3.0/PROCESS.md) | [2.0 基线](2.0/PROCESS.md) | [1.0 归档](1.0/PROCESS.md)）
+- [3.0 总开发步骤](3.0/STEP.MD)
 - [2.0 README](2.0/README.md)（[English](2.0/README.en.md)）与 [2.0 AGENTS](2.0/AGENTS.md)
 - [2.0 系统架构](2.0/docs/architecture.md)、[配置与密钥](2.0/docs/configuration.md)、[API 契约](2.0/docs/api-contracts.md)
 - [2.0 企业微信调研](2.0/docs/wecom-integration-design.md) 与 [实施清单](2.0/docs/wecom-implementation-plan.md)

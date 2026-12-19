@@ -1,0 +1,74 @@
+import type { IpcErrorCode } from '../../shared/ipc';
+
+export type ApiErrorKind = 'network' | 'timeout' | 'http' | 'parse' | 'aborted';
+
+/** 统一的请求错误；message 已是面向用户的可读文案（AGENTS.md §11.7） */
+export class ApiError extends Error {
+  constructor(
+    readonly kind: ApiErrorKind,
+    readonly status: number | null = null,
+  ) {
+    super(describeApiError(kind, status));
+    this.name = 'ApiError';
+  }
+}
+
+const STATUS_MESSAGES: Record<number, string> = {
+  400: '请求内容有误，请检查后重试',
+  401: '鉴权失败，请检查凭据或重新验证',
+  403: '无权限执行此操作',
+  404: '未找到该资源',
+  409: '该会话当前状态不允许此操作',
+  422: '请求参数不合法，请检查后重试',
+  503: '该功能当前不可用，请检查后端配置',
+};
+
+const CONNECT_FAILED = '无法连接本地服务，请确认后端已启动';
+
+function describeApiError(kind: ApiErrorKind, status: number | null): string {
+  switch (kind) {
+    case 'network':
+      return CONNECT_FAILED;
+    case 'timeout':
+      return '请求超时，请稍后重试';
+    case 'parse':
+      return '本地服务返回了无法识别的数据';
+    case 'aborted':
+      return '请求已取消';
+    case 'http':
+      if (status !== null && STATUS_MESSAGES[status]) return STATUS_MESSAGES[status];
+      // 502/504 来自代理层：后端没起来或无响应
+      if (status === 502 || status === 504) return CONNECT_FAILED;
+      if (status !== null && status >= 500) return '本地服务出错，请查看后端日志';
+      return '请求失败，请稍后重试';
+  }
+}
+
+/** 任意错误 → 可读文案；不展示原始错误码、堆栈与路径 */
+export function toUserMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  return '操作失败，请稍后重试';
+}
+
+const IPC_MESSAGES: Record<IpcErrorCode, string> = {
+  invalid_args: '请求参数不合法',
+  forbidden_sender: '当前页面无权执行此操作',
+  log_unavailable: '暂无后端日志可打开',
+  unauthorized: '会话已过期，请重新验证管理密码',
+  invalid_password: '密码错误',
+  password_already_set: '管理密码已设置，请直接验证',
+  password_not_set: '尚未设置管理密码',
+  password_too_short: '密码长度不能少于 6 位',
+  locked: '密码错误次数过多，请稍后重试',
+  storage_unavailable: '系统安全存储不可用，无法读写敏感配置',
+  login_cancelled: '已取消扫码登录',
+  backend_unreachable: '无法连接本地服务，请确认后端已启动',
+  internal: '操作失败，请稍后重试',
+};
+
+export function ipcErrorMessage(code: IpcErrorCode, retryAfterSeconds?: number): string {
+  if (code === 'locked' && retryAfterSeconds && retryAfterSeconds > 0) {
+    return `已锁定，请 ${retryAfterSeconds} 秒后重试`;
+  }
+  return IPC_MESSAGES[code];
+}
