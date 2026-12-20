@@ -14,10 +14,7 @@ import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 import ConfirmDialog from './ConfirmDialog';
 
-type PendingAction =
-  | { kind: 'save' }
-  | { kind: 'delete-image'; image: ItemImageView }
-  | null;
+type PendingAction = { kind: 'save' } | { kind: 'delete-image'; image: ItemImageView } | null;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -220,19 +217,20 @@ export default function ItemKnowledgeBoard() {
   };
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-5">
+    <section className="card p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-slate-800">
             闲鱼商品资料看板（文字 + 图片发送说明）
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            闲鱼抓到的商品会自动出现在左侧；录入补充文字与图片发送说明后，Agent 识别到对应商品会自动调取并在命中说明时触发发图。
+            闲鱼抓到的商品会自动出现在左侧；录入补充文字与图片发送说明后，Agent
+            识别到对应商品会自动调取并在命中说明时触发发图。
           </p>
         </div>
         <button
           type="button"
-          className="rounded-md border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="btn btn-secondary btn-sm"
           disabled={loadingList}
           onClick={() => void loadList()}
         >
@@ -246,7 +244,7 @@ export default function ItemKnowledgeBoard() {
         </label>
         <input
           id="kb-new-item-id"
-          className="min-w-[200px] flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+          className="input min-w-[200px] flex-1"
           placeholder="输入闲鱼商品 ID（可从通道同步或手动登记）"
           value={newItemId}
           maxLength={100}
@@ -254,7 +252,7 @@ export default function ItemKnowledgeBoard() {
         />
         <button
           type="button"
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
+          className="btn btn-primary btn-sm"
           disabled={syncingNew}
           onClick={() => void handleSyncItem(newItemId)}
         >
@@ -262,7 +260,7 @@ export default function ItemKnowledgeBoard() {
         </button>
         <button
           type="button"
-          className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="btn btn-secondary btn-sm"
           disabled={syncingNew}
           onClick={() => void handleCreateManual()}
         >
@@ -271,7 +269,7 @@ export default function ItemKnowledgeBoard() {
       </div>
 
       <div className="mt-4 grid gap-4 md:grid-cols-3">
-        <div className="max-h-[540px] overflow-auto rounded-md border border-slate-200 bg-slate-50 p-2">
+        <div className="max-h-[540px] overflow-auto rounded-lg border border-slate-100 bg-slate-50/60 p-2">
           {items.map((item) => (
             <button
               key={item.item_id}
@@ -279,8 +277,8 @@ export default function ItemKnowledgeBoard() {
               className={cn(
                 'mb-1.5 w-full rounded-md border p-2.5 text-left text-xs transition',
                 selectedId === item.item_id
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100',
+                  ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-white',
               )}
               onClick={() => setSelectedId(item.item_id)}
             >
@@ -320,7 +318,7 @@ export default function ItemKnowledgeBoard() {
 
         <div className="md:col-span-2">
           {!selectedId ? (
-            <div className="rounded-md border border-dashed border-slate-300 p-8 text-center text-sm text-slate-400">
+            <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-400">
               选择左侧商品，查看闲鱼抓取信息并录入补充文字与图片发送说明
             </div>
           ) : loadingDetail && !detail ? (
@@ -328,14 +326,14 @@ export default function ItemKnowledgeBoard() {
           ) : (
             detail && (
               <div className="space-y-4">
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-slate-800">
                       ID: {detail.item_id}
                     </span>
                     <button
                       type="button"
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      className="btn btn-secondary btn-xs"
                       disabled={syncingNew}
                       onClick={() => void handleSyncItem(detail.item_id)}
                     >
@@ -360,7 +358,7 @@ export default function ItemKnowledgeBoard() {
                     <label className="block text-xs text-slate-600">
                       商品名称
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                        className="input mt-1"
                         value={titleInput}
                         onChange={(e) => setTitleInput(e.target.value)}
                       />
@@ -368,7 +366,7 @@ export default function ItemKnowledgeBoard() {
                     <label className="block text-xs text-slate-600">
                       别名 / 识别关键词（逗号分隔，防跨商品串货）
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                        className="input mt-1"
                         placeholder="如：亚克力立牌, B款, 定制钥匙扣"
                         value={aliasesInput}
                         onChange={(e) => setAliasesInput(e.target.value)}
@@ -379,7 +377,7 @@ export default function ItemKnowledgeBoard() {
                     补充文字资料（Agent 识别到该商品时自动调取）
                     <textarea
                       rows={5}
-                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                      className="input mt-1"
                       placeholder="填写规格参数、材质说明、定制流程、常见问题与发货注意事项…"
                       value={notesInput}
                       onChange={(e) => setNotesInput(e.target.value)}
@@ -388,7 +386,7 @@ export default function ItemKnowledgeBoard() {
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      className="rounded-md bg-slate-900 px-4 py-1.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
+                      className="btn btn-primary btn-sm"
                       disabled={submitting}
                       onClick={() => setPending({ kind: 'save' })}
                     >
@@ -415,7 +413,7 @@ export default function ItemKnowledgeBoard() {
                       <label className="block text-xs text-slate-600">
                         公网图片 URL（可选，真实通道直发备用）
                         <input
-                          className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-900"
+                          className="input input-sm mt-1"
                           placeholder="https://... 留空仅存本地文件"
                           value={publicUrlInput}
                           onChange={(e) => setPublicUrlInput(e.target.value)}
@@ -425,7 +423,7 @@ export default function ItemKnowledgeBoard() {
                     <div className="flex gap-2">
                       <input
                         aria-label="图片发送说明"
-                        className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                        className="input flex-1"
                         placeholder="填写发送说明（如：买家问尺寸大小或规格对照时发送）"
                         value={sendNoteInput}
                         maxLength={300}
@@ -433,7 +431,7 @@ export default function ItemKnowledgeBoard() {
                       />
                       <button
                         type="submit"
-                        className="rounded-md bg-slate-900 px-4 py-1.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
+                        className="btn btn-primary btn-sm"
                         disabled={uploadingImage}
                       >
                         {uploadingImage ? '上传中…' : '上传图片'}

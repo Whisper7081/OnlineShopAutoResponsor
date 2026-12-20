@@ -8,6 +8,14 @@
 - QQ 官方 Bot、企业微信后端、共享多渠道防冲突、学习与监控模块的非 Markdown 源码。
 - Electron 桌面端及现有配置、状态和资料页面的非 Markdown 源码。
 
+## 桌面端界面与打包（2026-12-20）
+
+- 建立统一设计令牌（`canvas` / `brand` / `ink`、卡片阴影、中文字体栈）与 `components/ui/` 基础组件（Button、Card、PageHeader、Badge、EmptyState、Skeleton、Segmented、Icon）。
+- 重做应用外壳：图标侧栏、当前页高亮、服务状态入口、跳到主要内容、按路由更新窗口标题；新增路由级 `ErrorBoundary` 与 404 页。
+- 统一 8 个页面的标题、卡片、表格、空态与加载态；会话页改为列表 + 详情双栏，告警/审计/档案页改用吸顶表头表格。
+- 设置页补齐个人微信自然语言指令（`WECHAT_NL_ENABLED` / `WECHAT_NL_CONFIRM_TTL_SECONDS`）与回复汇报聚合窗口（`REPLY_REPORT_WINDOW_SECONDS`）；删除已下线的 `/api/wechat/logout` 调用。
+- 已重建 `service/dist/backend` 并输出安装包 `desktop/release/xianyu-custom-agent-setup-0.1.0-x64.exe`（约 149.7 MB）。真实后端、微信登录与收发未在本轮联调（维护者要求不连接微信）。
+
 ## 微信发送板块
 
 ### 当前状态

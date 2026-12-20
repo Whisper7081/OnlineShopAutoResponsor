@@ -7,6 +7,9 @@ import { toast } from '../stores/toastStore';
 import { formatTime } from '../utils/format';
 import ConfirmDialog from './ConfirmDialog';
 import StateBadge from './StateBadge';
+import Button from './ui/Button';
+import Icon from './ui/Icon';
+import { StatusDot } from './ui/Badge';
 
 type PendingAction = 'pause' | 'resume' | null;
 
@@ -17,6 +20,12 @@ interface SessionDetailProps {
 }
 
 const ACTOR = 'desktop';
+
+const ROLE_LABEL: Record<string, string> = {
+  buyer: '买家',
+  agent: '助手',
+  human: '人工',
+};
 
 /**
  * 会话详情与人工接管。暂停 / 恢复是否允许由后端判断（409 = 当前状态不允许），
@@ -76,17 +85,29 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
   };
 
   return (
-    <div className="flex h-full flex-col rounded-lg border border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
+      <div className="flex items-start justify-between gap-2 border-b border-slate-100 px-4 py-3.5">
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold text-slate-900">
-            {session?.buyer_nick || buyerId}
+          <div className="flex items-center gap-2">
+            <div className="truncate text-sm font-semibold text-slate-900">
+              {session?.buyer_nick || buyerId}
+            </div>
+            <StatusDot
+              tone={
+                session?.state === 'auto'
+                  ? 'success'
+                  : session?.state === 'paused'
+                    ? 'warning'
+                    : 'neutral'
+              }
+              label={session ? `会话状态 ${session.state}` : '会话状态未知'}
+            />
           </div>
           {session?.buyer_nick && (
             <div className="truncate font-mono text-xs text-slate-400">{buyerId}</div>
           )}
           {session && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
               <StateBadge state={session.state} />
               {session.pause_reason && <span>暂停原因：{session.pause_reason}</span>}
               {session.item_ids &&
@@ -103,35 +124,43 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
         </div>
         <button
           type="button"
-          className="text-xs text-slate-500 hover:text-slate-900 disabled:opacity-50"
+          aria-label="刷新会话详情"
+          className="btn btn-ghost btn-sm shrink-0"
           disabled={loading}
           onClick={() => void load()}
         >
+          <Icon name="refresh" size={14} className={loading ? 'animate-spin' : undefined} />
           {loading ? '加载中…' : '刷新'}
         </button>
       </div>
+
       <div className="flex gap-2 border-b border-slate-100 px-4 py-3">
-        <button
-          type="button"
-          className="rounded-md bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500 disabled:opacity-50"
+        <Button
+          variant="brand"
+          size="sm"
+          icon={<Icon name="pause" size={14} />}
           disabled={submitting}
           onClick={() => setPending('pause')}
         >
           暂停自动回复
-        </button>
-        <button
-          type="button"
-          className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<Icon name="play" size={14} />}
           disabled={submitting}
           onClick={() => setPending('resume')}
         >
           恢复自动回复
-        </button>
+        </Button>
       </div>
+
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-        <h3 className="mb-2 text-xs font-medium text-slate-500">最近消息</h3>
+        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+          最近消息
+        </h3>
         {session && session.messages.length === 0 && (
-          <p className="text-sm text-slate-400">暂无消息</p>
+          <p className="py-6 text-center text-sm text-slate-400">暂无消息</p>
         )}
         {session?.rich_messages && session.rich_messages.length > 0 ? (
           <ul className="space-y-2">
@@ -142,14 +171,14 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
                 ? 'border border-amber-200 bg-amber-50 text-amber-950'
                 : isAgent
                   ? 'border border-sky-100 bg-sky-50 text-slate-800'
-                  : 'bg-slate-50 text-slate-800';
+                  : 'border border-slate-100 bg-slate-50 text-slate-800';
               return (
                 <li
                   key={`${msg.msg_id ?? index}-${index}`}
-                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                  className={`rounded-lg px-2.5 py-2 text-sm ${rowClass}`}
                 >
                   <div className="mb-0.5 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{msg.role}</span>
+                    <span>{ROLE_LABEL[msg.role] ?? msg.role}</span>
                     <span>{msg.ts ? formatTime(msg.ts) : ''}</span>
                   </div>
                   <div className="whitespace-pre-wrap break-words">{msg.text}</div>
@@ -161,7 +190,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
                           <button
                             key={`${url}-${idx}`}
                             type="button"
-                            className="overflow-hidden rounded border border-slate-200 bg-white"
+                            className="overflow-hidden rounded-md border border-slate-200 bg-white"
                             onClick={() => setPreviewUrl(resolved)}
                           >
                             <img
@@ -187,11 +216,11 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
                 ? 'border border-amber-200 bg-amber-50 text-amber-950'
                 : isAgent
                   ? 'border border-sky-100 bg-sky-50 text-slate-800'
-                  : 'bg-slate-50 text-slate-800';
+                  : 'border border-slate-100 bg-slate-50 text-slate-800';
               return (
                 <li
                   key={`${index}-${message}`}
-                  className={`rounded px-2.5 py-1.5 text-sm ${rowClass}`}
+                  className={`rounded-lg px-2.5 py-2 text-sm ${rowClass}`}
                 >
                   {message}
                 </li>
@@ -200,6 +229,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
           </ul>
         )}
       </div>
+
       {previewUrl && (
         <div
           role="dialog"
@@ -208,26 +238,23 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
           onClick={() => setPreviewUrl(null)}
         >
           <div
-            className="max-h-full max-w-2xl rounded-lg bg-white p-3 shadow-xl"
+            className="max-h-full max-w-2xl rounded-xl bg-white p-3 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <img
               src={previewUrl}
               alt="消息大图"
-              className="max-h-[70vh] max-w-full rounded object-contain"
+              className="max-h-[70vh] max-w-full rounded-lg object-contain"
             />
             <div className="mt-2 flex justify-end">
-              <button
-                type="button"
-                className="rounded bg-slate-900 px-3 py-1 text-xs text-white"
-                onClick={() => setPreviewUrl(null)}
-              >
+              <Button size="sm" variant="primary" onClick={() => setPreviewUrl(null)}>
                 关闭预览
-              </button>
+              </Button>
             </div>
           </div>
         </div>
       )}
+
       <ConfirmDialog
         open={pending !== null}
         title={pending === 'pause' ? '暂停自动回复？' : '恢复自动回复？'}
@@ -245,7 +272,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
             <label className="block text-xs text-slate-600">
               暂停原因（可选，默认 manual）
               <input
-                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1 text-sm text-slate-900"
+                className="input mt-1"
                 placeholder="例如：定制单人工沟通中"
                 maxLength={100}
                 value={pauseReason}

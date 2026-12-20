@@ -58,3 +58,43 @@ pnpm build
 设置页「个人微信配置」Tab 只保留发送白名单/允许会话、管理员 sender ID、全员开关与通知长度：白名单与管理员经 `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量，渲染层不保存明文。页面调用 `GET /api/wechat/status` 刷新本机客户端登录/就绪、白名单数量、指令就绪与脱敏错误。网页版桥接的地址、口令、启动/停止、扫码登录与退出登录 IPC 均已删除；登录态由用户自己的微信客户端管理。
 
 运营总览增加个人微信健康卡，四渠道（含个人微信）通道表增加“冲突拦截”列；数据来自 `GET /api/monitor/overview` 的 `channels[].conflicts`，由共享会话锁的 `<channel>.channel.conflict` 审计汇总。
+
+## 界面体系（3.0 统一视觉）
+
+桌面端 3.0 的界面在原有页面上做了统一整理，目标是“本地运营台”而不是后台模板：
+
+- **设计令牌**：`tailwind.config.ts` 增加 `canvas`（页面底色）、`brand`（闲鱼黄强调色）、`ink`、`shadow-card` / `shadow-lift` 与中文字体栈；`src/renderer/index.css` 用 `@layer components` 定义 `.card`、`.btn-*`、`.input`、`.chip-*`、`.data-table`、`.segmented`、`.empty-state`、`.skeleton`、`.nav-item` 等语义类，页面不再各自拼装边框与间距。
+- **基础组件**：`src/renderer/components/ui/` 提供 `Button`、`Card`、`PageHeader`、`Badge` / `StatusDot`、`EmptyState`、`Skeleton` / `TableSkeleton`、`Segmented` 与内联 SVG `Icon`（不新增图标依赖、不使用 emoji 充当图标）。
+- **应用外壳**：`Layout` 改为左侧图标导航 + 顶部状态入口；提供“跳到主要内容”链接、`aria-current` 当前页、窗口标题随路由切换；后端异常仍由 `BackendBanner` 提示并保留“查看日志 / 重启后端”。
+- **错误与空态**：每个路由包在 `ErrorBoundary` 内，单页渲染异常不再白屏；未匹配路由显示可返回的 404 页面；列表加载使用骨架屏，空数据用 `EmptyState` 说明原因与下一步。
+- **页面约定**：页面统一使用 `PageHeader` + `Card` 组合；表格使用 `.data-table`（吸顶表头、行悬停、选中态），写操作仍走 `ConfirmDialog` 二次确认并保留 loading 文案；所有文案与角色语义保持与既有测试一致。
+- **设置页**：配置分组改为可横向滚动的图标 Tab；新增“个人微信自然语言指令”开关与确认有效期、“跨渠道回复汇报聚合窗口”字段，分别映射 `WECHAT_NL_ENABLED`、`WECHAT_NL_CONFIRM_TTL_SECONDS`、`REPLY_REPORT_WINDOW_SECONDS`。敏感字段仍只显示“已配置/未配置”，不进入渲染层状态。
+- **校验**：`pnpm tsc --noEmit`、`pnpm lint`、`pnpm test`、`pnpm build`；本次同时用静态预览 + 模拟接口检查 1280×800 下侧栏、表格与卡片布局，未启动真实后端与微信客户端。
+
+## 打包 Windows 安装包
+
+先重建 Python 后端，否则安装包里的 `backend.exe` 仍是旧版本：
+
+```powershell
+cd service
+./scripts/build_backend.ps1   # 产物：service/dist/backend/{backend.exe,_internal}
+```
+
+再打 Electron 安装包：
+
+```powershell
+cd desktop
+pnpm package:win              # 产物：desktop/release/xianyu-custom-agent-setup-<version>-x64.exe
+```
+
+安装包内置 `resources/backend/` 与 `resources/agent/reply-rules.md`；首次启动由主进程把规则复制到 `userData/agent/`，安装目录只读也能运行。
+
+> **路径限制**：electron-builder 生成 NSIS 卸载器时会执行安装包临时文件。若工程路径含中文（本仓库的 `网店` 目录即如此），卸载器生成会以 exit code 2 失败。解决方式是把输出目录指向纯 ASCII 路径，构建完再把安装包拷回 `release/`：
+>
+> ```powershell
+> npx electron-builder --config electron-builder.yml --win nsis `
+>   -c.directories.output="C:\Temp\xianyu-release"
+> Copy-Item "C:\Temp\xianyu-release\xianyu-custom-agent-setup-*-x64.exe" release\
+> ```
+
+当前 `win.signAndEditExecutable: false`，安装包与主程序未签名、未写入自定义图标；如需正式分发需配置代码签名证书后再开启。

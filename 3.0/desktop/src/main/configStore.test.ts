@@ -91,10 +91,14 @@ describe('ConfigStore', () => {
 
   it('非法配置字段抛出 ConfigValidationError', () => {
     const store = new ConfigStore(tempDir, createFakeCipher());
-    expect(() => store.save({ config: { dailySummaryAt: '25:99' } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { dailySummaryAt: '25:99' } })).toThrow(
+      ConfigValidationError,
+    );
     expect(() => store.save({ config: { maxReplyChars: 5 } })).toThrow(ConfigValidationError);
     expect(() => store.save({ config: { qqMaxSendAttempts: 5 } })).toThrow(ConfigValidationError);
-    expect(() => store.save({ config: { llmExtraBody: 'not-json' } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { llmExtraBody: 'not-json' } })).toThrow(
+      ConfigValidationError,
+    );
     expect(() => store.save({ config: { llmProvidersJson: '{}' } })).toThrow(ConfigValidationError);
   });
 
@@ -252,6 +256,9 @@ describe('ConfigStore', () => {
         sessionHistoryLimit: 20,
         humanlikeTypingEnabled: false,
         autoReplyRateLimitPerMinute: 12,
+        replyReportWindowSeconds: 0,
+        wechatNlEnabled: false,
+        wechatNlConfirmTtlSeconds: 300,
         xianyuCookieTtlHours: 6,
         dashboardEnabled: true,
         dashboardUrl: 'https://example.com/dashboard',
@@ -269,6 +276,9 @@ describe('ConfigStore', () => {
     expect(env.SESSION_HISTORY_LIMIT).toBe('20');
     expect(env.HUMANLIKE_TYPING_ENABLED).toBe('false');
     expect(env.AUTO_REPLY_RATE_LIMIT_PER_MINUTE).toBe('12');
+    expect(env.REPLY_REPORT_WINDOW_SECONDS).toBe('0');
+    expect(env.WECHAT_NL_ENABLED).toBe('false');
+    expect(env.WECHAT_NL_CONFIRM_TTL_SECONDS).toBe('300');
     expect(env.XIANYU_COOKIE_TTL_HOURS).toBe('6');
     expect(env.DASHBOARD_ENABLED).toBe('true');
     expect(env.DASHBOARD_URL).toBe('https://example.com/dashboard');
@@ -276,5 +286,4 @@ describe('ConfigStore', () => {
     expect(env.DASHBOARD_HEADLESS).toBe('false');
     expect(env.REPLY_RULES_PATH).toBe('C:\\custom\\reply-rules.md');
   });
-
 });

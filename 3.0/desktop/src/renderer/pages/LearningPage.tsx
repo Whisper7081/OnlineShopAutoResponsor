@@ -11,6 +11,14 @@ import {
 } from '../api/learning';
 import BuyerRecordPanel from '../components/BuyerRecordPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
+import Badge from '../components/ui/Badge';
+import Button from '../components/ui/Button';
+import Card from '../components/ui/Card';
+import EmptyState from '../components/ui/EmptyState';
+import Icon from '../components/ui/Icon';
+import PageHeader from '../components/ui/PageHeader';
+import Segmented from '../components/ui/Segmented';
+import { TableSkeleton } from '../components/ui/Skeleton';
 import { toast } from '../stores/toastStore';
 import { cn, formatTime } from '../utils/format';
 
@@ -126,183 +134,194 @@ export default function LearningPage() {
   const activeSummary = summaries.find((s) => s.date === selectedDay) ?? null;
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold">客户档案与每日总结</h1>
-          <p className="text-xs text-slate-500">
-            数据仅存储在本地目录；客户档案删除需人工确认触发，每日总结由本地互动流水聚合。
-          </p>
-        </div>
-        <button
-          type="button"
-          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          disabled={loading}
-          onClick={() => void loadTab(tab)}
-        >
-          {loading ? '刷新中…' : '刷新'}
-        </button>
-      </header>
-
-      <div className="mb-4 flex gap-1 border-b border-slate-200" role="tablist" aria-label="学习模块视图">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            className={cn(
-              'border-b-2 px-4 py-2 text-sm',
-              tab === item.id
-                ? 'border-slate-900 font-medium text-slate-900'
-                : 'border-transparent text-slate-500 hover:text-slate-800',
-            )}
-            onClick={() => setTab(item.id)}
+    <div className="page-shell">
+      <PageHeader
+        eyebrow="档案与总结"
+        title="客户档案与每日总结"
+        description="数据仅存储在本地目录；客户档案删除需人工确认触发，每日总结由本地互动流水聚合。"
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={loading}
+            icon={<Icon name="refresh" size={14} />}
+            onClick={() => void loadTab(tab)}
           >
-            {item.label}
-          </button>
-        ))}
+            {loading ? '刷新中…' : '刷新'}
+          </Button>
+        }
+      />
+
+      <div className="mb-4 flex items-center gap-2 overflow-x-auto">
+        <Segmented<LearningTab>
+          value={tab}
+          options={TABS.map((item) => ({ value: item.id, label: item.label }))}
+          onChange={setTab}
+          ariaLabel="学习模块视图"
+        />
+        <span className="ml-auto hidden text-xs text-slate-500 sm:block">
+          {tab === 'profiles' && '点击行查看商品、订单、图片与聊天'}
+          {tab === 'summaries' && '按日期查看本地每日总结'}
+          {tab === 'playbook' && '从人工回复与每日总结沉淀'}
+        </span>
       </div>
 
       {disabledHint ? (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
-          本地学习模块当前未启用。请前往「系统设置 → 通用配置」开启「启用本地学习」并重启后端。
-        </div>
+        <Card>
+          <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <Icon name="alert" size={18} className="mt-0.5" />
+            <p className="leading-relaxed">
+              本地学习模块当前未启用。请前往「系统设置 → 通用配置」开启「启用本地学习」并重启后端。
+            </p>
+          </div>
+        </Card>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-hidden">
           {tab === 'profiles' && (
-            <div className="flex h-full gap-4">
+            <div className="flex h-full min-h-0 gap-4">
               <div className="flex min-w-0 flex-1 flex-col">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <input
-                    type="search"
-                    aria-label="搜索客户档案"
-                    placeholder="搜索买家昵称、ID、商品或订单关键词…"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="w-72 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400"
-                  />
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="relative block">
+                    <Icon
+                      name="search"
+                      size={15}
+                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="search"
+                      aria-label="搜索客户档案"
+                      placeholder="搜索买家昵称、ID、商品或订单关键词…"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      className="input w-72 pl-8"
+                    />
+                  </label>
                   <span className="text-xs text-slate-500">
                     共 {profiles.length} 位客户 · 点击行查看商品、订单、图片与聊天
                   </span>
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200 bg-white">
-                  <table className="w-full text-left text-sm">
-                    <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500">
-                      <tr>
-                        <th className="px-3 py-2">买家</th>
-                        <th className="px-3 py-2">互动统计</th>
-                        <th className="px-3 py-2">商品 / 订单 / 图片</th>
-                        <th className="px-3 py-2">要点</th>
-                        <th className="px-3 py-2">收货状态</th>
-                        <th className="px-3 py-2">最近活跃</th>
-                        <th className="px-3 py-2">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {profiles.map((profile) => (
-                        <tr
-                          key={profile.buyer_id}
-                          className={cn(
-                            'cursor-pointer border-t border-slate-100 align-top hover:bg-slate-50',
-                            selectedBuyerId === profile.buyer_id && 'bg-sky-50',
-                          )}
-                          onClick={() => setSelectedBuyerId(profile.buyer_id)}
-                        >
-                          <td className="px-3 py-2">
-                            <div className="text-sm font-medium text-slate-900">
-                              {profile.nick || profile.buyer_id}
-                            </div>
-                            <div className="font-mono text-xs text-slate-400">
-                              {profile.buyer_id}
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
-                            消息 {profile.message_count} · 定制 {profile.customizations} · 真人{' '}
-                            {profile.human_replies}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">
-                            商品 {profile.item_ids?.length ?? 0} · 订单 {profile.order_count ?? 0} ·
-                            图片 {profile.image_count ?? 0}
-                          </td>
-                          <td className="max-w-xs px-3 py-2">
-                            {profile.key_points.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {profile.key_points.map((point, idx) => (
-                                  <span
-                                    key={`${point}-${idx}`}
-                                    className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700"
-                                  >
-                                    {point}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-xs text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-xs">
-                            {profile.received_at ? (
-                              <div className="space-y-1">
-                                <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">
-                                  已收货 {profile.days_since_received ?? 0} 天
-                                </span>
-                                {profile.deletable && (
-                                  <div className="text-amber-700">满 7 天 · 可人工清理</div>
+
+                <Card className="min-h-0 flex-1 overflow-hidden" padded={false}>
+                  {loading && profiles.length === 0 ? (
+                    <TableSkeleton rows={6} columns={5} />
+                  ) : profiles.length === 0 ? (
+                    <EmptyState
+                      icon="users"
+                      title="暂无客户档案"
+                      description="收到买家消息并产生互动后，会自动生成本地客户档案。"
+                    />
+                  ) : (
+                    <div className="h-full overflow-auto">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th className="px-4 py-2.5">买家</th>
+                            <th className="px-3 py-2.5">互动统计</th>
+                            <th className="px-3 py-2.5">商品 / 订单 / 图片</th>
+                            <th className="px-3 py-2.5">要点</th>
+                            <th className="px-3 py-2.5">收货状态</th>
+                            <th className="px-3 py-2.5">最近活跃</th>
+                            <th className="px-4 py-2.5">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {profiles.map((profile) => (
+                            <tr
+                              key={profile.buyer_id}
+                              data-selected={selectedBuyerId === profile.buyer_id}
+                              className="cursor-pointer align-top"
+                              onClick={() => setSelectedBuyerId(profile.buyer_id)}
+                            >
+                              <td className="px-4 py-2.5">
+                                <div className="text-sm font-medium text-slate-900">
+                                  {profile.nick || profile.buyer_id}
+                                </div>
+                                {profile.nick && (
+                                  <div className="font-mono text-xs text-slate-400">
+                                    {profile.buyer_id}
+                                  </div>
                                 )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">未标记收货</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">
-                            {profile.last_seen ? formatTime(profile.last_seen) : '—'}
-                          </td>
-                          <td
-                            className="whitespace-nowrap px-3 py-2"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                className="rounded border border-sky-200 px-2 py-0.5 text-xs text-sky-700 hover:bg-sky-50"
-                                onClick={() => setSelectedBuyerId(profile.buyer_id)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-600">
+                                消息 {profile.message_count} · 定制 {profile.customizations} · 真人{' '}
+                                {profile.human_replies}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-600">
+                                商品 {profile.item_ids?.length ?? 0} · 订单{' '}
+                                {profile.order_count ?? 0} · 图片 {profile.image_count ?? 0}
+                              </td>
+                              <td className="max-w-xs px-3 py-2.5">
+                                {profile.key_points.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    {profile.key_points.map((point, idx) => (
+                                      <Badge key={`${point}-${idx}`} tone="neutral">
+                                        {point}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                                {profile.received_at ? (
+                                  <div className="space-y-1">
+                                    <Badge tone="success">
+                                      已收货 {profile.days_since_received ?? 0} 天
+                                    </Badge>
+                                    {profile.deletable && (
+                                      <div className="text-amber-700">满 7 天 · 可人工清理</div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">未标记收货</span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-500">
+                                {profile.last_seen ? formatTime(profile.last_seen) : '—'}
+                              </td>
+                              <td
+                                className="whitespace-nowrap px-4 py-2.5"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                查看记录
-                              </button>
-                              {!profile.received_at && (
-                                <button
-                                  type="button"
-                                  className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
-                                  onClick={() => setPending({ kind: 'received', profile })}
-                                >
-                                  标记已收货
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="rounded border border-rose-200 px-2 py-0.5 text-xs text-rose-700 hover:bg-rose-50"
-                                onClick={() => setPending({ kind: 'delete', profile })}
-                              >
-                                删除档案
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                      {!loading && profiles.length === 0 && (
-                        <tr>
-                          <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
-                            暂无客户档案
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                                <div className="flex gap-1.5">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => setSelectedBuyerId(profile.buyer_id)}
+                                  >
+                                    查看记录
+                                  </Button>
+                                  {!profile.received_at && (
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => setPending({ kind: 'received', profile })}
+                                    >
+                                      标记已收货
+                                    </Button>
+                                  )}
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                                    onClick={() => setPending({ kind: 'delete', profile })}
+                                  >
+                                    删除档案
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Card>
               </div>
+
               {selectedBuyerId && (
-                <aside className="w-[420px] shrink-0">
+                <aside className="w-[400px] shrink-0">
                   <BuyerRecordPanel
                     buyerId={selectedBuyerId}
                     onClose={() => setSelectedBuyerId(null)}
@@ -313,103 +332,119 @@ export default function LearningPage() {
           )}
 
           {tab === 'summaries' && (
-            <div className="flex h-full flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3">
-                <span className="text-xs text-slate-500">
-                  按日期查看本地每日总结，或手动触发一次立即汇总。
-                </span>
-                <div className="flex items-center gap-2">
-                  <input
-                    aria-label="总结日期"
-                    className="w-36 rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-900"
-                    placeholder="YYYY-MM-DD 留空默认今天"
-                    value={summarizeDay}
-                    onChange={(e) => setSummarizeDay(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="rounded-md bg-slate-900 px-3 py-1 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
-                    disabled={submitting}
-                    onClick={() => setPending({ kind: 'summarize' })}
-                  >
-                    立即生成总结
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex min-h-0 flex-1 gap-4">
-                <div className="w-48 shrink-0 overflow-auto rounded-lg border border-slate-200 bg-white p-2">
-                  {summaries.map((item) => (
-                    <button
-                      key={item.date}
-                      type="button"
-                      className={cn(
-                        'mb-1 w-full rounded px-3 py-1.5 text-left font-mono text-xs',
-                        selectedDay === item.date
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-700 hover:bg-slate-100',
-                      )}
-                      onClick={() => setSelectedDay(item.date)}
+            <div className="flex h-full min-h-0 flex-col gap-3">
+              <Card
+                className="flex min-h-0 flex-1 flex-col"
+                bodyClassName="flex min-h-0 flex-1"
+                title="每日总结"
+                description="按日期查看本地每日总结，或手动触发一次立即汇总。"
+                actions={
+                  <>
+                    <input
+                      aria-label="总结日期"
+                      className="input input-sm w-40"
+                      placeholder="YYYY-MM-DD 留空默认今天"
+                      value={summarizeDay}
+                      onChange={(e) => setSummarizeDay(e.target.value)}
+                    />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={submitting}
+                      onClick={() => setPending({ kind: 'summarize' })}
                     >
-                      {item.date}
-                    </button>
-                  ))}
-                  {!loading && summaries.length === 0 && (
-                    <p className="p-3 text-center text-xs text-slate-400">暂无总结</p>
-                  )}
+                      立即生成总结
+                    </Button>
+                  </>
+                }
+              >
+                <div className="flex min-h-0 flex-1 gap-3">
+                  <div className="w-44 shrink-0 space-y-1 overflow-auto rounded-lg border border-slate-100 bg-slate-50/60 p-1.5">
+                    {summaries.map((item) => (
+                      <button
+                        key={item.date}
+                        type="button"
+                        className={cn(
+                          'w-full rounded-md px-3 py-1.5 text-left font-mono text-xs transition-colors',
+                          selectedDay === item.date
+                            ? 'bg-white font-medium text-slate-900 shadow-sm ring-1 ring-slate-200'
+                            : 'text-slate-600 hover:bg-white',
+                        )}
+                        onClick={() => setSelectedDay(item.date)}
+                      >
+                        {item.date}
+                      </button>
+                    ))}
+                    {!loading && summaries.length === 0 && (
+                      <p className="p-3 text-center text-xs text-slate-400">暂无总结</p>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 overflow-auto rounded-lg border border-slate-100 p-4">
+                    {activeSummary ? (
+                      <article>
+                        <h2 className="mb-2 font-mono text-sm font-semibold text-slate-800">
+                          {activeSummary.date}
+                        </h2>
+                        <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-slate-700">
+                          {activeSummary.content}
+                        </pre>
+                      </article>
+                    ) : (
+                      <EmptyState
+                        icon="library"
+                        title="选择左侧日期查看每日总结内容"
+                        description="每日总结只聚合本地互动流水，不会调用闲鱼官方数据。"
+                      />
+                    )}
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1 overflow-auto rounded-lg border border-slate-200 bg-white p-4">
-                  {activeSummary ? (
-                    <article>
-                      <h2 className="mb-2 font-mono text-sm font-semibold text-slate-800">
-                        {activeSummary.date}
-                      </h2>
-                      <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-slate-700">
-                        {activeSummary.content}
-                      </pre>
-                    </article>
-                  ) : (
-                    <p className="text-sm text-slate-400">选择左侧日期查看每日总结内容</p>
-                  )}
-                </div>
-              </div>
+              </Card>
             </div>
           )}
 
           {tab === 'playbook' && (
-            <div className="rounded-lg border border-slate-200 bg-white">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2">触发场景</th>
-                    <th className="px-3 py-2">参考话术</th>
-                    <th className="px-3 py-2">来源</th>
-                    <th className="px-3 py-2">命中次数</th>
-                    <th className="px-3 py-2">创建时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {playbook.map((entry) => (
-                    <tr key={entry.entry_id} className="border-t border-slate-100 align-top">
-                      <td className="px-3 py-2 font-medium text-slate-800">{entry.trigger}</td>
-                      <td className="max-w-md px-3 py-2 text-slate-700">{entry.reply}</td>
-                      <td className="px-3 py-2 text-xs text-slate-500">{entry.source || '—'}</td>
-                      <td className="px-3 py-2 text-xs">{entry.hits}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">
-                        {entry.created_at ? formatTime(entry.created_at) : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                  {!loading && playbook.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
-                        话术库暂无条目
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <Card className="min-h-0 flex-1 overflow-hidden" padded={false}>
+              {loading && playbook.length === 0 ? (
+                <TableSkeleton rows={6} columns={4} />
+              ) : playbook.length === 0 ? (
+                <EmptyState
+                  icon="library"
+                  title="话术库暂无条目"
+                  description="生成每日总结或复用人工回复后，会逐步沉淀成可复用话术。"
+                />
+              ) : (
+                <div className="h-full overflow-auto">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th className="px-4 py-2.5">触发场景</th>
+                        <th className="px-3 py-2.5">参考话术</th>
+                        <th className="px-3 py-2.5">来源</th>
+                        <th className="px-3 py-2.5">命中次数</th>
+                        <th className="px-4 py-2.5">创建时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {playbook.map((entry) => (
+                        <tr key={entry.entry_id} className="align-top">
+                          <td className="px-4 py-2.5 font-medium text-slate-800">
+                            {entry.trigger}
+                          </td>
+                          <td className="max-w-md px-3 py-2.5 text-slate-700">{entry.reply}</td>
+                          <td className="px-3 py-2.5 text-xs text-slate-500">
+                            {entry.source || '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs tabular-nums">{entry.hits}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-xs text-slate-500">
+                            {entry.created_at ? formatTime(entry.created_at) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
           )}
         </div>
       )}

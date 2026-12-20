@@ -31,7 +31,8 @@ export default function WechatSettingsForm({
     <div className="space-y-4">
       <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
         个人微信走本机 4.x 客户端（读本地库、UI 发送），不再使用网页版协议。
-        后端需要与已登录的微信处于同一 Windows 会话；发送要求桌面解锁。只允许向下方白名单内的群/联系人发送通知或回传指令结果。
+        后端需要与已登录的微信处于同一 Windows
+        会话；发送要求桌面解锁。只允许向下方白名单内的群/联系人发送通知或回传指令结果。
       </div>
 
       <label className="block text-xs text-slate-600">
@@ -41,7 +42,7 @@ export default function WechatSettingsForm({
         </span>
         <textarea
           rows={2}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900"
+          className="input mt-1 font-mono text-xs"
           placeholder="留空表示不修改；例如 room:测试群,contact:测试联系人"
           value={secretInputs.notifyTargets}
           onChange={(e) => onSecretInputChange({ notifyTargets: e.target.value })}
@@ -70,7 +71,7 @@ export default function WechatSettingsForm({
         <textarea
           rows={2}
           disabled={config.wechatAllowAllMembers}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900 disabled:bg-slate-50 disabled:text-slate-400"
+          className="input mt-1 font-mono text-xs disabled:bg-slate-50 disabled:text-slate-400"
           placeholder="留空表示不修改；微信 sender ID，逗号分隔"
           value={secretInputs.adminUserIds}
           onChange={(e) => onSecretInputChange({ adminUserIds: e.target.value })}
@@ -80,7 +81,7 @@ export default function WechatSettingsForm({
         </span>
       </label>
 
-      <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+      <details className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
         <summary className="cursor-pointer text-xs font-medium text-slate-700">
           高级选项（通知长度）
         </summary>
@@ -91,7 +92,7 @@ export default function WechatSettingsForm({
               type="number"
               min={50}
               max={4000}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+              className="input input-sm mt-1"
               value={config.wechatNotifyTextLimit}
               onChange={(e) =>
                 onConfigChange({
@@ -100,13 +101,40 @@ export default function WechatSettingsForm({
               }
             />
           </label>
+          <label className="block text-xs text-slate-600">
+            自然语言确认有效期（秒，10-3600）
+            <input
+              type="number"
+              min={10}
+              max={3600}
+              className="input input-sm mt-1"
+              value={config.wechatNlConfirmTtlSeconds}
+              onChange={(e) =>
+                onConfigChange({
+                  wechatNlConfirmTtlSeconds: Number(e.target.value) || 120,
+                })
+              }
+            />
+          </label>
         </div>
+        <label className="mt-3 flex items-start gap-2 text-xs text-slate-600">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={config.wechatNlEnabled}
+            onChange={(e) => onConfigChange({ wechatNlEnabled: e.target.checked })}
+          />
+          <span>
+            启用自然语言指令：群里 @机器人 说人话即可，由 LLM 识别意图；
+            写操作仍会回显并等待本人确认后执行。
+          </span>
+        </label>
       </details>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
         <button
           type="button"
-          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-50"
+          className="btn btn-secondary"
           disabled={refreshing}
           onClick={onRefreshStatus}
         >
@@ -124,8 +152,8 @@ export default function WechatSettingsForm({
             {wechatStatus.notify_target_count} 个 · 登录{' '}
             {wechatStatus.logged_in ? '已登录' : '未登录'} · 发送就绪{' '}
             {wechatStatus.ready ? '是' : '否'} · 指令{' '}
-            {wechatStatus.commands_ready ? '已就绪' : '未就绪'} · 管理员{' '}
-            {wechatStatus.admin_count} 人
+            {wechatStatus.commands_ready ? '已就绪' : '未就绪'} · 管理员 {wechatStatus.admin_count}{' '}
+            人
           </p>
           {wechatStatus.last_error && (
             <p className="text-rose-600">最近异常：{wechatStatus.last_error}</p>

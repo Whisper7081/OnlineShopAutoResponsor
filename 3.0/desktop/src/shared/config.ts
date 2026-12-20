@@ -63,6 +63,10 @@ export interface AppConfig {
   // ---- 个人微信（本机 4.x 客户端） ----
   wechatNotifyTextLimit: number;
   wechatAllowAllMembers: boolean;
+  /** 个人微信群里的自然语言指令（@机器人 说人话，由 LLM 识别意图） */
+  wechatNlEnabled: boolean;
+  /** 自然语言提议的确认有效期（秒） */
+  wechatNlConfirmTtlSeconds: number;
 
   // ---- 通用 / 拟人化 / 学习 / 路径配置 ----
   xianyuBackend: XianyuBackendOption;
@@ -76,6 +80,8 @@ export interface AppConfig {
   maxReplyChars: number;
   /** 自动回复频率上限（条/分钟）；0 = 不限制 */
   autoReplyRateLimitPerMinute: number;
+  /** 跨渠道回复汇报聚合窗口（秒）；0 = 逐条汇报 */
+  replyReportWindowSeconds: number;
   humanlikeTypingEnabled: boolean;
   humanlikeMsPerChar: number;
   humanlikeMinDelayMs: number;
@@ -143,6 +149,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 
   wechatNotifyTextLimit: 2000,
   wechatAllowAllMembers: false,
+  wechatNlEnabled: true,
+  wechatNlConfirmTtlSeconds: 120,
 
   xianyuBackend: 'mock',
   sessionBackend: 'memory',
@@ -154,6 +162,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   playbookInjectChars: 700,
   maxReplyChars: 200,
   autoReplyRateLimitPerMinute: 0,
+  replyReportWindowSeconds: 60,
   humanlikeTypingEnabled: true,
   humanlikeMsPerChar: 40,
   humanlikeMinDelayMs: 400,

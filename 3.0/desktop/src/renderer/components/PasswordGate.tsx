@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthSession, AuthStatus } from '../../shared/config';
 import { getDesktopAPI } from '../api/desktop';
 import { ipcErrorMessage } from '../api/errors';
+import Icon from './ui/Icon';
 
 interface PasswordGateProps {
   onUnlocked(session: AuthSession): void;
@@ -81,9 +82,7 @@ export default function PasswordGate({ onUnlocked }: PasswordGateProps) {
 
     setSubmitting(true);
     try {
-      const result = isSetup
-        ? await api.auth.setup(password)
-        : await api.auth.verify(password);
+      const result = isSetup ? await api.auth.setup(password) : await api.auth.verify(password);
       setPassword('');
       setConfirm('');
       if (result.ok) {
@@ -97,23 +96,26 @@ export default function PasswordGate({ onUnlocked }: PasswordGateProps) {
   };
 
   return (
-    <div className="mx-auto mt-12 max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-      <h1 className="text-lg font-semibold">
+    <div className="mx-auto mt-16 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-lift">
+      <span className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-brand-400">
+        <Icon name="lock" size={21} />
+      </span>
+      <h1 className="text-lg font-semibold text-slate-900">
         {isSetup ? '首次使用：设置管理密码' : '验证管理密码'}
       </h1>
-      <p className="mt-1 text-xs text-slate-500">
+      <p className="mt-1 text-xs leading-relaxed text-slate-500">
         {isSetup
           ? '用于保护 LLM API Key、QQ Bot 密钥与服务配置，密码至少 6 位。'
           : '验证通过后将授予 5 分钟临时访问权限，离开设置页自动锁定。'}
       </p>
 
       {status && status.retryAfterSeconds > 0 && !error && (
-        <p role="alert" className="mt-3 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">
+        <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
           {`已锁定，请 ${status.retryAfterSeconds} 秒后重试`}
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-3 rounded bg-rose-50 px-3 py-2 text-xs text-rose-700">
+        <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
           {error}
         </p>
       )}
@@ -124,7 +126,7 @@ export default function PasswordGate({ onUnlocked }: PasswordGateProps) {
           <input
             type="password"
             autoComplete={isSetup ? 'new-password' : 'current-password'}
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+            className="input mt-1"
             value={password}
             disabled={submitting}
             onChange={(e) => setPassword(e.target.value)}
@@ -136,21 +138,21 @@ export default function PasswordGate({ onUnlocked }: PasswordGateProps) {
             <input
               type="password"
               autoComplete="new-password"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+              className="input mt-1"
               value={confirm}
               disabled={submitting}
               onChange={(e) => setConfirm(e.target.value)}
             />
           </label>
         )}
-        <button
-          type="submit"
-          className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
-          disabled={submitting}
-        >
+        <button type="submit" className="btn btn-primary w-full" disabled={submitting}>
           {submitting ? '验证中…' : isSetup ? '保存密码并进入设置' : '进入设置'}
         </button>
       </form>
+      <p className="mt-4 flex items-center gap-1.5 text-[11px] text-slate-400">
+        <Icon name="shield" size={13} />
+        密码只保存在本机系统安全存储中，不会上传或写入配置文件。
+      </p>
     </div>
   );
 }

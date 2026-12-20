@@ -135,7 +135,7 @@ export default function BuyerRecordPanel({ buyerId, onClose }: BuyerRecordPanelP
   ];
 
   return (
-    <div className="flex h-full flex-col rounded-lg border border-slate-200 bg-white">
+    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
       <div className="flex items-start justify-between gap-2 border-b border-slate-100 px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -151,23 +151,19 @@ export default function BuyerRecordPanel({ buyerId, onClose }: BuyerRecordPanelP
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            className="text-xs text-slate-500 hover:text-slate-900 disabled:opacity-50"
+            className="btn btn-ghost btn-xs"
             disabled={loading}
             onClick={() => void load()}
           >
             {loading ? '加载中…' : '刷新'}
           </button>
-          <button
-            type="button"
-            className="rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-50"
-            onClick={onClose}
-          >
+          <button type="button" className="btn btn-secondary btn-xs" onClick={onClose}>
             关闭
           </button>
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1 border-b border-slate-100 px-3 pt-2" role="tablist">
+      <div className="flex flex-wrap gap-1 border-b border-slate-100 px-3 py-2" role="tablist">
         {tabs.map((item) => (
           <button
             key={item.id}
@@ -175,10 +171,10 @@ export default function BuyerRecordPanel({ buyerId, onClose }: BuyerRecordPanelP
             role="tab"
             aria-selected={tab === item.id}
             className={cn(
-              'border-b-2 px-2.5 py-1.5 text-xs',
+              'rounded-md px-2.5 py-1.5 text-xs transition-colors',
               tab === item.id
-                ? 'border-slate-900 font-medium text-slate-900'
-                : 'border-transparent text-slate-500 hover:text-slate-800',
+                ? 'bg-slate-900 font-medium text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800',
             )}
             onClick={() => setTab(item.id)}
           >
@@ -241,7 +237,9 @@ export default function BuyerRecordPanel({ buyerId, onClose }: BuyerRecordPanelP
                     </div>
                     <div className="mt-0.5 font-mono text-xs text-slate-500">{item.item_id}</div>
                     <div className="mt-1 flex items-center gap-2 text-xs text-slate-600">
-                      {item.price && <span className="font-medium text-rose-600">{item.price}</span>}
+                      {item.price && (
+                        <span className="font-medium text-rose-600">{item.price}</span>
+                      )}
                       {item.has_notes && (
                         <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700">
                           已录资料
@@ -372,7 +370,7 @@ export default function BuyerRecordPanel({ buyerId, onClose }: BuyerRecordPanelP
             <div className="mt-3 flex justify-end">
               <button
                 type="button"
-                className="rounded bg-slate-900 px-3 py-1 text-xs text-white hover:bg-slate-700"
+                className="btn btn-primary btn-xs"
                 onClick={() => setPreview(null)}
               >
                 关闭预览

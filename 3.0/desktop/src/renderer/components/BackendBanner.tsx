@@ -4,6 +4,8 @@ import { getDesktopAPI } from '../api/desktop';
 import { useBackendStore } from '../stores/backendStore';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
+import Button from './ui/Button';
+import Icon from './ui/Icon';
 
 /**
  * 后端状态横幅（AGENTS.md §9 / §11.2）：未就绪时明确提示并提供「重启后端」与「查看日志」，
@@ -38,28 +40,26 @@ export default function BackendBanner() {
     <div
       role="status"
       className={cn(
-        'flex items-center justify-between gap-4 border-b px-4 py-2 text-sm',
-        starting ? 'border-sky-200 bg-sky-50 text-sky-900' : 'border-rose-200 bg-rose-50 text-rose-900',
+        'flex items-center justify-between gap-4 border-b px-6 py-2 text-sm',
+        starting
+          ? 'border-sky-200 bg-sky-50 text-sky-900'
+          : 'border-rose-200 bg-rose-50 text-rose-900',
       )}
     >
-      <span>{starting ? status.message : `无法连接本地服务：${status.message}`}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <Icon name={starting ? 'clock' : 'alert'} size={15} />
+        <span className="truncate">
+          {starting ? status.message : `无法连接本地服务：${status.message}`}
+        </span>
+      </span>
       {!starting && (
-        <div className="flex gap-2">
-          <button
-            type="button"
-            className="rounded border border-current px-2 py-0.5 hover:bg-white/60"
-            onClick={() => void openLog()}
-          >
+        <div className="flex shrink-0 gap-2">
+          <Button size="sm" variant="secondary" onClick={() => void openLog()}>
             查看日志
-          </button>
-          <button
-            type="button"
-            className="rounded bg-rose-700 px-2 py-0.5 text-white hover:bg-rose-600 disabled:opacity-50"
-            disabled={restarting}
-            onClick={() => void restart()}
-          >
+          </Button>
+          <Button size="sm" variant="danger" loading={restarting} onClick={() => void restart()}>
             {restarting ? '重启中…' : '重启后端'}
-          </button>
+          </Button>
         </div>
       )}
     </div>

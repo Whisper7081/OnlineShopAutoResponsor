@@ -156,10 +156,6 @@ export interface WechatStatusResponse {
 }
 
 /** POST /api/wechat/logout */
-export interface WechatLogoutResponse {
-  ok: boolean;
-}
-
 /** GET /api/xianyu/status */
 export interface ChannelStatus {
   backend: string;

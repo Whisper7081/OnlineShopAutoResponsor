@@ -26,6 +26,9 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import PasswordGate from '../components/PasswordGate';
 import WechatSettingsForm, { type WechatSecretInputs } from '../components/WechatSettingsForm';
 import WecomSettingsForm, { type WecomSecretInputs } from '../components/WecomSettingsForm';
+import Button from '../components/ui/Button';
+import Icon, { type IconName } from '../components/ui/Icon';
+import PageHeader from '../components/ui/PageHeader';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 
@@ -40,6 +43,15 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'general', label: '通用配置' },
   { id: 'security', label: '安全' },
 ];
+
+const TAB_ICONS: Record<SettingsTab, IconName> = {
+  llm: 'spark',
+  qq: 'chat',
+  wecom: 'chat',
+  wechat: 'chat',
+  general: 'sliders',
+  security: 'lock',
+};
 
 const EMPTY_WECOM_SECRET_INPUTS: WecomSecretInputs = {
   botSecret: '',
@@ -101,9 +113,8 @@ export default function SettingsPage() {
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [llmProviderKeysInput, setLlmProviderKeysInput] = useState<Record<string, string>>({});
   const [qqBotSecretInput, setQqBotSecretInput] = useState('');
-  const [wecomSecretInputs, setWecomSecretInputs] = useState<WecomSecretInputs>(
-    EMPTY_WECOM_SECRET_INPUTS,
-  );
+  const [wecomSecretInputs, setWecomSecretInputs] =
+    useState<WecomSecretInputs>(EMPTY_WECOM_SECRET_INPUTS);
   const [wechatSecretInputs, setWechatSecretInputs] = useState<WechatSecretInputs>(
     EMPTY_WECHAT_SECRET_INPUTS,
   );
@@ -367,24 +378,28 @@ export default function SettingsPage() {
   const providerKeyFields = parseProviderKeyFields(config.llmProvidersJson);
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <header className="mb-4 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-semibold">系统设置</h1>
-          <p className="text-xs text-slate-500">
-            所有后端环境变量均在此配置，无需手改 .env；密钥经系统安全存储加密保存且不回显。
-          </p>
-        </div>
-        <button
-          type="button"
-          className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100"
-          onClick={() => lockOut('已锁定设置页')}
-        >
-          立即锁定
-        </button>
-      </header>
+    <div className="page-shell max-w-5xl">
+      <PageHeader
+        eyebrow="通道与配置"
+        title="系统设置"
+        description="所有后端环境变量均在此配置，无需手改 .env；密钥经系统安全存储加密保存且不回显。"
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<Icon name="lock" size={14} />}
+            onClick={() => lockOut('已锁定设置页')}
+          >
+            立即锁定
+          </Button>
+        }
+      />
 
-      <div className="mb-4 flex gap-1 border-b border-slate-200" role="tablist" aria-label="设置分组">
+      <div
+        className="mb-4 flex gap-1.5 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-card"
+        role="tablist"
+        aria-label="设置分组"
+      >
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -392,13 +407,14 @@ export default function SettingsPage() {
             role="tab"
             aria-selected={activeTab === tab.id}
             className={cn(
-              'border-b-2 px-4 py-2 text-sm',
+              'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm transition-colors',
               activeTab === tab.id
-                ? 'border-slate-900 font-medium text-slate-900'
-                : 'border-transparent text-slate-500 hover:text-slate-800',
+                ? 'bg-slate-900 font-medium text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
             )}
             onClick={() => setActiveTab(tab.id)}
           >
+            <Icon name={TAB_ICONS[tab.id]} size={15} />
             {tab.label}
           </button>
         ))}
@@ -407,13 +423,13 @@ export default function SettingsPage() {
       {loadingConfig ? (
         <p className="text-sm text-slate-500">正在加载配置…</p>
       ) : (
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="card p-5">
           {activeTab === 'llm' && (
             <div className="space-y-4">
               <label className="block text-xs text-slate-600">
                 LLM Base URL（LLM_BASE_URL）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   placeholder="例如 https://api.deepseek.com/v1"
                   value={config.llmBaseUrl}
                   onChange={(e) => setConfig({ ...config, llmBaseUrl: e.target.value })}
@@ -422,7 +438,7 @@ export default function SettingsPage() {
               <label className="block text-xs text-slate-600">
                 LLM Model（LLM_MODEL）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={config.llmModel}
                   onChange={(e) => setConfig({ ...config, llmModel: e.target.value })}
                 />
@@ -435,14 +451,14 @@ export default function SettingsPage() {
                 <input
                   type="password"
                   autoComplete="off"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   placeholder="留空表示不修改"
                   value={llmApiKeyInput}
                   onChange={(e) => setLlmApiKeyInput(e.target.value)}
                 />
               </label>
 
-              <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+              <details className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
                 <summary className="cursor-pointer text-xs font-medium text-slate-700">
                   高级选项（超时、附加参数与多供应商 JSON）
                 </summary>
@@ -454,7 +470,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={300}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                        className="input mt-1"
                         value={config.llmTimeoutSeconds}
                         onChange={(e) =>
                           setConfig({
@@ -467,7 +483,7 @@ export default function SettingsPage() {
                     <label className="block text-xs text-slate-600">
                       默认激活供应商（LLM_PROVIDER，多供应商时生效）
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                        className="input mt-1"
                         placeholder="留空按 priority 顺序选用"
                         value={config.llmProvider}
                         onChange={(e) => setConfig({ ...config, llmProvider: e.target.value })}
@@ -477,7 +493,7 @@ export default function SettingsPage() {
                   <label className="block text-xs text-slate-600">
                     厂商附加请求参数 JSON（LLM_EXTRA_BODY）
                     <input
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900"
+                      className="input mt-1 font-mono text-xs"
                       placeholder='{"thinking": {"type": "disabled"}}'
                       value={config.llmExtraBody}
                       onChange={(e) => setConfig({ ...config, llmExtraBody: e.target.value })}
@@ -487,7 +503,7 @@ export default function SettingsPage() {
                     多供应商配置 JSON 数组（LLM_PROVIDERS_JSON，留空使用上方单供应商）
                     <textarea
                       rows={3}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900"
+                      className="input mt-1 font-mono text-xs"
                       placeholder='[{"name":"deepseek","base_url":"...","model":"...","priority":1}]'
                       value={config.llmProvidersJson}
                       onChange={(e) => setConfig({ ...config, llmProvidersJson: e.target.value })}
@@ -497,12 +513,13 @@ export default function SettingsPage() {
               </details>
 
               {providerKeyFields.length > 0 && (
-                <div className="rounded-md border border-slate-200 p-3">
+                <div className="rounded-lg border border-slate-100 p-3">
                   <div className="mb-1 text-xs font-medium text-slate-700">
                     各供应商独立 API Key
                   </div>
                   <p className="mb-2 text-[11px] text-slate-500">
-                    按上方 JSON 中声明的 <code className="rounded bg-slate-100 px-1">api_key_env</code>{' '}
+                    按上方 JSON 中声明的{' '}
+                    <code className="rounded bg-slate-100 px-1">api_key_env</code>{' '}
                     分别加密保存，重启后端后作为同名环境变量注入；留空表示不修改。
                   </p>
                   <div className="space-y-2">
@@ -511,15 +528,13 @@ export default function SettingsPage() {
                         <span>
                           {field.name}
                           {field.model ? `（${field.model}）` : ''} · {field.envName}（状态：
-                          {secrets.llmProviderKeysConfigured?.[field.envName]
-                            ? '已配置'
-                            : '未配置'}
+                          {secrets.llmProviderKeysConfigured?.[field.envName] ? '已配置' : '未配置'}
                           ）
                         </span>
                         <input
                           type="password"
                           autoComplete="off"
-                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                          className="input mt-1"
                           placeholder="留空表示不修改"
                           value={llmProviderKeysInput[field.envName] ?? ''}
                           onChange={(e) =>
@@ -550,14 +565,12 @@ export default function SettingsPage() {
                           <span className="font-medium">{p.name}</span>
                           <span className="ml-2 text-xs text-slate-500">{p.model}</span>
                           {p.failures > 0 && (
-                            <span className="ml-2 text-xs text-rose-600">
-                              失败 {p.failures} 次
-                            </span>
+                            <span className="ml-2 text-xs text-rose-600">失败 {p.failures} 次</span>
                           )}
                         </div>
                         <button
                           type="button"
-                          className="rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50 disabled:opacity-50"
+                          className="btn btn-secondary btn-xs"
                           disabled={p.active}
                           onClick={() => void handleSwitchProvider(p.name)}
                         >
@@ -576,7 +589,7 @@ export default function SettingsPage() {
               <label className="block text-xs text-slate-600">
                 QQ Bot AppID（QQ_BOT_APPID）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={config.qqBotAppId}
                   onChange={(e) => setConfig({ ...config, qqBotAppId: e.target.value })}
                 />
@@ -589,7 +602,7 @@ export default function SettingsPage() {
                 <input
                   type="password"
                   autoComplete="off"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   placeholder="留空表示不修改；AppSecret 同时用于取 access_token 与回调签名"
                   value={qqBotSecretInput}
                   onChange={(e) => setQqBotSecretInput(e.target.value)}
@@ -598,7 +611,7 @@ export default function SettingsPage() {
               <label className="block text-xs text-slate-600">
                 QQ 目标群 openid（QQ_TARGET_GROUP_OPENID）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={config.qqTargetGroupOpenid}
                   onChange={(e) => setConfig({ ...config, qqTargetGroupOpenid: e.target.value })}
                 />
@@ -616,7 +629,7 @@ export default function SettingsPage() {
               <label className="block text-xs text-slate-600">
                 管理员白名单（QQ_ADMIN_USER_IDS，关闭上方免白名单时生效）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400"
+                  className="input mt-1 disabled:bg-slate-50 disabled:text-slate-400"
                   disabled={config.qqAllowAllGroupMembers}
                   value={config.qqAdminUserIds}
                   onChange={(e) => setConfig({ ...config, qqAdminUserIds: e.target.value })}
@@ -660,7 +673,7 @@ export default function SettingsPage() {
                 </label>
               </div>
 
-              <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+              <details className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
                 <summary className="cursor-pointer text-xs font-medium text-slate-700">
                   高级选项（接口地址、WS 参数与限流）
                 </summary>
@@ -669,7 +682,7 @@ export default function SettingsPage() {
                     <label className="block text-xs text-slate-600">
                       QQ API 域名（QQ_API_BASE）
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqApiBase}
                         onChange={(e) => setConfig({ ...config, qqApiBase: e.target.value })}
                       />
@@ -677,7 +690,7 @@ export default function SettingsPage() {
                     <label className="block text-xs text-slate-600">
                       QQ 鉴权地址（QQ_TOKEN_URL）
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqTokenUrl}
                         onChange={(e) => setConfig({ ...config, qqTokenUrl: e.target.value })}
                       />
@@ -687,7 +700,7 @@ export default function SettingsPage() {
                     <label className="block text-xs text-slate-600">
                       WebSocket 网关地址（QQ_WS_URL）
                       <input
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqWsUrl}
                         onChange={(e) => setConfig({ ...config, qqWsUrl: e.target.value })}
                       />
@@ -696,7 +709,7 @@ export default function SettingsPage() {
                       WS 订阅 Intents（QQ_WS_INTENTS）
                       <input
                         type="number"
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqWsIntents}
                         onChange={(e) =>
                           setConfig({ ...config, qqWsIntents: Number(e.target.value) || 0 })
@@ -711,7 +724,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={3}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqMaxSendAttempts}
                         onChange={(e) =>
                           setConfig({
@@ -727,7 +740,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={120}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqSendTimeoutSeconds}
                         onChange={(e) =>
                           setConfig({
@@ -743,7 +756,7 @@ export default function SettingsPage() {
                         type="number"
                         min={50}
                         max={4000}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqNotifyTextLimit}
                         onChange={(e) =>
                           setConfig({
@@ -761,7 +774,7 @@ export default function SettingsPage() {
                         type="number"
                         min={10}
                         max={3600}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqNlConfirmTtlSeconds}
                         onChange={(e) =>
                           setConfig({
@@ -777,7 +790,7 @@ export default function SettingsPage() {
                         type="number"
                         min={50}
                         max={2000}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqChatMaxChars}
                         onChange={(e) =>
                           setConfig({
@@ -793,7 +806,7 @@ export default function SettingsPage() {
                         type="number"
                         min={0}
                         max={300}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqChatMinIntervalSeconds}
                         onChange={(e) =>
                           setConfig({
@@ -809,7 +822,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={300}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.qqChatGroupPerMinute}
                         onChange={(e) =>
                           setConfig({
@@ -826,7 +839,7 @@ export default function SettingsPage() {
               <div className="flex items-center gap-3 border-t border-slate-100 pt-3">
                 <button
                   type="button"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-50"
+                  className="btn btn-secondary"
                   disabled={testingQq}
                   onClick={() => void handleTestQq()}
                 >
@@ -885,7 +898,7 @@ export default function SettingsPage() {
                 <label className="block text-xs text-slate-600">
                   闲鱼通道（XIANYU_BACKEND）
                   <select
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                    className="input mt-1"
                     value={config.xianyuBackend}
                     onChange={(e) =>
                       setConfig({
@@ -901,7 +914,7 @@ export default function SettingsPage() {
                 <label className="block text-xs text-slate-600">
                   会话存储后端（SESSION_BACKEND）
                   <select
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                    className="input mt-1"
                     value={config.sessionBackend}
                     onChange={(e) =>
                       setConfig({
@@ -919,7 +932,7 @@ export default function SettingsPage() {
               <label className="block text-xs text-slate-600">
                 Redis URL（REDIS_URL，选择 redis 时生效）
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400"
+                  className="input mt-1 disabled:bg-slate-50 disabled:text-slate-400"
                   disabled={config.sessionBackend !== 'redis'}
                   value={config.redisUrl}
                   onChange={(e) => setConfig({ ...config, redisUrl: e.target.value })}
@@ -930,7 +943,7 @@ export default function SettingsPage() {
                 <label className="block text-xs text-slate-600">
                   每日总结触发时间（HH:MM，DAILY_SUMMARY_AT）
                   <input
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                    className="input mt-1"
                     value={config.dailySummaryAt}
                     onChange={(e) => setConfig({ ...config, dailySummaryAt: e.target.value })}
                   />
@@ -941,7 +954,7 @@ export default function SettingsPage() {
                     type="number"
                     min={20}
                     max={2000}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                    className="input mt-1"
                     value={config.maxReplyChars}
                     onChange={(e) =>
                       setConfig({ ...config, maxReplyChars: Number(e.target.value) || 200 })
@@ -971,7 +984,7 @@ export default function SettingsPage() {
                 </label>
               </div>
 
-              <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+              <details className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
                 <summary className="cursor-pointer text-xs font-medium text-slate-700">
                   高级选项（上下文、话术库、拟人化节奏与自定义路径）
                 </summary>
@@ -983,7 +996,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={100}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.sessionHistoryLimit}
                         onChange={(e) =>
                           setConfig({
@@ -999,7 +1012,7 @@ export default function SettingsPage() {
                         type="number"
                         min={1}
                         max={500}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.playbookMaxEntries}
                         onChange={(e) =>
                           setConfig({
@@ -1015,7 +1028,7 @@ export default function SettingsPage() {
                         type="number"
                         min={100}
                         max={5000}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.playbookInjectChars}
                         onChange={(e) =>
                           setConfig({
@@ -1033,7 +1046,7 @@ export default function SettingsPage() {
                         type="number"
                         min={0}
                         max={500}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.humanlikeMsPerChar}
                         onChange={(e) =>
                           setConfig({
@@ -1049,7 +1062,7 @@ export default function SettingsPage() {
                         type="number"
                         min={0}
                         max={10000}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.humanlikeMinDelayMs}
                         onChange={(e) =>
                           setConfig({
@@ -1065,7 +1078,7 @@ export default function SettingsPage() {
                         type="number"
                         min={0}
                         max={30000}
-                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        className="input input-sm mt-1"
                         value={config.humanlikeMaxDelayMs}
                         onChange={(e) =>
                           setConfig({
@@ -1079,7 +1092,7 @@ export default function SettingsPage() {
                   <label className="block text-xs text-slate-600">
                     回复规则路径（REPLY_RULES_PATH，留空使用默认）
                     <input
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      className="input input-sm mt-1"
                       placeholder="留空自动使用默认路径"
                       value={config.replyRulesPath}
                       onChange={(e) => setConfig({ ...config, replyRulesPath: e.target.value })}
@@ -1088,7 +1101,7 @@ export default function SettingsPage() {
                   <label className="block text-xs text-slate-600">
                     审计日志路径（AUDIT_LOG_PATH，留空使用默认）
                     <input
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      className="input input-sm mt-1"
                       placeholder="留空自动使用默认路径"
                       value={config.auditLogPath}
                       onChange={(e) => setConfig({ ...config, auditLogPath: e.target.value })}
@@ -1097,7 +1110,7 @@ export default function SettingsPage() {
                   <label className="block text-xs text-slate-600">
                     学习数据目录（LEARNING_DATA_DIR，留空使用默认）
                     <input
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      className="input input-sm mt-1"
                       placeholder="留空自动使用默认路径"
                       value={config.learningDataDir}
                       onChange={(e) => setConfig({ ...config, learningDataDir: e.target.value })}
@@ -1109,7 +1122,7 @@ export default function SettingsPage() {
                       type="number"
                       min={0}
                       max={720}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      className="input input-sm mt-1"
                       value={config.xianyuCookieTtlHours}
                       onChange={(e) =>
                         setConfig({
@@ -1122,7 +1135,7 @@ export default function SettingsPage() {
                 </div>
               </details>
 
-              <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
+              <div className="space-y-2 rounded-lg border border-slate-100 bg-slate-50/60 p-3">
                 <div className="text-xs font-medium text-slate-700">
                   鱼小铺看板抓取（P3 · @experimental · 只读）
                 </div>
@@ -1130,16 +1143,14 @@ export default function SettingsPage() {
                   <input
                     type="checkbox"
                     checked={config.dashboardEnabled}
-                    onChange={(e) =>
-                      setConfig({ ...config, dashboardEnabled: e.target.checked })
-                    }
+                    onChange={(e) => setConfig({ ...config, dashboardEnabled: e.target.checked })}
                   />
                   <span>启用看板抓取（DASHBOARD_ENABLED）</span>
                 </label>
                 <label className="block text-xs text-slate-600">
                   看板地址（DASHBOARD_URL）
                   <input
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    className="input input-sm mt-1"
                     placeholder="https://... 鱼小铺数据看板地址"
                     value={config.dashboardUrl}
                     onChange={(e) => setConfig({ ...config, dashboardUrl: e.target.value })}
@@ -1152,7 +1163,7 @@ export default function SettingsPage() {
                       type="number"
                       min={5}
                       max={300}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      className="input input-sm mt-1"
                       value={config.dashboardTimeoutSeconds}
                       onChange={(e) =>
                         setConfig({
@@ -1174,9 +1185,31 @@ export default function SettingsPage() {
                   </label>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  独立进程运行，优先使用系统 Edge/Chrome；数值为抓取值，不是闲鱼官方 API 数据，也不驱动自动决策。
+                  独立进程运行，优先使用系统 Edge/Chrome；数值为抓取值，不是闲鱼官方 API
+                  数据，也不驱动自动决策。
                 </p>
               </div>
+
+              <label className="block text-xs text-slate-600">
+                跨渠道回复汇报聚合窗口（秒，0 = 逐条汇报）
+                <input
+                  type="number"
+                  min={0}
+                  max={3600}
+                  className="input mt-1"
+                  value={config.replyReportWindowSeconds}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      replyReportWindowSeconds: Number(e.target.value) || 0,
+                    })
+                  }
+                />
+                <span className="mt-1 block text-[11px] text-slate-400">
+                  窗口内的人工回复合并成一条 QQ 群汇报，避免占用机器人主动消息额度；0
+                  表示每条单独汇报。
+                </span>
+              </label>
 
               <label className="block text-xs text-slate-600">
                 自动回复频率上限（条/分钟，0 = 不限制）
@@ -1184,7 +1217,7 @@ export default function SettingsPage() {
                   type="number"
                   min={0}
                   max={600}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={config.autoReplyRateLimitPerMinute}
                   onChange={(e) =>
                     setConfig({
@@ -1207,7 +1240,7 @@ export default function SettingsPage() {
                 <input
                   type="password"
                   autoComplete="current-password"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={currentPwd}
                   disabled={changingPwd}
                   onChange={(e) => setCurrentPwd(e.target.value)}
@@ -1218,7 +1251,7 @@ export default function SettingsPage() {
                 <input
                   type="password"
                   autoComplete="new-password"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={newPwd}
                   disabled={changingPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
@@ -1229,17 +1262,13 @@ export default function SettingsPage() {
                 <input
                   type="password"
                   autoComplete="new-password"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                  className="input mt-1"
                   value={confirmPwd}
                   disabled={changingPwd}
                   onChange={(e) => setConfirmPwd(e.target.value)}
                 />
               </label>
-              <button
-                type="submit"
-                className="rounded-md bg-slate-900 px-4 py-1.5 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
-                disabled={changingPwd}
-              >
+              <button type="submit" className="btn btn-primary" disabled={changingPwd}>
                 {changingPwd ? '保存中…' : '更新管理密码'}
               </button>
             </form>
@@ -1249,7 +1278,7 @@ export default function SettingsPage() {
             <div className="mt-6 flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-sm text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                className="btn btn-secondary"
                 disabled={saving}
                 onClick={() => setSaveMode('save')}
               >
@@ -1257,7 +1286,7 @@ export default function SettingsPage() {
               </button>
               <button
                 type="button"
-                className="rounded-md bg-slate-900 px-4 py-1.5 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
+                className="btn btn-primary"
                 disabled={saving}
                 onClick={() => setSaveMode('save-and-restart')}
               >

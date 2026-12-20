@@ -83,6 +83,7 @@ const BOOL_KEYS = [
   'wecomChatEnabled',
   'wecomChatContextEnabled',
   'wechatAllowAllMembers',
+  'wechatNlEnabled',
   'learningEnabled',
   'humanlikeTypingEnabled',
   'dashboardEnabled',
@@ -108,6 +109,8 @@ const NUMBER_RULES = {
   wecomChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
   wecomChatGroupPerMinute: { min: 1, max: 300, integer: true },
   wechatNotifyTextLimit: { min: 50, max: 4000, integer: true },
+  wechatNlConfirmTtlSeconds: { min: 10, max: 3600, integer: false },
+  replyReportWindowSeconds: { min: 0, max: 3600, integer: false },
   sessionHistoryLimit: { min: 1, max: 100, integer: true },
   playbookMaxEntries: { min: 1, max: 500, integer: true },
   playbookInjectChars: { min: 100, max: 5000, integer: true },
@@ -186,7 +189,10 @@ export class ConfigStore {
       }
     }
     if (payload.secrets?.llmProviderKeys !== undefined) {
-      const providerKeys = validateProviderKeys(payload.secrets.llmProviderKeys, nextConfig.llmProvidersJson);
+      const providerKeys = validateProviderKeys(
+        payload.secrets.llmProviderKeys,
+        nextConfig.llmProvidersJson,
+      );
       if (Object.keys(providerKeys).length > 0) {
         secrets.llmProviderKeys = {
           ...(secrets.llmProviderKeys ?? {}),
@@ -261,6 +267,9 @@ export class ConfigStore {
       WECOM_CHAT_GROUP_PER_MINUTE: String(cfg.wecomChatGroupPerMinute),
       WECHAT_NOTIFY_TEXT_LIMIT: String(cfg.wechatNotifyTextLimit),
       WECHAT_ALLOW_ALL_MEMBERS: String(cfg.wechatAllowAllMembers),
+      WECHAT_NL_ENABLED: String(cfg.wechatNlEnabled),
+      WECHAT_NL_CONFIRM_TTL_SECONDS: String(cfg.wechatNlConfirmTtlSeconds),
+      REPLY_REPORT_WINDOW_SECONDS: String(cfg.replyReportWindowSeconds),
       XIANYU_BACKEND: cfg.xianyuBackend,
       SESSION_BACKEND: cfg.sessionBackend,
       SESSION_HISTORY_LIMIT: String(cfg.sessionHistoryLimit),
@@ -346,7 +355,8 @@ export class ConfigStore {
           typeof raw.wechatNotifyTargets === 'string' ? raw.wechatNotifyTargets : undefined,
         wechatAdminUserIds:
           typeof raw.wechatAdminUserIds === 'string' ? raw.wechatAdminUserIds : undefined,
-        adminPasswordHash: typeof raw.adminPasswordHash === 'string' ? raw.adminPasswordHash : undefined,
+        adminPasswordHash:
+          typeof raw.adminPasswordHash === 'string' ? raw.adminPasswordHash : undefined,
         ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeys: providerKeys } : {}),
       };
     } catch {
@@ -601,7 +611,11 @@ function validateWechatConfiguration(config: AppConfig, secrets: EncryptedSecret
     }
     const kind = item.slice(0, separator).trim().toLowerCase();
     const value = item.slice(separator + 1).trim();
-    if ((kind !== 'room' && kind !== 'group' && kind !== 'contact') || !value || value.length > 128) {
+    if (
+      (kind !== 'room' && kind !== 'group' && kind !== 'contact') ||
+      !value ||
+      value.length > 128
+    ) {
       throw new ConfigValidationError(
         '个人微信通知目标格式错误，仅支持 room、group 或 contact 且目标不能为空或过长',
       );

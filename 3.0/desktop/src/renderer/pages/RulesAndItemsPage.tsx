@@ -16,8 +16,25 @@ import {
 } from '../api/rules';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ItemKnowledgeBoard from '../components/ItemKnowledgeBoard';
+import Button from '../components/ui/Button';
+import Card from '../components/ui/Card';
+import EmptyState from '../components/ui/EmptyState';
+import Icon from '../components/ui/Icon';
+import PageHeader from '../components/ui/PageHeader';
 import { toast } from '../stores/toastStore';
 import { formatTime } from '../utils/format';
+
+const HEALTH_FIELDS: Array<{
+  key: 'xianyu_backend' | 'session_backend' | 'llm_active' | 'qq_configured' | 'learning_enabled';
+  label: string;
+  mono?: boolean;
+}> = [
+  { key: 'xianyu_backend', label: '闲鱼通道', mono: true },
+  { key: 'session_backend', label: '会话存储', mono: true },
+  { key: 'llm_active', label: '激活模型', mono: true },
+  { key: 'qq_configured', label: 'QQ 通知' },
+  { key: 'learning_enabled', label: '本地学习' },
+];
 
 /**
  * 页面 5：商品信息与规则管理（AGENTS.md §11.5）
@@ -136,68 +153,77 @@ export default function RulesAndItemsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      <header>
-        <h1 className="text-lg font-semibold">商品信息与规则管理</h1>
-        <p className="text-xs text-slate-500">
-          热重载 <code className="rounded bg-slate-100 px-1">agent/reply-rules.md</code>{' '}
-          并查看版本记录；按商品 ID 只读查询通道返回的商品详情。
-        </p>
-      </header>
+    <div className="page-shell max-w-5xl">
+      <PageHeader
+        eyebrow="商品与规则"
+        title="商品信息与规则管理"
+        description="热重载 agent/reply-rules.md 并查看版本记录；按商品 ID 只读查询通道返回的商品详情。"
+      />
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-800">客服回复规则</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              当前规则 SHA-256：
-              <span className="ml-1 font-mono text-slate-800">
-                {health?.rules_sha256 ?? (loadingHealth ? '加载中…' : '—')}
-              </span>
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              disabled={loadingHealth}
+      <Card
+        title="客服回复规则"
+        description={
+          <span>
+            当前规则 SHA-256：
+            <span className="ml-1 font-mono text-slate-700">
+              {health?.rules_sha256 ?? (loadingHealth ? '加载中…' : '—')}
+            </span>
+          </span>
+        }
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Icon name="refresh" size={14} />}
+              loading={loadingHealth}
               onClick={() => void loadHealth()}
             >
               刷新
-            </button>
-            <button
-              type="button"
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-xs text-white hover:bg-slate-700 disabled:opacity-50"
-              disabled={reloading}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={reloading}
               onClick={() => setConfirmReload(true)}
             >
               {reloading ? '重载中…' : '重新加载规则'}
-            </button>
-          </div>
-        </div>
-
+            </Button>
+          </>
+        }
+      >
         {health && (
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs sm:grid-cols-5">
-            <div className="rounded bg-slate-50 p-2.5">
-              <div className="text-slate-500">闲鱼通道</div>
-              <div className="mt-0.5 font-mono text-slate-800">{health.xianyu_backend}</div>
-            </div>
-            <div className="rounded bg-slate-50 p-2.5">
-              <div className="text-slate-500">会话存储</div>
-              <div className="mt-0.5 font-mono text-slate-800">{health.session_backend}</div>
-            </div>
-            <div className="rounded bg-slate-50 p-2.5">
-              <div className="text-slate-500">激活模型</div>
-              <div className="mt-0.5 font-mono text-slate-800">{health.llm_active}</div>
-            </div>
-            <div className="rounded bg-slate-50 p-2.5">
-              <div className="text-slate-500">QQ 通知</div>
-              <div className="mt-0.5 text-slate-800">{health.qq_configured ? '已配置' : '未配置'}</div>
-            </div>
-            <div className="rounded bg-slate-50 p-2.5">
-              <div className="text-slate-500">本地学习</div>
-              <div className="mt-0.5 text-slate-800">{health.learning_enabled ? '已开启' : '未开启'}</div>
-            </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            {HEALTH_FIELDS.map((field) => {
+              const value = health[field.key];
+              const display =
+                typeof value === 'boolean'
+                  ? field.key === 'learning_enabled'
+                    ? value
+                      ? '已开启'
+                      : '未开启'
+                    : value
+                      ? '已配置'
+                      : '未配置'
+                  : String(value ?? '—');
+              return (
+                <div
+                  key={field.key}
+                  className="rounded-lg border border-slate-100 bg-slate-50/70 p-2.5"
+                >
+                  <div className="text-[11px] text-slate-500">{field.label}</div>
+                  <div
+                    className={
+                      field.mono
+                        ? 'mt-0.5 truncate font-mono text-xs text-slate-800'
+                        : 'mt-0.5 truncate text-xs text-slate-800'
+                    }
+                  >
+                    {display}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -208,7 +234,7 @@ export default function RulesAndItemsPage() {
               {history.map((entry, idx) => (
                 <li
                   key={`${entry.loaded_at}-${idx}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-3 py-1.5"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-1.5"
                 >
                   <span className="font-mono text-slate-800">{entry.sha256}</span>
                   <span className="text-slate-500">{formatTime(entry.loaded_at)}</span>
@@ -217,41 +243,43 @@ export default function RulesAndItemsPage() {
             </ul>
           </div>
         )}
-      </section>
+      </Card>
 
-      <ItemKnowledgeBoard />
+      <div className="mt-4">
+        <ItemKnowledgeBoard />
+      </div>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <h2 className="text-sm font-semibold text-slate-800">商品详情快速查询（只读）</h2>
-        <form className="mt-3 flex gap-2" onSubmit={(e) => void handleSearchItem(e)}>
+      <Card
+        className="mt-4"
+        title="商品详情快速查询（只读）"
+        description="直接读取通道返回值；拿不到时明确提示，不编造商品属性。"
+      >
+        <form className="flex gap-2" onSubmit={(e) => void handleSearchItem(e)}>
           <label className="sr-only" htmlFor="item-id-input">
             商品 ID
           </label>
           <input
             id="item-id-input"
-            className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+            className="input flex-1"
             placeholder="输入闲鱼商品 ID"
             value={itemIdInput}
             maxLength={100}
             onChange={(e) => setItemIdInput(e.target.value)}
           />
-          <button
-            type="submit"
-            className="rounded-md bg-slate-900 px-4 py-1.5 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
-            disabled={searchingItem}
-          >
+          <Button type="submit" variant="primary" loading={searchingItem}>
             {searchingItem ? '查询中…' : '查询商品'}
-          </button>
+          </Button>
         </form>
 
         {itemNotFound && (
-          <p className="mt-4 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <p className="mt-4 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            <Icon name="alert" size={14} className="mt-0.5" />
             未找到该商品或当前通道无法获取（不编造商品属性）。
           </p>
         )}
 
         {item && (
-          <div className="mt-4 space-y-3 rounded-md border border-slate-200 bg-slate-50 p-4 text-sm">
+          <div className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 text-sm">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="font-semibold text-slate-900">{item.title || '（无标题）'}</div>
               <div className="font-mono text-xs text-slate-500">ID: {item.item_id}</div>
@@ -261,7 +289,7 @@ export default function RulesAndItemsPage() {
               <span>成色：{item.condition || '—'}</span>
             </div>
             {item.description && (
-              <p className="whitespace-pre-wrap rounded bg-white p-3 text-xs text-slate-700">
+              <p className="whitespace-pre-wrap rounded-md bg-white p-3 text-xs leading-relaxed text-slate-700">
                 {item.description}
               </p>
             )}
@@ -270,7 +298,7 @@ export default function RulesAndItemsPage() {
                 {Object.entries(item.attributes).map(([k, v]) => (
                   <span
                     key={k}
-                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700"
+                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700"
                   >
                     {k}：{v}
                   </span>
@@ -282,25 +310,21 @@ export default function RulesAndItemsPage() {
             )}
           </div>
         )}
-      </section>
+      </Card>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-800">高频问题与规则缺口（监控聚合）</h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              从本地互动流水统计买家常问问题，反挖回复规则与商品详情的覆盖缺口。
-            </p>
-          </div>
-        </div>
+      <Card
+        className="mt-4"
+        title="高频问题与规则缺口（监控聚合）"
+        description="从本地互动流水统计买家常问问题，反挖回复规则与商品详情的覆盖缺口。"
+      >
         <form
-          className="mt-3 flex flex-wrap items-end gap-2"
+          className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => void handleAnalyzeQuestions(e)}
         >
           <label className="flex flex-col text-xs text-slate-600">
             统计窗口
             <select
-              className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+              className="input mt-1 w-36"
               value={monitorDays}
               onChange={(e) => setMonitorDays(Number(e.target.value))}
             >
@@ -312,24 +336,20 @@ export default function RulesAndItemsPage() {
           <label className="flex flex-1 flex-col text-xs text-slate-600">
             对比商品 ID（可选，检查商品详情是否覆盖）
             <input
-              className="mt-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+              className="input mt-1"
               placeholder="留空仅检查回复规则覆盖情况"
               value={monitorItemId}
               maxLength={100}
               onChange={(e) => setMonitorItemId(e.target.value)}
             />
           </label>
-          <button
-            type="submit"
-            className="rounded-md bg-slate-900 px-4 py-1.5 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
-            disabled={loadingMonitor}
-          >
+          <Button type="submit" variant="primary" loading={loadingMonitor}>
             {loadingMonitor ? '分析中…' : '分析高频问题'}
-          </button>
+          </Button>
         </form>
 
         {monitorDisabled && (
-          <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
             需先在「系统设置 → 通用配置」开启本地学习模块并重启后端后，才能聚合高频问题。
           </p>
         )}
@@ -341,14 +361,12 @@ export default function RulesAndItemsPage() {
               <span>提问消息：{monitorReport.question_messages} 条</span>
               <span>发现缺口：{monitorReport.gaps.length} 项</span>
               {monitorReport.item_id && (
-                <span>
-                  对比商品：{monitorReport.item_found ? '已获取详情' : '未找到该商品'}
-                </span>
+                <span>对比商品：{monitorReport.item_found ? '已获取详情' : '未找到该商品'}</span>
               )}
             </div>
 
             {monitorReport.gaps.length > 0 && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
                 <div className="mb-1.5 text-xs font-medium text-amber-900">
                   建议补充到回复规则 / 商品详情的主题缺口
                 </div>
@@ -356,7 +374,7 @@ export default function RulesAndItemsPage() {
                   {monitorReport.gaps.map((gap) => (
                     <span
                       key={gap.topic}
-                      className="rounded bg-white px-2 py-0.5 text-xs text-amber-900 shadow-sm"
+                      className="rounded-md bg-white px-2 py-0.5 text-xs text-amber-900 shadow-sm"
                     >
                       {gap.topic}（{gap.question_count} 次
                       {!gap.rules_covered ? ' · 规则未覆盖' : ''}
@@ -368,9 +386,9 @@ export default function RulesAndItemsPage() {
             )}
 
             {monitorReport.questions.length > 0 ? (
-              <div className="overflow-auto rounded-md border border-slate-200">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500">
+              <div className="overflow-auto rounded-lg border border-slate-200">
+                <table className="data-table text-xs">
+                  <thead>
                     <tr>
                       <th className="px-3 py-2">高频问题</th>
                       <th className="px-3 py-2">次数</th>
@@ -380,7 +398,7 @@ export default function RulesAndItemsPage() {
                   </thead>
                   <tbody>
                     {monitorReport.questions.map((q, idx) => (
-                      <tr key={`${q.question}-${idx}`} className="border-t border-slate-100">
+                      <tr key={`${q.question}-${idx}`}>
                         <td className="px-3 py-2 text-slate-800">{q.question}</td>
                         <td className="px-3 py-2">{q.count}</td>
                         <td className="px-3 py-2">{q.buyer_count}</td>
@@ -393,40 +411,39 @@ export default function RulesAndItemsPage() {
                 </table>
               </div>
             ) : (
-              <p className="text-xs text-slate-400">该时间窗口内暂无高频提问记录。</p>
+              <EmptyState
+                icon="chat"
+                title="该时间窗口内暂无高频提问记录"
+                description="产生更多真实会话后再分析，结果会更准确。"
+              />
             )}
           </div>
         )}
-      </section>
+      </Card>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-800">
-              鱼小铺看板（P3 · 只读抓取，@experimental）
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              独立进程抓取看板页面，数值为抓取值，不是闲鱼官方 API 数据，也不驱动任何自动决策。
-            </p>
-          </div>
-          <button
-            type="button"
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            disabled={loadingDashboard}
+      <Card
+        className="mt-4"
+        title="鱼小铺看板（P3 · 只读抓取，@experimental）"
+        description="独立进程抓取看板页面，数值为抓取值，不是闲鱼官方 API 数据，也不驱动任何自动决策。"
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={loadingDashboard}
             onClick={() => void handleLoadDashboard()}
           >
             {loadingDashboard ? '抓取中…' : '读取看板'}
-          </button>
-        </div>
-
+          </Button>
+        }
+      >
         {dashboard && !dashboard.ok && (
-          <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
             未获取到看板数据：{dashboard.error || '未知原因'}（{dashboard.note}）
           </p>
         )}
 
         {dashboard && dashboard.ok && (
-          <div className="mt-4 space-y-3">
+          <div className="space-y-3">
             <div className="flex flex-wrap gap-4 text-xs text-slate-500">
               <span>标题：{dashboard.title || '—'}</span>
               <span>抓取时间：{formatTime(dashboard.fetched_at)}</span>
@@ -437,7 +454,7 @@ export default function RulesAndItemsPage() {
                 {dashboard.metrics.map((metric) => (
                   <div
                     key={metric.label}
-                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5"
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
                   >
                     <div className="text-[11px] text-slate-500">{metric.label}</div>
                     <div className="font-mono text-sm text-slate-900">{metric.value}</div>
@@ -451,13 +468,18 @@ export default function RulesAndItemsPage() {
               </p>
             )}
             {dashboard.text_excerpt && (
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs text-slate-600">
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
                 {dashboard.text_excerpt}
               </pre>
             )}
           </div>
         )}
-      </section>
+        {!dashboard && (
+          <p className="text-xs text-slate-500">
+            需要时再读取：抓取在独立子进程执行，不影响主链路。
+          </p>
+        )}
+      </Card>
 
       <ConfirmDialog
         open={confirmReload}
