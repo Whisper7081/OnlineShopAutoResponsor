@@ -103,16 +103,20 @@ export default function Layout() {
         跳到主要内容
       </button>
 
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white">
-        <div className="flex items-center gap-2.5 px-5 pb-4 pt-6">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-ink text-brand-400 shadow-sm">
-            <Icon name="chat" size={19} />
+      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/80 bg-white">
+        <div className="flex items-center gap-3 px-5 pb-4 pt-6">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 text-white shadow-sm ring-1 ring-inset ring-white/20">
+            <Icon name="chat" size={18} strokeWidth={1.9} />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold tracking-tight text-slate-900">
+            <div className="truncate text-sm font-semibold tracking-tight text-ink">
               {APP_TITLE}
             </div>
-            <div className="text-[11px] text-slate-400">本地运营台 · 3.0</div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span>本地运营台</span>
+              <span className="inline-block h-1 w-1 rounded-full bg-brand-400" aria-hidden="true" />
+              <span className="font-medium text-brand-600">3.0</span>
+            </div>
           </div>
         </div>
 
@@ -122,10 +126,14 @@ export default function Layout() {
               <div className="px-2.5 pb-1.5 pt-2 text-[11px] font-medium text-slate-400">
                 {group.title}
               </div>
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 {group.items.map((item) => (
                   <NavLink key={item.to} to={item.to} className="nav-item">
-                    <Icon name={item.icon} size={17} className="nav-icon text-slate-400" />
+                    <Icon
+                      name={item.icon}
+                      size={17}
+                      className="nav-icon text-slate-400 transition-colors"
+                    />
                     <span className="truncate">{item.label}</span>
                   </NavLink>
                 ))}

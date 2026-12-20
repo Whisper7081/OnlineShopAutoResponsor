@@ -46,11 +46,20 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
   llm: 'spark',
-  qq: 'chat',
-  wecom: 'chat',
-  wechat: 'chat',
+  qq: 'qq',
+  wecom: 'wecom',
+  wechat: 'wechat',
   general: 'sliders',
-  security: 'lock',
+  security: 'shieldLock',
+};
+
+const TAB_ICON_COLORS: Record<SettingsTab, { idle: string; active: string }> = {
+  llm: { idle: 'text-violet-500', active: 'text-violet-600' },
+  qq: { idle: 'text-sky-500', active: 'text-sky-600' },
+  wecom: { idle: 'text-blue-500', active: 'text-blue-600' },
+  wechat: { idle: 'text-emerald-500', active: 'text-emerald-600' },
+  general: { idle: 'text-amber-500', active: 'text-amber-600' },
+  security: { idle: 'text-rose-500', active: 'text-rose-600' },
 };
 
 const EMPTY_WECOM_SECRET_INPUTS: WecomSecretInputs = {
@@ -396,34 +405,41 @@ export default function SettingsPage() {
       />
 
       <div
-        className="mb-4 flex gap-1.5 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-card"
+        className="mb-4 flex shrink-0 gap-1 overflow-x-auto rounded-2xl border border-slate-200/80 bg-white/90 p-1.5 shadow-card"
         role="tablist"
         aria-label="设置分组"
       >
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            className={cn(
-              'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm transition-colors',
-              activeTab === tab.id
-                ? 'bg-slate-900 font-medium text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-            )}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            <Icon name={TAB_ICONS[tab.id]} size={15} />
-            {tab.label}
-          </button>
-        ))}
+        {TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              className={cn(
+                'flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm transition-all duration-150',
+                selected
+                  ? 'bg-accent-50 font-medium text-accent-700 shadow-[inset_0_0_0_1px_rgb(199_210_254/0.8)]'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900',
+              )}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              <Icon
+                name={TAB_ICONS[tab.id]}
+                size={15}
+                className={selected ? TAB_ICON_COLORS[tab.id].active : TAB_ICON_COLORS[tab.id].idle}
+              />
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {loadingConfig ? (
         <p className="text-sm text-slate-500">正在加载配置…</p>
       ) : (
-        <div className="card p-5">
+        <div className="card mb-6 shrink-0 p-5">
           {activeTab === 'llm' && (
             <div className="space-y-4">
               <label className="block text-xs text-slate-600">

@@ -152,7 +152,7 @@ export default function LearningPage() {
         }
       />
 
-      <div className="mb-4 flex items-center gap-2 overflow-x-auto">
+      <div className="mb-4 flex shrink-0 items-center gap-2 overflow-x-auto">
         <Segmented<LearningTab>
           value={tab}
           options={TABS.map((item) => ({ value: item.id, label: item.label }))}

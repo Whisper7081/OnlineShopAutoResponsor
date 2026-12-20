@@ -19,7 +19,10 @@ export default function PageHeader({
 }: PageHeaderProps) {
   return (
     <header
-      className={cn('mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3', className)}
+      className={cn(
+        'mb-5 flex shrink-0 flex-wrap items-end justify-between gap-x-6 gap-y-3',
+        className,
+      )}
     >
       <div className="min-w-0">
         {eyebrow && <div className="eyebrow mb-1">{eyebrow}</div>}

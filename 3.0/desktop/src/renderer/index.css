@@ -17,12 +17,60 @@
   }
 
   ::selection {
-    @apply bg-brand-200 text-ink;
+    @apply bg-accent-100 text-accent-800;
   }
 
   :focus-visible {
-    outline: 2px solid theme('colors.brand.400');
+    outline: 2px solid theme('colors.accent.400');
     outline-offset: 2px;
+  }
+
+  /* 统一勾选框外观，替代浏览器默认高饱和蓝色方框 */
+  input[type='checkbox'] {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+    cursor: pointer;
+    border-radius: 0.3125rem;
+    border: 1.5px solid #cbd5e1;
+    background-color: #ffffff;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 0.72rem 0.72rem;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      box-shadow 140ms ease;
+    vertical-align: middle;
+  }
+
+  input[type='checkbox']:hover:not(:disabled) {
+    border-color: theme('colors.accent.400');
+  }
+
+  input[type='checkbox']:checked {
+    border-color: theme('colors.accent.600');
+    background-color: theme('colors.accent.600');
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.5'/%3E%3C/svg%3E");
+  }
+
+  input[type='checkbox']:checked:hover:not(:disabled) {
+    border-color: theme('colors.accent.700');
+    background-color: theme('colors.accent.700');
+  }
+
+  input[type='checkbox']:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px rgb(99 102 241 / 0.22);
+  }
+
+  input[type='checkbox']:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
   }
 
   * {
@@ -78,7 +126,7 @@
 
   /* ---------- 卡片 ---------- */
   .card {
-    @apply rounded-xl border border-slate-200 bg-white shadow-card;
+    @apply rounded-2xl border border-slate-200/80 bg-white shadow-card;
   }
 
   .card-header {
@@ -107,15 +155,15 @@
 
   /* ---------- 按钮 ---------- */
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .btn-primary {
-    @apply bg-ink text-white hover:bg-slate-800 active:bg-slate-950;
+    @apply bg-accent-600 text-white shadow-sm hover:bg-accent-500 active:bg-accent-700;
   }
 
   .btn-secondary {
-    @apply border border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50;
+    @apply border border-slate-200/90 bg-white text-slate-700 shadow-[0_1px_1px_rgb(15_23_42/0.03)] hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900;
   }
 
   .btn-ghost {
@@ -140,7 +188,7 @@
 
   /* ---------- 表单 ---------- */
   .input {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-50;
+    @apply w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-[0_1px_1px_rgb(15_23_42/0.02)] transition-colors placeholder:text-slate-400 hover:border-slate-300 focus:border-accent-400 focus:outline-none focus:ring-2 focus:ring-accent-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:border-slate-200;
   }
 
   .input-sm {
@@ -210,7 +258,7 @@
   }
 
   .data-table tbody tr[data-selected='true'] {
-    @apply bg-brand-50/70;
+    @apply bg-accent-50/70;
   }
 
   /* ---------- 分段控件 ---------- */
@@ -223,7 +271,7 @@
   }
 
   .segmented-item[aria-selected='true'] {
-    @apply bg-white text-slate-900 shadow-sm ring-1 ring-slate-200;
+    @apply bg-white font-semibold text-accent-700 shadow-sm ring-1 ring-accent-200/80;
   }
 
   /* ---------- 空状态 / 骨架 ---------- */
@@ -237,14 +285,19 @@
 
   /* ---------- 侧栏 ---------- */
   .nav-item {
-    @apply flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900;
+    @apply relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-600 transition-all duration-150 hover:bg-slate-100/80 hover:text-slate-900;
   }
 
   .nav-item[aria-current='page'] {
-    @apply bg-slate-900 font-medium text-white shadow-sm hover:bg-slate-900 hover:text-white;
+    @apply bg-accent-50 font-medium text-accent-700 shadow-[inset_0_0_0_1px_rgb(199_210_254/0.75)] hover:bg-accent-50 hover:text-accent-700;
+  }
+
+  .nav-item[aria-current='page']::before {
+    content: '';
+    @apply absolute -left-0.5 top-2 bottom-2 w-1 rounded-full bg-accent-500;
   }
 
   .nav-item[aria-current='page'] .nav-icon {
-    @apply text-brand-400;
+    @apply text-accent-600;
   }
 }
