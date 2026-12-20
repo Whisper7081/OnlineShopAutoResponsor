@@ -12,13 +12,6 @@ import { createNodeBackendDeps } from './nodeProcess';
 import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
 import { testQqConnection } from './qqTest';
 import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
-import {
-  resolveWechatBridgeDir,
-  resolveWechatBridgeLaunch,
-} from './wechatBridgeLaunch';
-import { WechatBridgeManager } from './wechatBridgeManager';
-import { createNodeWechatBridgeDeps } from './wechatBridgeNode';
-import { buildWechatLoginUrl } from './wechatLogin';
 import { extractXianyuCookieString } from './xianyuCookies';
 
 const devServerUrl = process.env.ELECTRON_RENDERER_URL;
@@ -40,7 +33,6 @@ function resolveServiceDir(): string {
 const port = resolvePort();
 let mainWindow: BrowserWindow | null = null;
 let backend: BackendManager | null = null;
-let wechatBridge: WechatBridgeManager | null = null;
 let logFile = '';
 
 function createWindow(): BrowserWindow {
@@ -196,28 +188,6 @@ async function bootstrap(): Promise<void> {
 
   const configStore = new ConfigStore(userDataDir, safeStorage);
   const auth = new AuthManager(configStore);
-  const wechatBridgeDir = resolveWechatBridgeDir({
-    isPackaged: app.isPackaged,
-    resourcesPath: process.resourcesPath,
-    appPath: app.getAppPath(),
-    override: process.env.XIANYU_WECHAT_BRIDGE_DIR,
-  });
-  const bridgeManager = new WechatBridgeManager(
-    createNodeWechatBridgeDeps(() => {
-      const cfg = configStore.readConfig();
-      const token = configStore.getWechatBridgeToken();
-      if (!token) return null;
-      return resolveWechatBridgeLaunch({
-        bridgeDir: wechatBridgeDir,
-        userDataDir,
-        execPath: process.execPath,
-        bridgeUrl: cfg.wechatBridgeUrl,
-        token,
-        backendPort: port,
-      });
-    }, path.join(userDataDir, 'logs', 'wechat-bridge.log')),
-  );
-  wechatBridge = bridgeManager;
   const packagedEnv = app.isPackaged
     ? ensurePackagedDataPaths({ userDataDir, resourcesPath: process.resourcesPath })
     : {};
@@ -276,25 +246,6 @@ async function bootstrap(): Promise<void> {
         return { ok: true, data: result };
       },
       [IPC_CHANNELS.xianyuOpenLogin]: async () => openXianyuLoginWindow(),
-      [IPC_CHANNELS.wechatOpenLogin]: async (token) => {
-        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
-        const loginUrl = buildWechatLoginUrl(configStore.readConfig().wechatBridgeUrl);
-        if (!loginUrl) return { ok: false, code: 'wechat_bridge_unavailable' };
-        await shell.openExternal(loginUrl);
-        return { ok: true, data: null };
-      },
-      [IPC_CHANNELS.wechatBridgeStatus]: async (token) => {
-        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
-        return { ok: true, data: bridgeManager.getStatus() };
-      },
-      [IPC_CHANNELS.wechatBridgeStart]: async (token) => {
-        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
-        return { ok: true, data: await bridgeManager.start() };
-      },
-      [IPC_CHANNELS.wechatBridgeStop]: async (token) => {
-        if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
-        return { ok: true, data: await bridgeManager.stop() };
-      },
     },
     isTrustedSender,
     (channel, error) => console.error(`[ipc] ${channel} 失败`, error),
@@ -332,7 +283,6 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     void Promise.allSettled([
       backend.stop(),
-      wechatBridge ? wechatBridge.stop() : Promise.resolve(),
     ]).finally(() => app.quit());
   });
 }

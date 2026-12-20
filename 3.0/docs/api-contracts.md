@@ -12,9 +12,7 @@
 | GET | `/api/qq/status` | QQ 配置、白名单、WebSocket 状态（`ws_connected`、`last_ws_event_at`、`last_ws_error`） |
 | POST | `/api/qq/events` | QQ webhook 事件入口；支持 op=13 Ed25519 回调校验与请求验签，验签失败返回 401 |
 | GET | `/api/wecom/status` | 企业微信配置、白名单、长连接/回调与传输状态；不返回 Secret、Token、AES Key 或 webhook URL |
-| GET | `/api/wechat/status` | 个人微信桥接是否配置、发送白名单数量、桥接登录态/就绪状态与最近错误；不返回 token、二维码或联系人标识 |
-| POST | `/api/wechat/events` | 个人微信桥接转发入站文本消息；要求桥接 Bearer 口令，仅允许已配置个人微信会话，交给共享指令派发器并返回 `reply` |
-| POST | `/api/wechat/logout` | 退出个人微信桥接当前登录态并写审计；未配置返回 409，桥接调用失败返回 502 |
+| GET | `/api/wechat/status` | 个人微信是否配置、发送白名单数量、本机客户端登录/就绪状态与脱敏错误；不返回 token、二维码或联系人标识 |
 | GET | `/api/wecom/events` | 企业微信 URL 回调地址校验（Token 签名 + AES-256-CBC 解密 `echostr`）；未配置返回 409，验签/解密失败返回 401 |
 | POST | `/api/wecom/events` | 企业微信 URL 回调事件入口（Token 签名 + AES-256-CBC 加解密），复用共享指令派发并返回加密 `stream` 回复 |
 | GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |
@@ -52,8 +50,7 @@
 ## 契约规则
 
 - `/api/simulate/*` 仅用于开发联调，生产 UI 不得依赖。
-- 桌面端个人微信扫码入口不是 HTTP 接口：它使用受限 preload IPC `wechat:open-login`，需要有效设置会话 token；主进程仅打开本机 loopback 桥接地址的 `/login` 页面，二维码和桥接口令不经过渲染进程或 IPC 返回值。
-- 桌面端托管的个人微信桥接进程使用受限 preload IPC `wechat:bridge-status` / `wechat:bridge-start` / `wechat:bridge-stop`（均需设置会话 token）；仅启动配置的 `127.0.0.1:<显式端口>` 本机 HTTP 桥接，状态不包含口令或二维码。
+- 个人微信入站在后端进程内完成（本地库轮询），没有 `/api/wechat/events`；登录态由用户自己的微信客户端管理，没有 `/api/wechat/logout`。
 - 接口新增或变更必须：后端实现与 pytest → 更新本页 → 前端共享类型与 vitest。
 - 错误码约定：409 状态冲突，404 未知资源或供应商，401/403 用于鉴权；前端在统一映射层转换为用户可读文案。
 - 前端类型与 `/docs` 不一致时，以运行中的接口文档为准并修正前端。

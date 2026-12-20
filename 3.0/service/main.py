@@ -15,7 +15,6 @@ import base64
 import binascii
 import json
 import logging
-import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -35,7 +34,8 @@ from agent.rules import ReplyRules, load_reply_rules
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
-from core.notify import CompositeNotifier, Notifier
+from core.notify import CompositeNotifier, Notifier, ReplyReporter
+from core.reply_report import ReplyReportAggregator
 from items_kb import (
     ItemImageRecord,
     ItemKnowledgeError,
@@ -79,12 +79,7 @@ from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
 from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
 from wechat.ingest import handle_wechat_event
-from wechat.models import (
-    WechatEventResponse,
-    WechatInboundEvent,
-    WechatLogoutResponse,
-    WechatStatusView,
-)
+from wechat.models import WechatInboundEvent, WechatStatusView
 from wechat.runtime import WechatRuntime, build_wechat_runtime
 from wecom.events import parse_message as parse_wecom_message
 from wecom.models import WecomStatusView
@@ -814,6 +809,7 @@ def create_app(
             audit=audit,
             machine=machine,
             human_sender=chat_channel,
+            intent_parser=intent_parser,
         )
         notifiers: list[Notifier] = []
         if qq_runtime is not None:
@@ -825,6 +821,21 @@ def create_app(
         combined_notifier: Notifier | None = (
             CompositeNotifier(tuple(notifiers)) if notifiers else None
         )
+        # 回复汇报旁路：QQ 群机器人把其他渠道的回复摘要同步到群里；
+        # 默认按窗口合并，避免每条回复占用一次主动消息额度。
+        reply_reporter: ReplyReporter | None = None
+        if qq_runtime is not None:
+            if resolved.reply_report_window_seconds > 0:
+                reply_reporter = ReplyReportAggregator(
+                    inner=qq_runtime.notifier,
+                    window_seconds=resolved.reply_report_window_seconds,
+                )
+            else:
+                reply_reporter = qq_runtime.notifier
+        for runtime in (qq_runtime, wecom_runtime, wechat_runtime):
+            dispatcher = getattr(runtime, "dispatcher", None)
+            if dispatcher is not None:
+                dispatcher.set_reporter(reply_reporter)
         # 经营侧监控（异常识别 / 议价频率 / 高频问题）：只告警，不自动处置
         monitor_service = MonitorService(
             audit=audit,
@@ -843,6 +854,18 @@ def create_app(
         app.state.qq = qq_runtime
         app.state.wecom = wecom_runtime
         app.state.wechat = wechat_runtime
+        wechat_inbound_task: asyncio.Task[None] | None = None
+        if wechat_runtime is not None and wechat_runtime.inbound is not None:
+            async def _handle_wechat_inbound(event: WechatInboundEvent) -> None:
+                await handle_wechat_event(
+                    runtime=wechat_runtime, audit=audit, payload=event
+                )
+
+            wechat_runtime.inbound.bind(_handle_wechat_inbound)
+            wechat_inbound_task = asyncio.create_task(
+                wechat_runtime.inbound.run(), name="wechat-pc-inbound"
+            )
+        app.state.wechat_inbound_task = wechat_inbound_task
         app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -862,6 +885,7 @@ def create_app(
             llm=llm_client,
             audit=audit,
             notifier=combined_notifier,
+            reporter=reply_reporter,
             item_tracker=item_tracker,
             items_kb=items_kb,
             playbook=playbook,
@@ -906,6 +930,13 @@ def create_app(
             worker_task = getattr(app.state, "worker_task", None)
             if isinstance(worker_task, asyncio.Task):
                 await InboundWorker.stop(worker_task)
+            wechat_task = getattr(app.state, "wechat_inbound_task", None)
+            if isinstance(wechat_task, asyncio.Task):
+                wechat_task.cancel()
+                try:
+                    await wechat_task
+                except asyncio.CancelledError:
+                    pass
             job = getattr(app.state, "summary_job", None)
             if isinstance(job, DailySummaryJob):
                 await job.stop()
@@ -919,6 +950,8 @@ def create_app(
                 await wecom_runtime.aclose()
             if wechat_runtime is not None:
                 await wechat_runtime.aclose()
+            if isinstance(reply_reporter, ReplyReportAggregator):
+                await reply_reporter.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -1069,55 +1102,6 @@ def create_app(
             commands_ready=runtime.commands_ready,
             admin_count=len(resolved.wechat_admin_ids),
         )
-
-    @app.post("/api/wechat/events")
-    async def wechat_events(
-        request: Request, payload: WechatInboundEvent
-    ) -> WechatEventResponse:
-        """接收个人微信桥接转发的消息，交给共享指令派发器处理。"""
-        runtime = _wechat(request)
-        if runtime is None or runtime.dispatcher is None:
-            raise HTTPException(status_code=409, detail="个人微信指令未配置或未就绪")
-        expected = resolved.wechat_bridge_token.get_secret_value().strip()
-        if expected:
-            provided = request.headers.get("authorization", "")
-            if not secrets.compare_digest(provided, f"Bearer {expected}"):
-                audit = cast(AuditSink, request.app.state.audit)
-                audit.write(
-                    AuditEntry(
-                        event="wechat.event.denied",
-                        actor="wechat",
-                        summary="个人微信桥接入站口令校验失败",
-                        result="denied",
-                    )
-                )
-                raise HTTPException(status_code=401, detail="个人微信桥接口令校验失败")
-        return await handle_wechat_event(
-            runtime=runtime,
-            audit=cast(AuditSink, request.app.state.audit),
-            payload=payload,
-        )
-
-    @app.post("/api/wechat/logout")
-    async def wechat_logout(request: Request) -> WechatLogoutResponse:
-        """退出个人微信桥接当前登录态；不返回登录态、二维码或联系人标识。"""
-        runtime = _wechat(request)
-        if runtime is None:
-            raise HTTPException(status_code=409, detail="个人微信未配置")
-        result = await runtime.logout()
-        audit = cast(AuditSink, request.app.state.audit)
-        audit.write(
-            AuditEntry(
-                event="wechat.logout",
-                actor="wechat",
-                summary="个人微信退出登录成功" if result.ok else "个人微信退出登录失败",
-                result="ok" if result.ok else "failed",
-                extra={"error": (result.error or "")[:80]},
-            )
-        )
-        if not result.ok:
-            raise HTTPException(status_code=502, detail="个人微信退出登录失败")
-        return WechatLogoutResponse()
 
     @app.get("/api/wecom/events", response_model=None)
     async def wecom_events_verify(

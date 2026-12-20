@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     qq_ws_intents: int = 1 << 25
     # 自然语言指令：白名单成员 @机器人 说人话 → LLM 解析成提议 → 群里回 yes 才执行。
     # 默认关闭：开启会把白名单成员的 @ 消息交给 LLM 解析（有 token 成本）。
-    qq_nl_enabled: bool = False
+    qq_nl_enabled: bool = True
     # 自然语言提议的确认有效期（秒）；过期作废，必须重新发起
     qq_nl_confirm_ttl_seconds: float = 120.0
     # 群内 LLM 问答（可选）：白名单成员 @机器人 提问 → 后端调 LLM 回答到群里。
@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     wecom_send_timeout_seconds: float = 10.0
     wecom_notify_text_limit: int = 4000
     wecom_notify_transport: Literal["auto", "webhook", "bot"] = "auto"
-    wecom_nl_enabled: bool = False
+    wecom_nl_enabled: bool = True
     wecom_nl_confirm_ttl_seconds: float = 120.0
     wecom_chat_enabled: bool = False
     wecom_chat_max_chars: int = 300
@@ -112,16 +112,41 @@ class Settings(BaseSettings):
     wecom_chat_group_per_minute: int = 20
     wecom_chat_context_enabled: bool = False
 
-    # ---- 个人微信号 / 个人微信群（独立 Wechaty 桥接） ----
-    # 空 = 关闭；配置后通过 127.0.0.1 桥接通知个人群或联系人
-    wechat_bridge_url: str = ""
-    wechat_bridge_token: SecretStr = SecretStr("")
+    # ---- 个人微信号 / 个人微信群（本机 4.x 客户端，见 docs/wechat-pc-integration-design.md）----
+    # 空 = 关闭；配置后向这些会话发送通知 / 接收指令
     wechat_notify_targets: str = ""
     wechat_notify_text_limit: int = 2000
-    wechat_bridge_timeout_seconds: float = 10.0
-    wechat_bridge_max_attempts: int = 3
+    # PC 模式：发送后是否用数据库回读校验（wechatauto verify）
+    wechat_pc_verify: bool = True
+    # PC 模式发送风控（见 docs/wechat-pc-risk-control.md）
+    # 以下三项是“跑飞熔断阈值”，不是平台配额：正常使用永远碰不到
+    wechat_pc_min_interval_seconds: float = 10.0
+    wechat_pc_max_per_minute: int = 10
+    wechat_pc_max_per_day: int = 200
+    wechat_pc_dedupe_seconds: float = 600.0
+    wechat_pc_quiet_hours: str = "23:00-08:00"
+    wechat_pc_breaker_failures: int = 3
+    wechat_pc_breaker_cooldown_seconds: float = 900.0
+    # PC 模式拟人化节奏（随机延迟、活跃时段、按字数模拟输入耗时）
+    wechat_pc_human_pacing: bool = True
+    wechat_pc_base_delay_seconds: float = 8.0
+    wechat_pc_per_char_seconds: float = 0.5
+    wechat_pc_max_delay_seconds: float = 90.0
+    wechat_pc_jitter_ratio: float = 0.3
+    wechat_pc_long_pause_probability: float = 0.15
+    wechat_pc_long_pause_seconds: float = 45.0
+    wechat_pc_active_hours: str = "09:00-12:00,13:30-18:00,19:30-22:00"
+    wechat_pc_skip_probability: float = 0.0
+    # PC 入站轮询间隔（秒）
+    wechat_pc_inbound_interval_seconds: float = 1.0
     wechat_admin_user_ids: str = ""
     wechat_allow_all_members: bool = False
+    # 个人微信群里的自然语言指令（@机器人 说人话，LLM 识别意图）
+    wechat_nl_enabled: bool = True
+    wechat_nl_confirm_ttl_seconds: float = 120.0
+
+    # 回复汇报聚合窗口（秒）；0 = 逐条汇报，不合并
+    reply_report_window_seconds: float = 60.0
 
     # ---- 闲鱼通道 ----
     # mock: 假通道（默认，开发/测试用）；pyxianyu: 真实通道（需先跑 scripts/xianyu_login.py）
@@ -290,23 +315,18 @@ class Settings(BaseSettings):
 
     @property
     def wechat_configured(self) -> bool:
-        return bool(
-            self.wechat_bridge_url.strip()
-            or self.wechat_bridge_token.get_secret_value().strip()
-            or self.wechat_notify_targets.strip()
-        )
+        return bool(self.wechat_notify_targets.strip())
 
     def require_wechat(self) -> None:
-        """个人微信配置校验：全空关闭；半配置启动失败，不做静默降级。"""
-        if not self.wechat_configured:
+        """个人微信配置校验：全空关闭；只配管理员不配目标视为半配置。"""
+        if not (
+            self.wechat_notify_targets.strip()
+            or self.wechat_admin_user_ids.strip()
+            or self.wechat_allow_all_members
+        ):
             return
-        missing: list[str] = []
-        if not self.wechat_bridge_url.strip():
-            missing.append("WECHAT_BRIDGE_URL")
         if not self.wechat_notify_targets.strip():
-            missing.append("WECHAT_NOTIFY_TARGETS")
-        if missing:
-            raise ConfigError("个人微信配置不完整，缺少: " + ", ".join(missing))
+            raise ConfigError("个人微信配置不完整，缺少: WECHAT_NOTIFY_TARGETS")
 
     @property
     def wechat_admin_ids(self) -> frozenset[str]:

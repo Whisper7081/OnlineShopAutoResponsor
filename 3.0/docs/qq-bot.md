@@ -11,7 +11,7 @@
 | 主动把「定制订单 / 捞人 / 异常告警」推到运营群 | ✅ 已实现（`qq.notify`） |
 | 群里 `pause` / `resume` / `status {buyer_id}` 指令控制会话 | ✅ 已实现（WebSocket 或 `POST /api/qq/events` + 白名单） |
 | 群里 `/reply` 代发到闲鱼买家、`/note` 登记真人口径 → 反馈给客服 Agent | ✅ 已实现（`record_human_reply` + 口径基准注入） |
-| 群里 @机器人 说人话（自然语言指令），解析后**回显 + 二次确认**再执行 | ✅ 已实现（`QQ_NL_ENABLED=true` 时生效，默认关闭） |
+| 群里 @机器人 说人话（自然语言指令），解析后**回显 + 二次确认**再执行 | ✅ 已实现（`QQ_NL_ENABLED` 默认开启；只读 `status` 直接回答） |
 | 群里 @机器人 直接问问题 → LLM 回答（内部运营答疑） | ✅ 已实现（`QQ_CHAT_ENABLED=true`，白名单 + 限频 + 护栏，默认关闭） |
 | 群答疑可带**买家会话上下文**（状态/最近消息/真人口径/商品标题，只读脱敏） | ✅ 已实现（`QQ_CHAT_CONTEXT_ENABLED=true`，默认关闭） |
 | 群里 `/copysend {buyer_id} …` ：把这条消息的**文字+图片原样转发给闲鱼买家**（不经 LLM 改写） | ✅ 已实现（文字 + QQ 附件图片；图片按 URL 直发，失败会回显） |
@@ -42,7 +42,7 @@
 | `QQ_WS_ENABLED` | 否 | `true` = 启动后主动连官方 WebSocket 网关收事件（**没有公网回调时用这个**）；默认 `false` |
 | `QQ_WS_URL` | 否 | 网关地址，默认 `wss://api.sgroup.qq.com/websocket` |
 | `QQ_WS_INTENTS` | 否 | 订阅的事件位：群聊/单聊 `1<<25 = 33554432`（默认）；频道消息 `1<<30`，可叠加 |
-| `QQ_NL_ENABLED` | 否 | `true` = 开启自然语言指令（白名单成员 @机器人 说人话 → LLM 解析 → 回显确认）；默认 `false` |
+| `QQ_NL_ENABLED` | 否 | `true` = 开启自然语言指令（白名单成员 @机器人 说人话 → LLM 解析 → 回显确认）；默认 `true` |
 | `QQ_NL_CONFIRM_TTL_SECONDS` | 否 | 自然语言提议的确认有效期，默认 120 秒；过期作废 |
 | `QQ_CHAT_ENABLED` | 否 | `true` = 群内 LLM 答疑：白名单成员 @机器人 提问 → LLM 回答到群里；默认 `false` |
 | `QQ_CHAT_MAX_CHARS` | 否 | 群答疑回答的最大字符数，默认 300 |

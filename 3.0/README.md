@@ -25,7 +25,7 @@ pnpm dev
 
 完整步骤见 [`STEP.MD`](STEP.MD)。主要顺序是：个人微信桥接协议 → 通知领域模型 → FastAPI 状态接口 → 安全凭据 → 发送适配器 → 桌面端 → 离线测试与真实账号联调。
 
-参考项目 `../ChatGPT-wechat-bot` 已放在仓库外，用于调研 Wechaty 的消息事件、登录生命周期、群聊 @ 过滤、私聊/群聊唤醒关键词、上下文隔离与 reset 流程。3.0 已按维护者授权新增 [`wechat-bridge/`](wechat-bridge/README.md) 独立桥接进程，并实现个人微信号/个人微信群的捞人通知。
+参考项目 `../ChatGPT-wechat-bot` 已放在仓库外，仅作历史调研。个人微信改为 [`service/wechat_pc/`](service/wechat_pc/) 直连本机微信 4.x 客户端（读取本地库 + UI 发送），网页版桥接与 `wechaty*` 依赖已删除。
 
 ## 个人微信桥接
 

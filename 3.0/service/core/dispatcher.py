@@ -38,7 +38,7 @@ from core.chat import ChatResponder
 from core.commands import USAGE_TEXT, Command, CommandKind, parse_command
 from core.intent import BUYER_ID_PATTERN, IntentKind, IntentParser, ProposedAction
 from core.learning import JournalSink
-from core.notify import AlertNotice, Notifier
+from core.notify import AlertNotice, Notifier, ReplyReporter, ReplyReportNotice
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, SessionState, SessionTransitionError
 
@@ -268,6 +268,7 @@ class CommandDispatcher:
         self._allow_all_members = allow_all_members
         self._audit = audit
         self._notifier = notifier
+        self._reporter: ReplyReporter | None = None
         self._sender = sender
         self._intent_parser = intent_parser
         self._nl_enabled = nl_enabled and intent_parser is not None
@@ -284,6 +285,10 @@ class CommandDispatcher:
         self._pending: dict[tuple[str, str], _PendingAction] = {}
         self._last_chat_at: dict[str, float] = {}
         self._group_chat_times: dict[str, deque[float]] = {}
+
+    def set_reporter(self, reporter: ReplyReporter | None) -> None:
+        """注入回复汇报旁路；失败不影响指令本身。"""
+        self._reporter = reporter
 
     @property
     def admin_count(self) -> int:
@@ -392,6 +397,13 @@ class CommandDispatcher:
                 reply="🤔 没识别出要对哪个买家做什么操作。\n" + USAGE_TEXT,
                 reason="nl_none",
             )
+
+        if action.kind is IntentKind.STATUS:
+            # 只读查询不二次确认，直接回答；写操作仍要确认
+            raw_target = action.buyer_id.strip()
+            target_arg = f'"{raw_target}"' if " " in raw_target else raw_target
+            command = parse_command(f"status {target_arg}")
+            return await self._run_command(event, command, source="nl")
 
         self._remember_pending(key, action)
         self._write(
@@ -684,6 +696,9 @@ class CommandDispatcher:
                 buyer_id, reason=f"{self._profile.pause_reason_prefix}human_reply", actor=actor
             )
             self._journal_human(buyer_id, content, "human_reply", buyer_nick=session.buyer_nick)
+        await self._report_reply(
+            text=content, buyer_id=buyer_id, mode="human", actor=actor
+        )
         label = _format_buyer_label(session.buyer_nick, buyer_id)
         return (
             f"✅ 已代发给 {label}（消息ID：{remote_id}）并暂停自动回复\n"
@@ -779,6 +794,9 @@ class CommandDispatcher:
                     "has_text": "1" if text else "0",
                 },
             )
+        await self._report_reply(
+            text=summary, buyer_id=buyer_id, mode="human", actor=actor
+        )
         label = _format_buyer_label(session.buyer_nick, buyer_id)
         lines = [f"✅ 已原样转发给 {label}，并暂停自动回复"]
         if text:
@@ -908,3 +926,23 @@ class CommandDispatcher:
                 extra=extra or {},
             )
         )
+
+    async def _report_reply(
+        self, *, text: str, buyer_id: str, mode: str, actor: str
+    ) -> None:
+        """把本渠道发出的回复摘要汇报到旁路（QQ 群）；失败静默，不影响指令。"""
+        # QQ 群自己发起的回复不再回灌到同一个群，避免刷屏
+        if self._reporter is None or self._profile.name == "qq":
+            return
+        try:
+            await self._reporter.send_reply_report(
+                ReplyReportNotice(
+                    channel=self._profile.name,
+                    target_ref=buyer_id,
+                    text=_clip(text, SNIPPET_LIMIT),
+                    actor=actor,
+                    mode=mode,
+                )
+            )
+        except Exception:
+            return

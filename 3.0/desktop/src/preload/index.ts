@@ -13,7 +13,6 @@ import {
   type BackendStatus,
   type DesktopAPI,
   type IpcResult,
-  type WechatBridgeProcessStatus,
 } from '../shared/ipc';
 
 /**
@@ -66,22 +65,6 @@ const desktopAPI: DesktopAPI = {
   xianyu: {
     openLogin: () =>
       ipcRenderer.invoke(IPC_CHANNELS.xianyuOpenLogin) as Promise<IpcResult<XianyuLoginResponse>>,
-  },
-  wechat: {
-    openLogin: (token: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.wechatOpenLogin, token) as Promise<IpcResult<null>>,
-    bridgeStatus: (token: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStatus, token) as Promise<
-        IpcResult<WechatBridgeProcessStatus>
-      >,
-    startBridge: (token: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStart, token) as Promise<
-        IpcResult<WechatBridgeProcessStatus>
-      >,
-    stopBridge: (token: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.wechatBridgeStop, token) as Promise<
-        IpcResult<WechatBridgeProcessStatus>
-      >,
   },
 };
 

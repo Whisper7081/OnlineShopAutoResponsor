@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+﻿import { describe, expect, it, vi } from 'vitest';
 import { INVOKE_CHANNELS, IPC_CHANNELS, type IpcResult } from '../shared/ipc';
 import {
   makeTrustedSenderCheck,
@@ -34,10 +34,6 @@ function makeHandlers(overrides: Partial<IpcHandlers> = {}): IpcHandlers {
     [IPC_CHANNELS.configSave]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configTestQq]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.xianyuOpenLogin]: vi.fn(async () => ({ ok: true as const, data: {} })),
-    [IPC_CHANNELS.wechatOpenLogin]: vi.fn(async () => ({ ok: true as const, data: null })),
-    [IPC_CHANNELS.wechatBridgeStatus]: vi.fn(async () => ({ ok: true as const, data: {} })),
-    [IPC_CHANNELS.wechatBridgeStart]: vi.fn(async () => ({ ok: true as const, data: {} })),
-    [IPC_CHANNELS.wechatBridgeStop]: vi.fn(async () => ({ ok: true as const, data: {} })),
     ...overrides,
   };
 }

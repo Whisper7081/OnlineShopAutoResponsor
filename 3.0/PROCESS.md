@@ -12,7 +12,7 @@
 
 ### 当前状态
 
-- 已按维护者授权实现个人微信号 / 个人微信群捞人通知：后端 `service/wechat/` 通过本机 HTTP 调用独立 `wechat-bridge/`（Wechaty），支持个人群（`room:`）和个人联系人（`contact:`）目标。
+- 已实现个人微信号 / 个人微信群捞人通知：后端 `service/wechat_pc/` 直接驱动本机微信 4.x 客户端（读取本地库、UI 发送），支持个人群（`room:`）和个人联系人（`contact:`）目标；网页版桥接已删除。
 - 已实现个人微信群/联系人入站文本转发到 `POST /api/wechat/events`，按 `WECHAT_NOTIFY_TARGETS` 会话白名单和 `WECHAT_ADMIN_USER_IDS`/`WECHAT_ALLOW_ALL_MEMBERS` 授权后交给共享 `CommandDispatcher`（`WECHAT_PROFILE`）；支持 `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`，桥接把回复发回原会话。
 - 已实现 `GET /api/wechat/status`、`/healthz.wechat_configured`、目标解析、桥接重试/幂等请求 ID、通知审计与离线测试；捞人 / 定制订单 / 告警三类通知可经 `CompositeNotifier` 发送。
 - 已完成桌面端「个人微信配置」页：桥接地址、超时、重试与通知长度写入普通配置；桥接口令、通知目标与会话白名单、管理员 sender ID 仅经 Electron `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量。页面可刷新桥接登录/就绪状态，并通过设置会话 token 校验的受限 IPC 在系统浏览器打开本机 loopback 扫码页，二维码与口令不经过渲染进程。
@@ -30,10 +30,15 @@
 
 ### 明确边界
 
-- 个人微信登录、二维码和联系人标识由独立桥接进程管理，不写入代码、日志、审计或仓库；后端仅经本机 HTTP 调用桥接。
+- 个人微信登录态与二维码由独立桥接进程管理，不写入代码、日志、审计或仓库；联系人标识可按审计需要记录；后端仅经本机 HTTP 调用桥接。
 - 当前采用 Wechaty 社区个人微信协议，平台升级可能导致登录或收发失效；需真实账号和测试群验证后再扩大使用。
 - 新接口先实现并验证后端，再更新桌面端调用方；敏感凭据不得进入明文文件、日志或前端状态。
 
 ## 下一步
 
-本轮不要求真实扫码；按 [`STEP.MD`](STEP.MD) 继续完成真实账号登录验证、测试群联调（含 `wechat_check.py` 自检）和媒体消息支持。每个阶段完成后更新本文件和根目录 [`../日志.md`](../日志.md)。
+个人微信接入改道：网页版协议（Wechaty + `wechaty-puppet-wechat4u`）退役，改为接本机微信 4.x 客户端
+（读取=本地库解密，发送=UIA/坐标+OCR，不做 DLL 注入），设计与选型见
+[`docs/wechat-pc-integration-design.md`](docs/wechat-pc-integration-design.md)。按该文档 P1–P5 推进：
+`service/wechat_pc/` 适配器骨架与 `WECHAT_TRANSPORT=pc` 开关已完成（P1）；下一步 P2 只读接入需先由维护者确认
+`wechatauto-replica` 依赖与封号风险，再做真机验证，最后改桌面端并删除 Node 桥接。每个阶段完成后更新本文件和根目录
+[`../日志.md`](../日志.md)。

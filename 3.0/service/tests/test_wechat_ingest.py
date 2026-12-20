@@ -7,21 +7,27 @@ from core.channel import WECHAT_PROFILE
 from core.dispatcher import CommandDispatcher
 from session.machine import SessionMachine
 from session.store import InMemorySessionStore
-from wechat.bridge import WechatBridgeStatus, WechatSendResult
 from wechat.ingest import handle_wechat_event
 from wechat.models import WechatInboundEvent
+from wechat.ports import WechatSendResult, WechatStatus
 from wechat.runtime import WechatRuntime
 from wechat.targets import WechatTarget, WechatTargetKind
 
 
 class DummyBridge:
     async def send(
-        self, target: WechatTarget, text: str, *, request_id: str | None = None
+        self,
+        target: WechatTarget,
+        text: str,
+        *,
+        request_id: str | None = None,
+        urgent: bool = False,
     ) -> WechatSendResult:
+        del urgent
         return WechatSendResult(ok=True, attempts=1, request_id=request_id or "x")
 
-    async def status(self) -> WechatBridgeStatus:
-        return WechatBridgeStatus(ok=True, logged_in=True, ready=True)
+    async def status(self) -> WechatStatus:
+        return WechatStatus(ok=True, logged_in=True, ready=True)
 
     async def aclose(self) -> None:
         return None
@@ -174,3 +180,46 @@ async def test_wechat_event_without_dispatcher_is_reported_not_executed() -> Non
     assert result.ok is False
     assert result.reason == "commands_disabled"
     assert "wechat.event.ignored" in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_wechat_audit_records_sender_and_event_identifiers() -> None:
+    """联系人标识与事件 ID 可按审计需要记录，防止回归时被再次脱敏。"""
+    audit = InMemoryAuditLog()
+    machine = SessionMachine(InMemorySessionStore(), audit)
+    runtime = _runtime(
+        audit=audit,
+        machine=machine,
+        targets=(WechatTarget(kind=WechatTargetKind.ROOM, target="运营群"),),
+        admins=frozenset({"admin-1"}),
+    )
+
+    allowed = await handle_wechat_event(
+        runtime=runtime, audit=audit, payload=_event(event_id="evt-keep-1")
+    )
+    assert allowed.handled is True
+    command_entry = next(e for e in audit.read_all() if e.event == "wechat.command")
+    assert command_entry.actor == "wechat:admin-1"
+    assert (await machine.get("buyer-1")).paused_by == "wechat:admin-1"
+
+    denied = await handle_wechat_event(
+        runtime=runtime,
+        audit=audit,
+        payload=_event(
+            event_id="evt-keep-2", sender_id="guest-9", text="/pause buyer-denied"
+        ),
+    )
+    assert denied.reason == "not_admin"
+    denied_entry = next(e for e in audit.read_all() if e.event == "wechat.command.denied")
+    assert denied_entry.actor == "wechat:guest-9"
+    assert denied_entry.extra["sender_id"] == "guest-9"
+    assert denied_entry.extra["event_id"] == "evt-keep-2"
+
+    duplicate = await handle_wechat_event(
+        runtime=runtime, audit=audit, payload=_event(event_id="evt-keep-1")
+    )
+    assert duplicate.reason == "duplicate"
+    duplicate_entry = next(
+        e for e in audit.read_all() if e.event == "wechat.command.duplicate"
+    )
+    assert duplicate_entry.summary == "evt-keep-1"

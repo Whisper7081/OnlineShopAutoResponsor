@@ -17,7 +17,7 @@
 | 企业微信 Bot Secret | `safeStorage` | `WECOM_BOT_SECRET`；仅后端读取，不写审计 |
 | 企业微信 URL 回调 Token / EncodingAESKey | `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
 | 企业微信群机器人 webhook URL | `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
-| 个人微信桥接口令 / 发送白名单与会话 / 指令管理员 sender ID | `safeStorage` | `WECHAT_BRIDGE_TOKEN` / `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
+| 个人微信发送白名单与会话 / 指令管理员 sender ID | `safeStorage` | `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
 | 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
@@ -45,18 +45,27 @@
 | `QQ_TARGET_GROUP_OPENID` | QQ 目标群 | 已支持 |
 | `QQ_ADMIN_USER_IDS` / `QQ_ALLOW_ALL_GROUP_MEMBERS` | QQ 指令授权 | 已支持 |
 | `QQ_WS_ENABLED` / `QQ_WS_URL` / `QQ_WS_INTENTS` | QQ WebSocket 事件接入 | 已支持 |
-| `QQ_NL_*` / `QQ_CHAT_*` | QQ 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
+| `QQ_NL_*` / `QQ_CHAT_*` | QQ 自然语言指令与群答疑 | 已支持，`QQ_NL_ENABLED` 默认开启，`QQ_CHAT_ENABLED` 默认关闭 |
 | `WECOM_BOT_ID` / `WECOM_BOT_SECRET` / `WECOM_TARGET_CHAT_ID` | 企业微信智能机器人长连接凭据与目标群 | 已支持；三项半配置会启动失败 |
 | `WECOM_ADMIN_USER_IDS` / `WECOM_ALLOW_ALL_GROUP_MEMBERS` | 企业微信指令授权 | 已支持；默认只允许白名单 |
 | `WECOM_WS_ENABLED` / `WECOM_WS_URL` / `WECOM_WS_HEARTBEAT_SECONDS` | 企业微信官方 WebSocket 接入与心跳 | 已支持 |
 | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY` / `WECOM_CALLBACK_RECEIVE_ID` | 企业微信 URL 回调签名与 AES-256-CBC 加解密 | 已支持；需同时配置 `WECOM_TARGET_CHAT_ID` |
 | `WECOM_WEBHOOK_URL` / `WECOM_NOTIFY_TRANSPORT` | 告警通知 webhook 或智能机器人主动推送 | 已支持；仅 webhook 时不启用指令接入 |
-| `WECOM_NL_*` / `WECOM_CHAT_*` | 自然语言指令与群答疑 | 已支持，功能开关默认关闭 |
-| `WECHAT_BRIDGE_URL` | 个人微信 Wechaty 桥接地址（如 `http://127.0.0.1:8787`） | 已支持；留空表示个人微信通知关闭 |
-| `WECHAT_BRIDGE_TOKEN` | 后端调用桥接 `/send` 的 Bearer 口令（`SecretStr`） | 已支持；只在环境变量和桥接进程中使用，不写日志 |
+| `WECOM_NL_*` / `WECOM_CHAT_*` | 自然语言指令与群答疑 | 已支持，`WECOM_NL_ENABLED` 默认开启，`WECOM_CHAT_ENABLED` 默认关闭 |
+| `WECHAT_NL_ENABLED` / `WECHAT_NL_CONFIRM_TTL_SECONDS` | 个人微信群自然语言指令 | 新增；默认开启 / 确认有效期 120 秒 |
+| `WECHAT_NOTIFY_TARGETS` | 发送白名单与会话（`room:` / `contact:`） | 已支持；留空表示个人微信关闭 |
 | `WECHAT_NOTIFY_TARGETS` | 个人微信发送白名单与允许会话，逗号分隔的 `room:<群>` / `contact:<联系人>` | 已支持；至少一个目标，发送前客户端硬校验、入站只接受白名单会话，标识不回显到日志 |
-| `WECHAT_NOTIFY_TEXT_LIMIT` / `WECHAT_BRIDGE_TIMEOUT_SECONDS` / `WECHAT_BRIDGE_MAX_ATTEMPTS` | 通知文本上限、桥接超时与重试次数（上限 3） | 已支持；默认 2000 / 10s / 3 |
+| `WECHAT_NOTIFY_TEXT_LIMIT` | 通知文本上限 | 已支持；默认 2000 |
 | `WECHAT_ADMIN_USER_IDS` / `WECHAT_ALLOW_ALL_MEMBERS` | 个人微信指令授权 | 已支持；`WECHAT_ADMIN_USER_IDS` 为 sender ID 白名单，默认空时拒绝所有指令 |
+| `WECHAT_PC_*` | 本机微信 4.x 客户端的发送风控、拟人节奏与入站轮询 | 见[风控说明](wechat-pc-risk-control.md) |
+| `WECHAT_PC_VERIFY` | PC 模式发送后是否用数据库回读校验 | 新增；默认 `true` |
+| `WECHAT_PC_MIN_INTERVAL_SECONDS` / `WECHAT_PC_MAX_PER_MINUTE` / `WECHAT_PC_MAX_PER_DAY` | PC 模式发送频率熔断阈值（非平台配额） | 新增；默认 10s / 10 条每分钟 / 200 条每天 |
+| `WECHAT_PC_DEDUPE_SECONDS` / `WECHAT_PC_QUIET_HOURS` | 重复内容去重窗口、静默时段 | 新增；默认 600s / `23:00-08:00`（空串关闭） |
+| `WECHAT_PC_BREAKER_FAILURES` / `WECHAT_PC_BREAKER_COOLDOWN_SECONDS` | 连续失败熔断阈值与冷却 | 新增；默认 3 次 / 900s |
+| `WECHAT_PC_HUMAN_PACING` / `WECHAT_PC_BASE_DELAY_SECONDS` / `WECHAT_PC_PER_CHAR_SECONDS` / `WECHAT_PC_MAX_DELAY_SECONDS` / `WECHAT_PC_JITTER_RATIO` | 拟人化发送节奏 | 新增；默认开启，8s 基础 + 0.5s/字（≈120 字/分钟）+ ±30%，上限 90s |
+| `WECHAT_PC_LONG_PAUSE_PROBABILITY` / `WECHAT_PC_LONG_PAUSE_SECONDS` | 偶发长停顿 | 新增；默认 15% 概率 +45s |
+| `WECHAT_PC_ACTIVE_HOURS` / `WECHAT_PC_SKIP_PROBABILITY` | 活跃时段与主动漏看概率 | 新增；默认 `09:00-12:00,13:30-18:00,19:30-22:00` / `0` |
+| `REPLY_REPORT_WINDOW_SECONDS` | 跨渠道回复汇报的聚合窗口（秒） | 新增；默认 `60`，`0` = 逐条汇报 |
 
 ### 学习、限流与监控
 
@@ -82,13 +91,11 @@
 
 ## 个人微信
 
-3.0 按维护者授权接入个人微信号与个人微信群。个人微信由独立 `3.0/wechat-bridge/` Wechaty 进程负责扫码登录和发送，后端不保存二维码或登录态。
+个人微信已改为接本机微信 4.x 客户端（`service/wechat_pc/`），网页版桥接已删除。配置 `WECHAT_NOTIFY_TARGETS` 后启用；只配管理员不配目标会在启动时报 `ConfigError`。目标支持 `room:<群名或 ID>`、`contact:<昵称、别名或 ID>`，`group:` 是 `room:` 的别名。
 
-配置 `WECHAT_BRIDGE_URL` 和 `WECHAT_NOTIFY_TARGETS` 后启用；只填其中一项或只填 `WECHAT_BRIDGE_TOKEN` 会在启动时报 `ConfigError`。`WECHAT_BRIDGE_TOKEN` 应与桥接进程的 `WECHAT_BRIDGE_TOKEN` 一致。目标支持 `room:<个人微信群名或 ID>` 和 `contact:<个人联系人昵称、别名或 ID>`，也可以使用 `group:` 作为 `room:` 别名。
+后端向白名单会话发送捞人 / 定制订单 / 告警通知，并通过本地库轮询接收群内文本消息，交给共享指令派发器（显式指令或自然语言）。`GET /api/wechat/status` 返回客户端登录/就绪、目标数量、指令就绪状态与脱敏错误；`/healthz.wechat_configured` 表示是否启用。没有 `/api/wechat/events` 和 `/api/wechat/logout`——入站在进程内完成，登录态由用户自己的微信客户端管理。
 
-当前支持后端向个人微信群/联系人发送捞人、定制订单与告警通知，也支持个人微信入站文本消息经 `POST /api/wechat/events` 进入共享指令派发器（`pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`）。`WECHAT_NOTIFY_TARGETS` 同时是允许执行入站指令的会话白名单；`GET /api/wechat/status` 返回桥接登录态、目标数量、指令就绪状态与最近错误，`/healthz.wechat_configured` 表示是否启用。详细启动步骤、桥接协议和已知边界见[个人微信接入说明](wechat-personal.md)。
-
-桌面端的「系统设置 → 个人微信配置」页可填写桥接地址、口令、发送白名单/允许会话、管理员与高级参数，保存并重启后端生效；还可通过受限 IPC 启动/停止由桌面托管的独立桥接进程、在系统浏览器打开扫码登录页，并通过后端 `POST /api/wechat/logout` 退出登录。`WECHAT_BRIDGE_URL`、通知长度、超时、重试和全员开关属于普通配置；口令、发送白名单/允许会话和 `WECHAT_ADMIN_USER_IDS` 含凭据或个人标识，只经 `safeStorage` 加密保存并注入后端环境变量，页面只显示“已配置”状态与后端返回的数量。桌面启动要求已保存的 `127.0.0.1:<端口>` HTTP 地址和桥接口令，登录态放在 userData，不进入仓库。
+桌面端「系统设置 → 个人微信配置」只剩发送白名单、管理员、全员开关与通知长度；没有桥接地址、口令、启动桥接或扫码登录。详细配置与边界见[个人微信接入说明](wechat-personal.md)。
 
 ## 本地数据
 

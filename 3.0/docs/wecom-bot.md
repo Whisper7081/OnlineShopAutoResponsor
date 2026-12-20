@@ -11,7 +11,7 @@
 | 智能机器人 WebSocket 长连接（`wss://openws.work.weixin.qq.com`），无需公网回调 | ✅ 已实现（`service/wecom/gateway.py`） |
 | 群指令 `pause` / `resume` / `status` / `reply` / `note` / `copysend` / `help`（共享 `service/core/dispatcher.py` + `WECOM_PROFILE`） | ✅ 已实现 |
 | 白名单鉴权（`WECOM_ADMIN_USER_IDS`，可选 `WECOM_ALLOW_ALL_GROUP_MEMBERS=true` 放开全群）与 `msgid` 去重 | ✅ 已实现 |
-| 自然语言指令（回显 + 二次确认） | ✅ 已实现（`WECOM_NL_ENABLED=true` 时生效，默认关闭） |
+| 自然语言指令（回显 + 二次确认） | ✅ 已实现（`WECOM_NL_ENABLED` 默认开启；只读 `status` 直接回答） |
 | 群内 LLM 答疑与只读买家上下文注入 | ✅ 已实现（`WECOM_CHAT_ENABLED` / `WECOM_CHAT_CONTEXT_ENABLED`，默认关闭） |
 | 三条通知链路（定制订单 / 捞人 / 异常告警）：群机器人 webhook（本地 20 条/分钟限频）与智能机器人主动推送 | ✅ 已实现（`service/wecom/notify.py`） |
 | 与 QQ 通知通道并行组合（`CompositeNotifier`，单通道失败互不影响） | ✅ 已实现（`service/main.py`） |
@@ -52,7 +52,7 @@
 | `WECOM_SEND_TIMEOUT_SECONDS` | `10.0` | 单次发送/订阅回执超时（秒） |
 | `WECOM_NOTIFY_TEXT_LIMIT` | `4000` | 单条通知最大文本长度 |
 | `WECOM_NOTIFY_TRANSPORT` | `auto` | 通知传输方式：`auto` / `webhook` / `bot`（`auto` 且配了 webhook 时优先走 webhook，否则走 bot 主动推送） |
-| `WECOM_NL_ENABLED` | `false` | 是否开启自然语言指令（回显 + 二次确认） |
+| `WECOM_NL_ENABLED` | `true` | 是否开启自然语言指令（回显 + 二次确认） |
 | `WECOM_NL_CONFIRM_TTL_SECONDS` | `120.0` | 自然语言提议确认有效期（秒） |
 | `WECOM_CHAT_ENABLED` | `false` | 是否开启群内 LLM 答疑 |
 | `WECOM_CHAT_MAX_CHARS` | `300` | 群答疑最大回复字符数 |

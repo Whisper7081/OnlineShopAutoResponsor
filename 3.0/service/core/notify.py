@@ -50,6 +50,38 @@ class AlertNotice:
     extra: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class ReplyReportNotice:
+    """回复汇报：把其他渠道发出的回复摘要同步到 QQ 群，只读旁路。"""
+
+    channel: str
+    target_ref: str
+    text: str
+    actor: str = "agent"
+    mode: str = "auto"
+
+
+class ReplyReporter(Protocol):
+    """可选旁路：只实现汇报，不参与主链路；实现方失败不得抛异常。"""
+
+    async def send_reply_report(self, notice: ReplyReportNotice) -> bool:
+        """发送一条回复汇报；返回是否送达。"""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyReportBatch:
+    """一段窗口内合并后的回复汇报。"""
+
+    notices: tuple[ReplyReportNotice, ...]
+
+
+class ReplyBatchReporter(Protocol):
+    async def send_reply_batch(self, batch: ReplyReportBatch) -> bool:
+        """发送合并后的汇报；返回是否送达。"""
+        ...
+
+
 class Notifier(Protocol):
     """通知通道抽象；实现方负责格式化、发送与审计。"""
 

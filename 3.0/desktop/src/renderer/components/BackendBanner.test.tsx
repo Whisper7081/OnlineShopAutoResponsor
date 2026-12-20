@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+﻿import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendStatus, DesktopAPI } from '../../shared/ipc';
@@ -46,12 +46,6 @@ describe('BackendBanner', () => {
       },
       xianyu: {
         openLogin: vi.fn(),
-      },
-      wechat: {
-        openLogin: vi.fn(),
-        bridgeStatus: vi.fn(),
-        startBridge: vi.fn(),
-        stopBridge: vi.fn(),
       },
     };
   });

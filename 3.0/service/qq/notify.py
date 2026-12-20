@@ -7,7 +7,13 @@
 from __future__ import annotations
 
 from core.audit import AuditEntry, AuditSink
-from core.notify import AlertNotice, CustomizationNotice, EscalationNotice
+from core.notify import (
+    AlertNotice,
+    CustomizationNotice,
+    EscalationNotice,
+    ReplyReportBatch,
+    ReplyReportNotice,
+)
 from qq.client import QQBotClient
 
 #: 审计摘要上限。
@@ -77,6 +83,40 @@ def format_alert(notice: AlertNotice, *, text_limit: int = 800) -> str:
     return _truncate("\n".join(lines), text_limit)
 
 
+_CHANNEL_LABELS = {
+    "xianyu": "闲鱼",
+    "wecom": "企业微信",
+    "wechat": "个人微信",
+    "qq": "QQ",
+}
+
+
+def format_reply_report(notice: ReplyReportNotice, *, text_limit: int = 800) -> str:
+    """回复汇报模板：谁在哪个渠道回了什么，只陈述事实。"""
+    label = _CHANNEL_LABELS.get(notice.channel, notice.channel)
+    lines = [
+        f"【回复汇报】{label}",
+        f"对象：{notice.target_ref}",
+        f"内容：{notice.text.strip() or '（空）'}",
+        f"操作者：{notice.actor}",
+    ]
+    return _truncate("\n".join(lines), text_limit)
+
+
+def format_reply_batch(batch: ReplyReportBatch, *, text_limit: int = 800) -> str:
+    """合并汇报模板：一条消息里列出窗口内的多条回复，超长省略。"""
+    total = len(batch.notices)
+    lines = [f"【回复汇报】本时段 {total} 条"]
+    for notice in batch.notices[:12]:
+        label = _CHANNEL_LABELS.get(notice.channel, notice.channel)
+        mode = "人工" if notice.mode != "auto" else "自动"
+        snippet = notice.text.strip().replace("\n", " ")[:60]
+        lines.append(f"· {label} {notice.target_ref}（{mode}）：{snippet or '（空）'}")
+    if total > 12:
+        lines.append(f"… 其余 {total - 12} 条省略")
+    return _truncate("\n".join(lines), text_limit)
+
+
 class QQGroupNotifier:
     """`Notifier` 的 QQ 群实现。"""
 
@@ -125,6 +165,20 @@ class QQGroupNotifier:
             kind="alert",
             text=format_alert(notice, text_limit=self._text_limit),
             target=notice.target or notice.kind,
+        )
+
+    async def send_reply_report(self, notice: ReplyReportNotice) -> bool:
+        return await self._send(
+            kind="reply_report",
+            text=format_reply_report(notice, text_limit=self._text_limit),
+            target=notice.target_ref,
+        )
+
+    async def send_reply_batch(self, batch: ReplyReportBatch) -> bool:
+        return await self._send(
+            kind="reply_report",
+            text=format_reply_batch(batch, text_limit=self._text_limit),
+            target=f"batch:{len(batch.notices)}",
         )
 
     # ------------------------------------------------------------------ 内部

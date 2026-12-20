@@ -27,7 +27,13 @@ from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
 from core.audit import AuditEntry, AuditSink
 from core.learning import JournalSink
-from core.notify import CustomizationNotice, EscalationNotice, Notifier
+from core.notify import (
+    CustomizationNotice,
+    EscalationNotice,
+    Notifier,
+    ReplyReporter,
+    ReplyReportNotice,
+)
 from items_kb import ItemKnowledgeRecord, ItemKnowledgeStore
 from learning.playbook import Playbook
 from monitor.service import MonitorService
@@ -144,6 +150,7 @@ class SupportAgent:
         llm: LLMClient,
         audit: AuditSink,
         notifier: Notifier | None = None,
+        reporter: ReplyReporter | None = None,
         item_tracker: ItemTracker | None = None,
         items_kb: ItemKnowledgeStore | None = None,
         playbook: Playbook | None = None,
@@ -160,6 +167,7 @@ class SupportAgent:
         self._llm = llm
         self._audit = audit
         self._notifier = notifier
+        self._reporter = reporter
         self._item_tracker = item_tracker
         self._items_kb = items_kb
         self._playbook = playbook
@@ -448,7 +456,27 @@ class SupportAgent:
                 "typing_delay_ms": str(int(delay * 1000)),
             },
         )
+        await self._report_reply(inbound, text, mode=status.value)
         return PipelineOutcome(status, reply=text)
+
+    async def _report_reply(
+        self, inbound: InboundMessage, text: str, *, mode: str
+    ) -> None:
+        """把闲鱼回复摘要汇报到 QQ 群；失败静默，不影响主链路。"""
+        if self._reporter is None:
+            return
+        try:
+            await self._reporter.send_reply_report(
+                ReplyReportNotice(
+                    channel="xianyu",
+                    target_ref=inbound.buyer_id,
+                    text=_summarize(text),
+                    actor="agent",
+                    mode=mode,
+                )
+            )
+        except Exception:
+            return
 
     def _typing_delay(self, text: str) -> float:
         """按字符数模拟打字时间（秒）：ms/字 × 字数，再按上下限钳制。"""

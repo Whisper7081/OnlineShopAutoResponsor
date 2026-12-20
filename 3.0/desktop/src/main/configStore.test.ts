@@ -56,7 +56,6 @@ describe('ConfigStore', () => {
       wecomWebhookUrlConfigured: false,
       wecomCallbackTokenConfigured: false,
       wecomCallbackEncodingAesKeyConfigured: false,
-      wechatBridgeTokenConfigured: false,
       wechatNotifyTargetsConfigured: false,
       wechatAdminUserIdsConfigured: false,
     });
@@ -278,86 +277,4 @@ describe('ConfigStore', () => {
     expect(env.REPLY_RULES_PATH).toBe('C:\\custom\\reply-rules.md');
   });
 
-  it('个人微信目标与管理员标识只加密保存，并注入 WECHAT_* 环境变量', () => {
-    const store = new ConfigStore(tempDir, createFakeCipher());
-    const snapshot = store.save({
-      config: {
-        wechatBridgeUrl: 'http://127.0.0.1:8787',
-        wechatAllowAllMembers: false,
-        wechatNotifyTextLimit: 1800,
-        wechatBridgeTimeoutSeconds: 12,
-        wechatBridgeMaxAttempts: 2,
-      },
-      secrets: {
-        wechatBridgeToken: 'bridge-secret-test',
-        wechatNotifyTargets: 'room:ops-test,contact:owner-test',
-        wechatAdminUserIds: 'sender-test-1',
-      },
-    });
-
-    expect(snapshot.config.wechatBridgeUrl).toBe('http://127.0.0.1:8787');
-    expect(snapshot.config.wechatAllowAllMembers).toBe(false);
-    expect(snapshot.secrets).toEqual(
-      expect.objectContaining({
-        wechatBridgeTokenConfigured: true,
-        wechatNotifyTargetsConfigured: true,
-        wechatAdminUserIdsConfigured: true,
-      }),
-    );
-    expect(store.getWechatBridgeToken()).toBe('bridge-secret-test');
-    const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
-    expect(rawConfig).not.toContain('bridge-secret-test');
-    expect(rawConfig).not.toContain('ops-test');
-    expect(rawConfig).not.toContain('sender-test-1');
-    expect(rawConfig).not.toContain('WECHAT_NOTIFY_TARGETS');
-
-    const env = store.toBackendEnv();
-    expect(env.WECHAT_BRIDGE_URL).toBe('http://127.0.0.1:8787');
-    expect(env.WECHAT_BRIDGE_TOKEN).toBe('bridge-secret-test');
-    expect(env.WECHAT_NOTIFY_TARGETS).toBe('room:ops-test,contact:owner-test');
-    expect(env.WECHAT_ADMIN_USER_IDS).toBe('sender-test-1');
-    expect(env.WECHAT_ALLOW_ALL_MEMBERS).toBe('false');
-    expect(env.WECHAT_NOTIFY_TEXT_LIMIT).toBe('1800');
-    expect(env.WECHAT_BRIDGE_TIMEOUT_SECONDS).toBe('12');
-    expect(env.WECHAT_BRIDGE_MAX_ATTEMPTS).toBe('2');
-
-    store.save({ config: { wechatNotifyTextLimit: 1900 }, secrets: { wechatBridgeToken: '' } });
-    const nextSnapshot = store.readSnapshot();
-    expect(nextSnapshot.secrets.wechatBridgeTokenConfigured).toBe(true);
-    expect(store.toBackendEnv().WECHAT_BRIDGE_TOKEN).toBe('bridge-secret-test');
-    expect(store.toBackendEnv().WECHAT_NOTIFY_TEXT_LIMIT).toBe('1900');
-  });
-
-  it('拒绝半配置的个人微信桥接、非法目标与非 HTTP(S) 地址', () => {
-    const store = new ConfigStore(tempDir, createFakeCipher());
-    expect(() => store.save({ config: { wechatBridgeUrl: 'http://127.0.0.1:8787' } })).toThrow(
-      ConfigValidationError,
-    );
-    expect(() =>
-      store.save({
-        config: { wechatBridgeUrl: 'http://127.0.0.1:8787' },
-        secrets: { wechatNotifyTargets: 'ops-test' },
-      }),
-    ).toThrow(ConfigValidationError);
-    expect(() =>
-      store.save({
-        config: { wechatBridgeUrl: 'http://127.0.0.1:8787' },
-        secrets: { wechatNotifyTargets: 'room:' },
-      }),
-    ).toThrow(ConfigValidationError);
-    expect(() =>
-      store.save({
-        config: { wechatBridgeUrl: 'file:///C:/bridge' },
-        secrets: { wechatNotifyTargets: 'room:ops-test' },
-      }),
-    ).toThrow(ConfigValidationError);
-    expect(() =>
-      store.save({
-        config: { wechatBridgeUrl: 'http://127.0.0.1:8787', wechatBridgeMaxAttempts: 4 },
-        secrets: { wechatNotifyTargets: 'room:ops-test' },
-      }),
-    ).toThrow(ConfigValidationError);
-    expect(store.readConfig().wechatBridgeUrl).toBe('');
-    expect(store.readSnapshot().secrets.wechatNotifyTargetsConfigured).toBe(false);
-  });
 });

@@ -470,7 +470,7 @@ def test_natural_language_disabled_ignores_chat(
 ) -> None:
     llm = FakeLLM([])  # 若被调用会抛 LLMError
     app = create_app(
-        settings=qq_settings(settings_factory),  # 默认 qq_nl_enabled=False
+        settings=qq_settings(settings_factory, qq_nl_enabled=False),
         channel=MockXianyuChannel(),
         llm=llm,
         qq_client=RecordingQQBotClient(),
@@ -492,7 +492,7 @@ def test_chat_answers_in_group(
     llm = FakeLLM(["内部答疑：定制需要先确认材质与刻字内容。"])
     qq_client = RecordingQQBotClient()
     app = create_app(
-        settings=qq_settings(settings_factory, qq_chat_enabled=True),
+        settings=qq_settings(settings_factory, qq_nl_enabled=False, qq_chat_enabled=True),
         channel=MockXianyuChannel(),
         llm=llm,
         qq_client=qq_client,
@@ -520,7 +520,12 @@ def test_chat_with_buyer_context_injects_session_and_item(
     llm = FakeLLM(["建议先按商品详情回答定制问题。", "该会话目前正常，可以继续自动回复。"])
     qq_client = RecordingQQBotClient()
     app = create_app(
-        settings=qq_settings(settings_factory, qq_chat_enabled=True, qq_chat_context_enabled=True),
+        settings=qq_settings(
+            settings_factory,
+            qq_nl_enabled=False,
+            qq_chat_enabled=True,
+            qq_chat_context_enabled=True,
+        ),
         channel=channel,
         llm=llm,
         qq_client=qq_client,

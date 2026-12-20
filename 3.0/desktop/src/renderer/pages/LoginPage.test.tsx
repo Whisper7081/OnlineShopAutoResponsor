@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+﻿import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as xianyuApi from '../api/xianyu';
@@ -145,12 +145,6 @@ describe('LoginPage', () => {
         testQq: vi.fn(),
       },
       xianyu: { openLogin },
-      wechat: {
-        openLogin: vi.fn(),
-        bridgeStatus: vi.fn(),
-        startBridge: vi.fn(),
-        stopBridge: vi.fn(),
-      },
     };
 
     try {

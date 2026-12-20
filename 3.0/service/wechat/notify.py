@@ -6,7 +6,7 @@ import uuid
 
 from core.audit import AuditEntry, AuditSink
 from core.notify import AlertNotice, CustomizationNotice, EscalationNotice
-from wechat.bridge import WechatBridge
+from wechat.ports import WechatClient
 from wechat.targets import WechatTarget
 
 SUMMARY_LIMIT = 120
@@ -68,7 +68,7 @@ class WechatNotifier:
     def __init__(
         self,
         *,
-        client: WechatBridge,
+        client: WechatClient,
         targets: tuple[WechatTarget, ...],
         audit: AuditSink,
         text_limit: int = 2000,
@@ -89,6 +89,7 @@ class WechatNotifier:
             kind="customization",
             text=format_customization(notice, text_limit=self._text_limit),
             target_ref=notice.buyer_id,
+            urgent=True,
         )
 
     async def send_escalation(self, notice: EscalationNotice) -> bool:
@@ -96,6 +97,7 @@ class WechatNotifier:
             kind="escalation",
             text=format_escalation(notice, text_limit=self._text_limit),
             target_ref=notice.buyer_id,
+            urgent=True,
         )
 
     async def send_alert(self, notice: AlertNotice) -> bool:
@@ -103,14 +105,19 @@ class WechatNotifier:
             kind="alert",
             text=format_alert(notice, text_limit=self._text_limit),
             target_ref=notice.target or notice.kind,
+            urgent=True,
         )
 
-    async def _send(self, *, kind: str, text: str, target_ref: str) -> bool:
+    async def _send(
+        self, *, kind: str, text: str, target_ref: str, urgent: bool = False
+    ) -> bool:
         any_ok = False
         for target in self._targets:
             request_id = uuid.uuid4().hex
             try:
-                result = await self._client.send(target, text, request_id=request_id)
+                result = await self._client.send(
+                    target, text, request_id=request_id, urgent=urgent
+                )
                 ok = result.ok
                 attempts = result.attempts
                 error = result.error

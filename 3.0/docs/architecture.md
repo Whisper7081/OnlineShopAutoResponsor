@@ -1,6 +1,6 @@
 # 系统架构
 
-本文概览当前代码的职责和依赖边界。企业微信 2.0 后端与桌面端企微设置页均已实现；3.0 按维护者授权新增个人微信号 / 个人微信群 Wechaty 桥接与捞人通知。
+本文概览当前代码的职责和依赖边界。企业微信 2.0 后端与桌面端企微设置页均已实现；3.0 个人微信接入本机 4.x 客户端（网页版桥接已删除）。
 
 ## 运行结构
 
@@ -19,7 +19,7 @@ service/main.py ── runtime assembly / routes / lifecycle
     ├── qq/           implemented official QQ Bot adapter
     ├── wecom/        implemented WeCom backend adapter
     ├── wechat/       personal WeChat direction, HTTP bridge client and inbound command adapter
-    ├── wechat-bridge/ standalone Wechaty login and send process (Node)
+    ├── wechat_pc/ local WeChat 4.x client adapter (read local DB, send via UIA/OCR)
     ├── learning/     local summaries, playbook and buyer records
     └── monitor/      alerts and read-only operational analysis
 ```
@@ -29,7 +29,9 @@ service/main.py ── runtime assembly / routes / lifecycle
 1. `service/xianyu/` receives an inbound message and normalizes it for the service pipeline.
 2. The pipeline deduplicates and updates session history/state. A paused session is recorded without generating an automatic reply.
 3. `service/agent/` builds a response using `agent/reply-rules.md`, available item/context data and the configured LLM provider. Output passes the reply guard before sending.
-4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ、企业微信与个人微信桥接通知器可并行组合，个人微信只向配置的发送白名单目标发送。人工接管由共享会话锁在 QQ、企业微信、个人微信之间互斥，冲突写入 `<channel>.channel.conflict` 审计。
+4. Uncertainty or configured business events can notify a human through the `core.notify.Notifier` interface; QQ、企业微信与个人微信通知器可并行组合，个人微信只向配置的发送白名单目标发送。人工接管由共享会话锁在 QQ、企业微信、个人微信之间互斥，冲突写入 `<channel>.channel.conflict` 审计。
+
+5. 回复汇报走独立旁路 `core.notify.ReplyReporter`：闲鱼自动回复与 QQ / 企业微信 / 个人微信的人工代发成功后，把「渠道 + 对象 + 内容摘要 + 操作者」同步到 QQ 群（`qq.notify` 审计，`kind=reply_report`）。默认按 `REPLY_REPORT_WINDOW_SECONDS=60` 的窗口合并成一条消息，避免占用 QQ 群机器人主动消息额度；设为 `0` 则逐条汇报。汇报失败只静默，不影响发送主链路；未配置 QQ 时该能力自动关闭。
 5. State changes and outbound actions are recorded through the audit interface. Learning and monitor modules consume local interaction/audit data for their supported functions.
 
 ## Module responsibilities
@@ -45,7 +47,7 @@ service/main.py ── runtime assembly / routes / lifecycle
 | `service/qq/` | Official QQ Bot events, commands, WebSocket, webhook and notifications | Implemented |
 | `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
 | `service/wechat/` | Personal WeChat targets, HTTP bridge client, notifier and inbound command adapter | Implemented; outbound notifications and text commands |
-| `wechat-bridge/` | Standalone Wechaty process for personal WeChat QR login and room/contact send | Implemented; real account verification pending |
+| `wechat_pc/` | Local WeChat 4.x adapter: DB polling for inbound, UIA/OCR for outbound | Implemented; real-device verification pending |
 | `service/learning/` | Local playbook, buyer records and daily summaries | Implemented |
 | `service/monitor/` | Alerts, question aggregation and optional read-only dashboard capture | Implemented, with dashboard marked experimental |
 | `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |

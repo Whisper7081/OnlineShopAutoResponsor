@@ -566,7 +566,7 @@ async def test_nl_new_request_replaces_pending_proposal(
     parser = StubIntentParser(
         [
             _pause_action(),
-            ProposedAction(kind=IntentKind.STATUS, buyer_id=BUYER, reason="改为查询"),
+            ProposedAction(kind=IntentKind.PAUSE, buyer_id="buyer-2", reason="改为暂停另一个买家"),
         ]
     )
     dispatcher, _ = make_dispatcher(machine, audit, nl_enabled=True, parser=parser)
@@ -576,11 +576,12 @@ async def test_nl_new_request_replaces_pending_proposal(
     confirmed = await dispatcher.handle(event("yes", event_id="nl-3"))
 
     assert replaced.reason == "nl_proposed"
-    assert "查询" in (replaced.reply or "")
+    assert "暂停" in (replaced.reply or "")
     assert confirmed.handled is True
     assert confirmed.reply is not None
-    assert "会话 buyer-1" in confirmed.reply
-    assert (await machine.get(BUYER)).state is SessionState.AUTO  # 只查询，未改状态
+    assert "暂停" in confirmed.reply
+    assert (await machine.get(BUYER)).state is SessionState.AUTO  # 原买家未被暂停
+    assert (await machine.get("buyer-2")).state is SessionState.PAUSED
 
 
 async def test_nl_confirm_requires_same_sender(

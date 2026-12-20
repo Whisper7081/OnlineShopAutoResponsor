@@ -37,10 +37,6 @@ export interface IpcHandlers {
     request?: TestQqRequest,
   ) => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.xianyuOpenLogin]: () => Promise<IpcResult<unknown>>;
-  [IPC_CHANNELS.wechatOpenLogin]: (token: string) => Promise<IpcResult<unknown>>;
-  [IPC_CHANNELS.wechatBridgeStatus]: (token: string) => Promise<IpcResult<unknown>>;
-  [IPC_CHANNELS.wechatBridgeStart]: (token: string) => Promise<IpcResult<unknown>>;
-  [IPC_CHANNELS.wechatBridgeStop]: (token: string) => Promise<IpcResult<unknown>>;
 }
 
 function isString(value: unknown, maxLen = 4096): value is string {
@@ -83,10 +79,6 @@ async function dispatch(
 
     case IPC_CHANNELS.authLogout:
     case IPC_CHANNELS.configRead:
-    case IPC_CHANNELS.wechatOpenLogin:
-    case IPC_CHANNELS.wechatBridgeStatus:
-    case IPC_CHANNELS.wechatBridgeStart:
-    case IPC_CHANNELS.wechatBridgeStop:
       if (args.length !== 1 || !isString(args[0], 256)) return { ok: false, code: 'invalid_args' };
       return handlers[channel](args[0]);
 

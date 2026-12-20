@@ -55,6 +55,6 @@ pnpm build
 
 桌面端页面与接口对应关系以当前实现和 [API 契约](api-contracts.md) 为准。已新增「运营总览看板（`/overview`）」作为默认首页，聚合会话/回复趋势、全通道健康状态、护栏原因分布、QQ/企微双通道统计、高频问题缺口、热门商品、话术 TOP 5、告警速览及按需触发的 P3 抓取值。企业微信后端与桌面端企微配置页（设置页「企业微信 Bot 配置」Tab）均已实现，敏感凭据经 `safeStorage` 加密保存并注入后端环境变量；后续联调与清单见[企微实施清单](wecom-implementation-plan.md)。
 
-设置页「个人微信配置」Tab 用于配置和查看个人微信桥接：桥接地址与高级参数写入 `config.json`；桥接口令、发送白名单/允许会话与管理员 sender ID 经 `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量，渲染层不保存这些明文。页面可调用 `GET /api/wechat/status` 刷新登录/就绪状态与白名单/管理员数量，并通过受限 IPC `wechat:bridge-status/start/stop`（需设置会话 token）显示桌面托管进程状态、启动或停止独立桥接子进程；启动仅接受已保存的 `127.0.0.1:<显式端口>` HTTP 地址并等待 `/status` 可达，子进程经环境变量获得桥接口令与后端地址，登录态位于 userData。「退出登录」调用后端 `POST /api/wechat/logout`。扫码入口为受限 IPC `wechat:open-login`（需设置会话 token），主进程校验配置的桥接地址为不含凭据/查询/片段的本机 loopback HTTP(S) 地址后，仅用系统浏览器打开 `/login`；二维码和口令不会通过 IPC 返回，进入渲染层状态或写入日志。
+设置页「个人微信配置」Tab 只保留发送白名单/允许会话、管理员 sender ID、全员开关与通知长度：白名单与管理员经 `safeStorage` 加密保存并注入 `WECHAT_*` 环境变量，渲染层不保存明文。页面调用 `GET /api/wechat/status` 刷新本机客户端登录/就绪、白名单数量、指令就绪与脱敏错误。网页版桥接的地址、口令、启动/停止、扫码登录与退出登录 IPC 均已删除；登录态由用户自己的微信客户端管理。
 
 运营总览增加个人微信健康卡，四渠道（含个人微信）通道表增加“冲突拦截”列；数据来自 `GET /api/monitor/overview` 的 `channels[].conflicts`，由共享会话锁的 `<channel>.channel.conflict` 审计汇总。

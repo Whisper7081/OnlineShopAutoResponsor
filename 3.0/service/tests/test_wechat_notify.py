@@ -4,13 +4,13 @@ import pytest
 
 from core.audit import InMemoryAuditLog
 from core.notify import AlertNotice, CustomizationNotice, EscalationNotice
-from wechat.bridge import WechatBridgeStatus, WechatSendResult
 from wechat.notify import (
     WechatNotifier,
     format_alert,
     format_customization,
     format_escalation,
 )
+from wechat.ports import WechatSendResult, WechatStatus
 from wechat.targets import WechatTarget, WechatTargetKind
 
 ROOM = WechatTarget(kind=WechatTargetKind.ROOM, target="运营群-secret")
@@ -20,17 +20,24 @@ CONTACT = WechatTarget(kind=WechatTargetKind.CONTACT, target="老板-secret")
 class FakeBridge:
     def __init__(self, *, fail_targets: tuple[WechatTarget, ...] = ()) -> None:
         self.sent: list[tuple[WechatTarget, str, str | None]] = []
+        self.urgent: list[bool] = []
         self.fail_targets = fail_targets
         self.raise_exc: Exception | None = None
         self.closed = False
-        self.status_result = WechatBridgeStatus(ok=True, logged_in=True, ready=True)
+        self.status_result = WechatStatus(ok=True, logged_in=True, ready=True)
 
     async def send(
-        self, target: WechatTarget, text: str, *, request_id: str | None = None
+        self,
+        target: WechatTarget,
+        text: str,
+        *,
+        request_id: str | None = None,
+        urgent: bool = False,
     ) -> WechatSendResult:
         if self.raise_exc is not None:
             raise self.raise_exc
         self.sent.append((target, text, request_id))
+        self.urgent.append(urgent)
         return WechatSendResult(
             ok=target not in self.fail_targets,
             attempts=1,
@@ -38,7 +45,7 @@ class FakeBridge:
             error="send_failed" if target in self.fail_targets else None,
         )
 
-    async def status(self) -> WechatBridgeStatus:
+    async def status(self) -> WechatStatus:
         return self.status_result
 
     async def aclose(self) -> None:
@@ -62,6 +69,7 @@ async def test_notifier_sends_escalation_to_room_and_contact() -> None:
 
     assert ok is True
     assert [item[0] for item in bridge.sent] == [ROOM, CONTACT]
+    assert bridge.urgent == [True, True]
     assert len({item[2] for item in bridge.sent}) == 2
     assert all("【个人微信·捞人】" in item[1] for item in bridge.sent)
     assert all("能便宜点吗" in item[1] for item in bridge.sent)

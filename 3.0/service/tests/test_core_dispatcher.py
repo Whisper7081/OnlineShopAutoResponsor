@@ -468,3 +468,20 @@ async def test_agent_paused_session_allows_any_channel_and_concurrent_race_is_se
     reasons = sorted([qq_out.reason or "", wc_out.reason or ""])
     assert reasons == ["failed", "ok"]
     assert len(sender.texts) == 1
+
+
+@pytest.mark.asyncio
+async def test_natural_language_status_runs_without_confirmation() -> None:
+    parser = FakeIntentParser(
+        ProposedAction(kind=IntentKind.STATUS, buyer_id="buyer-1", reason="查询状态")
+    )
+    dispatcher, _machine, audit, _sender = _make_dispatcher(
+        profile=WECOM_PROFILE, nl_enabled=True, intent_parser=parser
+    )
+
+    out = await dispatcher.handle(_event("nl-status", "buyer-1 现在什么情况？"))
+
+    assert out.handled is True
+    assert out.reply and "buyer-1" in out.reply
+    assert "wecom.nl.proposed" not in audit.events()
+    assert parser.calls == ["buyer-1 现在什么情况？"]

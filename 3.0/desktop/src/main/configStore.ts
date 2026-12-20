@@ -36,7 +36,6 @@ interface EncryptedSecrets {
   wecomWebhookUrl?: string;
   wecomCallbackToken?: string;
   wecomCallbackEncodingAesKey?: string;
-  wechatBridgeToken?: string;
   wechatNotifyTargets?: string;
   wechatAdminUserIds?: string;
   adminPasswordHash?: string;
@@ -63,7 +62,6 @@ const STRING_LIMITS = {
   wecomAdminUserIds: 2048,
   wecomWsUrl: 512,
   wecomCallbackReceiveId: 128,
-  wechatBridgeUrl: 512,
   redisUrl: 512,
   replyRulesPath: 512,
   auditLogPath: 512,
@@ -110,8 +108,6 @@ const NUMBER_RULES = {
   wecomChatMinIntervalSeconds: { min: 0, max: 300, integer: false },
   wecomChatGroupPerMinute: { min: 1, max: 300, integer: true },
   wechatNotifyTextLimit: { min: 50, max: 4000, integer: true },
-  wechatBridgeTimeoutSeconds: { min: 1, max: 120, integer: false },
-  wechatBridgeMaxAttempts: { min: 1, max: 3, integer: true },
   sessionHistoryLimit: { min: 1, max: 100, integer: true },
   playbookMaxEntries: { min: 1, max: 500, integer: true },
   playbookInjectChars: { min: 100, max: 5000, integer: true },
@@ -180,7 +176,6 @@ export class ConfigStore {
       'wecomWebhookUrl',
       'wecomCallbackToken',
       'wecomCallbackEncodingAesKey',
-      'wechatBridgeToken',
       'wechatNotifyTargets',
       'wechatAdminUserIds',
     ] as const) {
@@ -226,11 +221,6 @@ export class ConfigStore {
     return this.readSecrets().qqBotSecret ?? '';
   }
 
-  /** 仅主进程内部使用（启动独立桥接进程），绝不返回给渲染进程 */
-  getWechatBridgeToken(): string {
-    return this.readSecrets().wechatBridgeToken ?? '';
-  }
-
   /**
    * 构造注入给 Python 子进程的环境变量（AGENTS.md §12）：
    * 只在内存中传递，不写 `.env`；空路径不覆盖打包态默认路径。
@@ -270,8 +260,6 @@ export class ConfigStore {
       WECOM_CHAT_MIN_INTERVAL_SECONDS: String(cfg.wecomChatMinIntervalSeconds),
       WECOM_CHAT_GROUP_PER_MINUTE: String(cfg.wecomChatGroupPerMinute),
       WECHAT_NOTIFY_TEXT_LIMIT: String(cfg.wechatNotifyTextLimit),
-      WECHAT_BRIDGE_TIMEOUT_SECONDS: String(cfg.wechatBridgeTimeoutSeconds),
-      WECHAT_BRIDGE_MAX_ATTEMPTS: String(cfg.wechatBridgeMaxAttempts),
       WECHAT_ALLOW_ALL_MEMBERS: String(cfg.wechatAllowAllMembers),
       XIANYU_BACKEND: cfg.xianyuBackend,
       SESSION_BACKEND: cfg.sessionBackend,
@@ -317,8 +305,6 @@ export class ConfigStore {
       env.WECOM_CALLBACK_ENCODING_AES_KEY = secrets.wecomCallbackEncodingAesKey;
     }
     if (cfg.wecomCallbackReceiveId) env.WECOM_CALLBACK_RECEIVE_ID = cfg.wecomCallbackReceiveId;
-    if (cfg.wechatBridgeUrl) env.WECHAT_BRIDGE_URL = cfg.wechatBridgeUrl;
-    if (secrets.wechatBridgeToken) env.WECHAT_BRIDGE_TOKEN = secrets.wechatBridgeToken;
     if (secrets.wechatNotifyTargets) env.WECHAT_NOTIFY_TARGETS = secrets.wechatNotifyTargets;
     if (secrets.wechatAdminUserIds) env.WECHAT_ADMIN_USER_IDS = secrets.wechatAdminUserIds;
     if (cfg.redisUrl) env.REDIS_URL = cfg.redisUrl;
@@ -356,8 +342,6 @@ export class ConfigStore {
           typeof raw.wecomCallbackEncodingAesKey === 'string'
             ? raw.wecomCallbackEncodingAesKey
             : undefined,
-        wechatBridgeToken:
-          typeof raw.wechatBridgeToken === 'string' ? raw.wechatBridgeToken : undefined,
         wechatNotifyTargets:
           typeof raw.wechatNotifyTargets === 'string' ? raw.wechatNotifyTargets : undefined,
         wechatAdminUserIds:
@@ -397,7 +381,6 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
     wecomWebhookUrlConfigured: Boolean(secrets.wecomWebhookUrl),
     wecomCallbackTokenConfigured: Boolean(secrets.wecomCallbackToken),
     wecomCallbackEncodingAesKeyConfigured: Boolean(secrets.wecomCallbackEncodingAesKey),
-    wechatBridgeTokenConfigured: Boolean(secrets.wechatBridgeToken),
     wechatNotifyTargetsConfigured: Boolean(secrets.wechatNotifyTargets),
     wechatAdminUserIdsConfigured: Boolean(secrets.wechatAdminUserIds),
     // 没有声明任何供应商密钥时省略该字段，保持旧快照形状不变
@@ -592,36 +575,18 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
 }
 
 /**
- * 个人微信配置的后端启动约束：未启用时允许全空，启用后必须同时有桥接地址和通知目标。
- * 目标与会话管理员标识只在加密 secrets 中处理，错误信息不回显其内容。
+ * 个人微信配置约束：未启用时允许全空，启用后必须有通知目标。
+ * 目标与管理员标识只在加密 secrets 中处理，错误信息不回显其内容。
  */
 function validateWechatConfiguration(config: AppConfig, secrets: EncryptedSecrets): void {
-  const url = config.wechatBridgeUrl.trim();
-  const token = secrets.wechatBridgeToken?.trim() ?? '';
   const targets = secrets.wechatNotifyTargets?.trim() ?? '';
   const adminIds = secrets.wechatAdminUserIds?.trim() ?? '';
-  if (!url && !token && !targets && !adminIds && !config.wechatAllowAllMembers) return;
-  if (!url || !targets) {
-    throw new ConfigValidationError('个人微信配置不完整：需同时填写桥接地址和通知目标');
+  if (!targets && !adminIds && !config.wechatAllowAllMembers) return;
+  if (!targets) {
+    throw new ConfigValidationError('个人微信配置不完整：需填写通知目标');
   }
-  if (token.length > 512 || targets.length > 4096 || adminIds.length > 2048) {
+  if (targets.length > 4096 || adminIds.length > 2048) {
     throw new ConfigValidationError('个人微信配置长度超出限制');
-  }
-
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(url);
-  } catch {
-    throw new ConfigValidationError('个人微信桥接地址不合法');
-  }
-  if (
-    (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
-    parsedUrl.username ||
-    parsedUrl.password ||
-    parsedUrl.search ||
-    parsedUrl.hash
-  ) {
-    throw new ConfigValidationError('个人微信桥接地址需为不含凭据、查询参数或片段的 HTTP(S) 地址');
   }
 
   let targetCount = 0;
