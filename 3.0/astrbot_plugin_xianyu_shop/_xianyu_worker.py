@@ -7,12 +7,47 @@ import base64
 import contextlib
 import hashlib
 import json
+import socket
 import sys
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from typing import Any
 from uuid import uuid4
+
+_WEBSOCKET_HOST = "wss-goofish.dingtalk.com"
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+
+def _sort_ipv4_first(host: Any, infos: list[Any]) -> list[Any]:
+    """Prefer IPv4 for the Xianyu WebSocket host.
+
+    部分网络会公布 IPv6 地址但没有可用的 IPv6 路由。asyncio 先尝试 IPv6 时，SDK 的
+    WebSocket 会在连接超时前都轮不到 IPv4。只对该 WebSocket 主机名排序，保留原
+    getaddrinfo 的顺序作为同族内兜底。
+    """
+    if host in (_WEBSOCKET_HOST, _WEBSOCKET_HOST.encode()):
+        return sorted(infos, key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+    return infos
+
+
+def _ipv4_first_getaddrinfo(
+    host: Any,
+    port: Any,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+) -> list[Any]:
+    return _sort_ipv4_first(
+        host,
+        _REAL_GETADDRINFO(host, port, family, type, proto, flags),
+    )
+
+
+def _prefer_ipv4_for_websocket() -> None:
+    if socket.getaddrinfo is not _ipv4_first_getaddrinfo:
+        socket.getaddrinfo = _ipv4_first_getaddrinfo
 
 
 def _value(value: Any) -> str:
@@ -317,6 +352,7 @@ async def _perform(channel: Channel, request: dict[str, Any]) -> None:
 
 
 async def _serve() -> None:
+    _prefer_ipv4_for_websocket()
     stream = sys.stdin.buffer
     first = json.loads(await asyncio.to_thread(stream.readline))
     if first["op"] != "open":

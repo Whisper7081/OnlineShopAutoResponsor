@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import socket
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -67,6 +68,16 @@ def test_base64_json_payload_is_decoded():
         "customer",
         "你好",
     )
+
+
+def test_websocket_resolution_prefers_ipv4():
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+    ]
+    ordered = worker._sort_ipv4_first(worker._WEBSOCKET_HOST, infos)
+    assert [item[0] for item in ordered] == [socket.AF_INET, socket.AF_INET6]
+    assert worker._sort_ipv4_first("example.invalid", infos) == infos
 
 
 def test_missing_ids_use_bounded_dedup_window(monkeypatch):
