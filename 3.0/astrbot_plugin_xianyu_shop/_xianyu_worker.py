@@ -85,10 +85,14 @@ class Decoder:
                     try:
                         raw = json.loads(raw)
                     except json.JSONDecodeError:
-                        # SDK 的 Base64 + MessagePack 兼容入口。
-                        from pyxianyu.utils.xianyu_utils import decrypt
+                        try:
+                            # 真实推送里也有 Base64 编码的 JSON。
+                            raw = json.loads(base64.b64decode(raw).decode("utf-8"))
+                        except Exception:
+                            # SDK 的 Base64 + MessagePack 兼容入口。
+                            from pyxianyu.utils.xianyu_utils import decrypt
 
-                        raw = json.loads(decrypt(raw))
+                            raw = json.loads(decrypt(raw))
                 if isinstance(raw, dict):
                     message = self._one(raw)
                     if message:
