@@ -59,6 +59,16 @@ def test_batch_keeps_order_filters_self_and_extracts_images():
     assert next(decoder.decode(packet(text="", contentType=2)))["text"] == "[图片]"
 
 
+def test_base64_json_payload_is_decoded():
+    encoded = base64.b64encode(json.dumps(packet(text="你好")).encode("utf-8")).decode("ascii")
+    item = next(worker.Decoder("seller").decode(batch(encoded)))
+    assert (item["conversation_id"], item["buyer_id"], item["text"]) == (
+        "chat",
+        "customer",
+        "你好",
+    )
+
+
 def test_missing_ids_use_bounded_dedup_window(monkeypatch):
     decoder = worker.Decoder("seller")
     times = iter([1, 2, 63])
