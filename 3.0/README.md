@@ -1,5 +1,13 @@
 # xianyu-custom-agent 3.0
 
+**AstrBot** · [中文使用指南](astrbot_plugin_xianyu_shop/README.md) · [English setup and operations guide](astrbot_plugin_xianyu_shop/README.en.md)
+
+**Windows x64**　从 [GitHub Releases](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.1) 下载 `backend-3.0-astrbot-win-x64.zip`，完整解压后运行 `backend/backend.exe`。首次启动需联网安装依赖。打开 [本机 WebUI](http://127.0.0.1:6185/) 设置模型和运营会话。已有 AstrBot 可直接上传同一版本的 `astrbot_plugin_xianyu_shop.zip`。
+
+**Windows x64**　[Download the AstrBot build](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.1), extract the full archive and run `backend/backend.exe`. First launch requires internet access. Open the [local WebUI](http://127.0.0.1:6185/) to configure a model and staff chat. For an existing AstrBot installation, upload `astrbot_plugin_xianyu_shop.zip` instead.
+
+构建 Windows 版见 [启动器构建说明 / Windows build instructions](scripts/astrbot_windows/README.md)。
+
 3.0 是当前开发版本。闲鱼客服的新后端使用 [AstrBot 原生插件](astrbot_plugin_xianyu_shop/README.md)。AstrBot 接收消息、管理会话与模型，插件处理闲鱼接入、商品规则、人工接管和运营通知。首次使用请先在模拟通道验收。
 
 在本目录运行 `python scripts/package_astrbot.py` 生成 `dist/astrbot_plugin_xianyu_shop.zip`，通过 AstrBot 插件管理上传。不要把整个仓库作为单个插件安装。真实通道切换前请停掉原程序，避免同一店铺出现两个回复者。

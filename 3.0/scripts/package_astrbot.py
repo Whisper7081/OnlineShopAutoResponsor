@@ -20,6 +20,7 @@ FILES = (
     "policy.py",
     "reply-rules.md",
     "README.md",
+    "README.en.md",
 )
 
 
