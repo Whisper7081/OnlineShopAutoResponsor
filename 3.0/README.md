@@ -1,8 +1,12 @@
 # xianyu-custom-agent 3.0
 
-3.0 是当前唯一开发版本，基于 `2.0/` 的非 Markdown 文件建立。`1.0/` 与 `2.0/` 保持只读，不在其中开发。当前重点是个人微信号与个人微信群接入：独立 Wechaty 桥接负责扫码登录与消息发送，FastAPI 后端负责通知编排、审计与状态接口。
+3.0 是当前开发版本。闲鱼客服的新后端使用 [AstrBot 原生插件](astrbot_plugin_xianyu_shop/README.md)。AstrBot 接收消息、管理会话与模型，插件处理闲鱼接入、商品规则、人工接管和运营通知。首次使用请先在模拟通道验收。
 
-## 快速开始
+在本目录运行 `python scripts/package_astrbot.py` 生成 `dist/astrbot_plugin_xianyu_shop.zip`，通过 AstrBot 插件管理上传。不要把整个仓库作为单个插件安装。真实通道切换前请停掉原程序，避免同一店铺出现两个回复者。
+
+原 Electron 桌面端及配套的 FastAPI 服务保留用于回退，以下为这套旧版的运行说明。两条运行路径各自独立。
+
+## 旧版桌面端快速开始
 
 后端（Python 3.11+、uv）：
 

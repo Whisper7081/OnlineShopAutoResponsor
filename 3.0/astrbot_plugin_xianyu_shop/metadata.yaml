@@ -1,0 +1,6 @@
+name: astrbot_plugin_xianyu_shop
+display_name: 闲鱼店铺客服
+desc: 闲鱼收发适配器，使用 AstrBot 的模型、对话管理和管理员通道，支持人工接管与商品规则。
+author: KisugiToshiharu
+version: v0.1.0
+astrbot_version: ">=4.30.5,<5"
