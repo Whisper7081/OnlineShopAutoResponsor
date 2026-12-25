@@ -250,11 +250,14 @@ export default function LlmProvidersEditor({
       return;
     }
     if (envName && !ENV_NAME.test(envName)) {
+      const looksLikeSecret = /^sk[-_]/i.test(envName);
       setLookup(index, {
         loading: false,
         models: [],
         message: null,
-        error: '请先填写合法的 api_key_env（大写字母开头），或清空后使用已保存的默认 API Key',
+        error: looksLikeSecret
+          ? '这里填写的是变量名，不是 sk- 密钥。请改成 DEEPSEEK_API_KEY 这类变量名，并把 sk-... 填到下方独立 API Key 输入框'
+          : '请先填写合法的 api_key_env（大写字母开头，只能包含大写字母、数字和下划线），或清空后使用已保存的默认 API Key',
       });
       return;
     }
@@ -307,8 +310,17 @@ export default function LlmProvidersEditor({
 
   const addProvider = (): void => {
     const used = new Set(cards.map((card) => card.name.trim()));
+    const usedEnvNames = new Set(
+      cards.map((card) => card.api_key_env.trim()).filter(Boolean),
+    );
     let suffix = cards.length + 1;
     while (used.has(`provider-${suffix}`)) suffix += 1;
+    let envSuffix = suffix;
+    let suggestedEnvName = `PROVIDER_${envSuffix}_API_KEY`;
+    while (usedEnvNames.has(suggestedEnvName)) {
+      envSuffix += 1;
+      suggestedEnvName = `PROVIDER_${envSuffix}_API_KEY`;
+    }
     setModelLookups({});
     emitCards([
       ...cards,
@@ -318,7 +330,7 @@ export default function LlmProvidersEditor({
         model: '',
         priority: '100',
         enabled: true,
-        api_key_env: '',
+        api_key_env: suggestedEnvName,
         extraBody: '{}',
         roles: [],
         raw: {},
@@ -515,15 +527,27 @@ export default function LlmProvidersEditor({
                     <span>启用该供应商</span>
                   </label>
                 </div>
-                <label className="block text-xs text-slate-600">
-                  API Key 环境变量（api_key_env，如 DEEPSEEK_API_KEY）
-                  <input
-                    className="input input-sm mt-1 font-mono"
-                    placeholder="DEEPSEEK_API_KEY"
-                    value={card.api_key_env}
-                    onChange={(event) => updateCard(index, { api_key_env: event.target.value })}
-                  />
-                </label>
+                <div className="block text-xs text-slate-600">
+                  <label className="block">
+                    API Key 变量名（api_key_env，不是 sk- 密钥）
+                    <input
+                      className="input input-sm mt-1 font-mono"
+                      placeholder="例如 DEEPSEEK_API_KEY"
+                      value={card.api_key_env}
+                      onChange={(event) => updateCard(index, { api_key_env: event.target.value })}
+                    />
+                  </label>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                    这里只填环境变量名（大写字母、数字、下划线）；真正的 sk-... API Key 请填到下方“独立 API Key”密码框。
+                  </p>
+                  {envName && !envValid && (
+                    <p className="mt-1 text-[11px] leading-relaxed text-amber-700">
+                      {/^sk[-_]/i.test(envName)
+                        ? '检测到你把 sk- 密钥填到了变量名里。变量名请改成 DEEPSEEK_API_KEY 这类名称，实际 sk-... 密钥填到下方独立 API Key 输入框。'
+                        : '变量名需以大写字母开头，只能包含大写字母、数字和下划线，例如 DEEPSEEK_API_KEY。'}
+                    </p>
+                  )}
+                </div>
                 <label className="block text-xs text-slate-600">
                   厂商附加参数（extra_body，可选 JSON 对象）
                   <textarea
@@ -571,7 +595,7 @@ export default function LlmProvidersEditor({
               )}
               {envName && !envValid && (
                 <p className="mt-2 text-[11px] text-amber-700">
-                  填写合法的 api_key_env 后，可在此为该供应商设置独立加密 API Key。
+                  填写合法的变量名后，可在此为该供应商设置独立加密 API Key。
                 </p>
               )}
             </section>

@@ -94,7 +94,7 @@ describe('LlmProvidersEditor', () => {
     >;
     expect(edited.map((item) => item.name)).toEqual(['deepseek', 'provider-2']);
     expect(edited[1].base_url).toBe('https://backup.example.com/v1');
-    expect(edited[1]).not.toHaveProperty('api_key_env');
+    expect(edited[1].api_key_env).toBe('PROVIDER_2_API_KEY');
 
     const card = screen.getByRole('region', { name: '供应商 provider-2' });
     await user.click(within(card).getByRole('button', { name: '删除供应商 provider-2' }));
@@ -204,5 +204,30 @@ describe('LlmProvidersEditor', () => {
     render(<Harness />);
     const card = screen.getByRole('region', { name: '供应商 deepseek' });
     expect(within(card).getByRole('button', { name: '获取模型' })).toBeDisabled();
+  });
+
+  it('新供应商自动带出变量名，sk- 密钥应填到独立 API Key 输入框；误填时给出明确提示', async () => {
+    const onFetchModels = vi.fn<
+      (request: FetchProviderModelsRequest) => Promise<ProviderModelsResult>
+    >();
+    const user = userEvent.setup();
+    render(<Harness initial="" onFetchModels={onFetchModels} />);
+
+    await user.click(screen.getByRole('button', { name: '新增供应商' }));
+    const card = await screen.findByRole('region', { name: '供应商 provider-1' });
+    const envInput = within(card).getByLabelText(/API Key 变量名（api_key_env/);
+    expect(envInput).toHaveValue('PROVIDER_1_API_KEY');
+    const keyInput = within(card).getByLabelText(/PROVIDER_1_API_KEY 独立 API Key/);
+    expect(keyInput).toHaveAttribute('type', 'password');
+
+    await user.type(within(card).getByLabelText(/API 地址（base_url）/), 'https://api.example.com/v1');
+    await user.clear(envInput);
+    await user.type(envInput, 'sk-abc123');
+    expect(within(card).getByText(/检测到你把 sk- 密钥填到了变量名里/)).toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: '获取模型' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent(
+      '这里填写的是变量名，不是 sk- 密钥',
+    );
+    expect(onFetchModels).not.toHaveBeenCalled();
   });
 });

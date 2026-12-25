@@ -169,6 +169,9 @@ curl.exe -X POST http://127.0.0.1:10086/api/llm/switch `
 在桌面端「系统设置 → LLM 配置 → 可视化供应商」中新增或编辑供应商后，可点击模型字段旁的
 **“获取模型”**按钮，让应用向该供应商的 OpenAI 兼容 `GET {base_url}/models` 接口查询可用模型：
 
+- **`api_key_env` 是环境变量名，不是密钥本身**：例如填写 `DEEPSEEK_API_KEY`（大写字母、数字、
+  下划线），真正的 `sk-...` API Key 填在卡片下方“独立 API Key”密码框中。新增供应商会自动
+  带出 `PROVIDER_N_API_KEY` 变量名，可直接使用或按需修改；
 - 优先使用该卡片当前填写的 API Key（草稿）；草稿为空时使用已保存到 `safeStorage` 的对应
   `api_key_env` 密钥，未配置时回退单供应商 `LLM_API_KEY`；
 - 请求由 Electron 主进程发出，API Key 只在主进程内存与请求头中使用，不返回渲染层、
