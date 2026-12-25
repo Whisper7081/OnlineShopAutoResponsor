@@ -11,6 +11,7 @@ function renderLayout(initial = '/sessions') {
       <Routes>
         <Route element={<Layout />}>
           <Route path="/overview" element={<div>总览内容</div>} />
+          <Route path="/agent" element={<div>工作台内容</div>} />
           <Route path="/sessions" element={<div>会话内容</div>} />
           <Route path="/settings" element={<div>设置内容</div>} />
         </Route>
@@ -39,5 +40,15 @@ describe('Layout', () => {
     expect(entry).toHaveTextContent('桌面模式未连接');
     await userEvent.click(entry);
     expect(screen.getByText('设置内容')).toBeInTheDocument();
+  });
+
+  it('提供独立的 Agent 工作台导航入口并更新页面标题', () => {
+    renderLayout('/agent');
+    expect(screen.getByRole('link', { name: 'Agent 工作台' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.getByText('工作台内容')).toBeInTheDocument();
+    expect(document.title).toBe('Agent 工作台 · 闲鱼客服助手');
   });
 });

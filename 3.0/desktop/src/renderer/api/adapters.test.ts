@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getAdapterSchemas,
+  getAgentTraces,
   getSessionTraces,
   listAdapters,
   listMcpTools,
   listPersonas,
   listPlugins,
   listSchedulerJobs,
+  simulateInbound,
   toggleAdapter,
   togglePlugin,
   toggleSchedulerJob,
@@ -76,6 +78,39 @@ describe('adapters API client', () => {
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ enabled: true }),
+      }),
+    );
+  });
+
+  it('calls the global trace and mock sandbox endpoints', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }))));
+
+    await getAgentTraces(50, 'xianyu_default:buyer:debug_buyer_1');
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/agent/traces?limit=50&umo=xianyu_default%3Abuyer%3Adebug_buyer_1',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    await getAgentTraces(50);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/agent/traces?limit=50',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    const payload = {
+      msg_id: 'sim-1',
+      buyer_id: 'debug_buyer_1',
+      text: '有现货吗',
+      image_urls: ['https://example.com/a.jpg'],
+    };
+    await simulateInbound(payload);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/simulate/inbound',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(payload),
       }),
     );
   });

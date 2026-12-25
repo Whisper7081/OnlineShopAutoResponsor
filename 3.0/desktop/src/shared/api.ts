@@ -115,6 +115,31 @@ export interface ProvidersResponse {
   providers: ProviderStatusView[];
 }
 
+/** POST /api/llm/test */
+export interface LlmTestResponse {
+  ok: boolean;
+  name: string;
+  model: string;
+  latency_ms: number;
+  detail: string;
+}
+
+/** POST /api/simulate/inbound（仅 mock 闲鱼通道可用） */
+export interface SimulateInboundRequest {
+  msg_id: string;
+  buyer_id: string;
+  buyer_nick?: string;
+  text: string;
+  item_id?: string;
+  image_urls?: string[];
+}
+
+export interface SimulateResponse {
+  status: string;
+  reply: string | null;
+  reason: string | null;
+}
+
 /** GET /api/qq/status */
 export interface QqStatusResponse {
   configured: boolean;
@@ -563,7 +588,7 @@ export interface AgentTraceView {
   total_ms: number;
 }
 
-/** GET /api/sessions/{umo}/traces */
+/** GET /api/sessions/{umo}/traces 与 GET /api/agent/traces */
 export interface TracesResponse {
   umo: string;
   count: number;

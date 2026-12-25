@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type {
-  ProvidersResponse,
   QqStatusResponse,
   WechatStatusResponse,
   WecomStatusResponse,
@@ -8,24 +7,25 @@ import type {
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
-  type AuthSession,
   type SecretStatus,
   type SessionBackendOption,
   type XianyuBackendOption,
 } from '../../shared/config';
 import { getDesktopAPI } from '../api/desktop';
 import { ipcErrorMessage, toUserMessage } from '../api/errors';
+import { useAuth } from '../auth/AuthProvider';
 import {
-  getLlmProviders,
   getQqStatus,
   getWechatStatus,
   getWecomStatus,
-  switchLlmProvider,
 } from '../api/settings';
 import AdapterSchemaPanel from '../components/AdapterSchemaPanel';
 import AgentExtensionsPanel from '../components/AgentExtensionsPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
-import PasswordGate from '../components/PasswordGate';
+import LlmProvidersEditor from '../components/LlmProvidersEditor';
+import LlmRuntimePanel from '../components/LlmRuntimePanel';
+import McpServersEditor from '../components/McpServersEditor';
+import PersonasEditor from '../components/PersonasEditor';
 import WechatSettingsForm, { type WechatSecretInputs } from '../components/WechatSettingsForm';
 import WecomSettingsForm, { type WecomSecretInputs } from '../components/WecomSettingsForm';
 import Button from '../components/ui/Button';
@@ -34,11 +34,20 @@ import PageHeader from '../components/ui/PageHeader';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 
-type SettingsTab = 'llm' | 'qq' | 'wecom' | 'wechat' | 'adapters' | 'general' | 'security';
+type SettingsTab =
+  | 'llm'
+  | 'agent'
+  | 'qq'
+  | 'wecom'
+  | 'wechat'
+  | 'adapters'
+  | 'general'
+  | 'security';
 type SaveMode = 'save' | 'save-and-restart' | null;
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'llm', label: 'LLM 配置' },
+  { id: 'agent', label: 'Agent 与扩展' },
   { id: 'qq', label: 'QQ Bot 配置' },
   { id: 'wecom', label: '企业微信 Bot 配置' },
   { id: 'wechat', label: '个人微信配置' },
@@ -49,6 +58,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
   llm: 'spark',
+  agent: 'activity',
   qq: 'qq',
   wecom: 'wecom',
   wechat: 'wechat',
@@ -59,6 +69,7 @@ const TAB_ICONS: Record<SettingsTab, IconName> = {
 
 const TAB_ICON_COLORS: Record<SettingsTab, { idle: string; active: string }> = {
   llm: { idle: 'text-violet-500', active: 'text-violet-600' },
+  agent: { idle: 'text-fuchsia-500', active: 'text-fuchsia-600' },
   qq: { idle: 'text-sky-500', active: 'text-sky-600' },
   wecom: { idle: 'text-blue-500', active: 'text-blue-600' },
   wechat: { idle: 'text-emerald-500', active: 'text-emerald-600' },
@@ -79,38 +90,27 @@ const EMPTY_WECHAT_SECRET_INPUTS: WechatSecretInputs = {
   adminUserIds: '',
 };
 
-type ProviderKeyField = { name: string; envName: string; model: string };
-
-function parseProviderKeyFields(raw: string): ProviderKeyField[] {
-  if (!raw.trim()) return [];
+function declaredEnvNames(raw: string, field: 'api_key_env' | 'auth_header_env'): Set<string> {
+  if (!raw.trim()) return new Set<string>();
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const fields: ProviderKeyField[] = [];
+    if (!Array.isArray(parsed)) return new Set<string>();
+    const names = new Set<string>();
     for (const item of parsed) {
       if (typeof item !== 'object' || item === null) continue;
-      const record = item as Record<string, unknown>;
-      const name = typeof record.name === 'string' ? record.name.trim() : '';
-      const envName = typeof record.api_key_env === 'string' ? record.api_key_env.trim() : '';
-      const model = typeof record.model === 'string' ? record.model.trim() : '';
-      if (!name || !envName || seen.has(envName)) continue;
-      seen.add(envName);
-      fields.push({ name, envName, model });
+      const envName = (item as Record<string, unknown>)[field];
+      if (typeof envName === 'string' && envName.trim()) names.add(envName.trim());
     }
-    return fields;
+    return names;
   } catch {
-    return [];
+    return new Set<string>();
   }
 }
 
-/** 窗口失焦超过 10 分钟清空 token 回到密码门（AGENTS.md §11.6） */
-export const BLUR_LOCK_MS = 10 * 60 * 1000;
-
 export default function SettingsPage() {
   const api = getDesktopAPI();
-  // session token 仅存 React state，禁止写入 Zustand / localStorage / sessionStorage
-  const [session, setSession] = useState<AuthSession | null>(null);
+  // 应用级身份验证：验证通过后本次运行持续有效，不再因进入/离开设置页重复验证
+  const { session, status: authStatus, lock, refreshStatus } = useAuth();
   const [activeTab, setActiveTab] = useState<SettingsTab>('llm');
   const [config, setConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
   const [secrets, setSecrets] = useState<SecretStatus>({
@@ -122,10 +122,13 @@ export default function SettingsPage() {
     wecomCallbackEncodingAesKeyConfigured: false,
     wechatNotifyTargetsConfigured: false,
     wechatAdminUserIdsConfigured: false,
+    embeddingApiKeyConfigured: false,
   });
   // 密钥输入框留空表示不修改，保存成功后立即清空
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [llmProviderKeysInput, setLlmProviderKeysInput] = useState<Record<string, string>>({});
+  const [embeddingApiKeyInput, setEmbeddingApiKeyInput] = useState('');
+  const [mcpAuthHeadersInput, setMcpAuthHeadersInput] = useState<Record<string, string>>({});
   const [qqBotSecretInput, setQqBotSecretInput] = useState('');
   const [wecomSecretInputs, setWecomSecretInputs] =
     useState<WecomSecretInputs>(EMPTY_WECOM_SECRET_INPUTS);
@@ -139,8 +142,7 @@ export default function SettingsPage() {
   const [qqTestMessage, setQqTestMessage] = useState<string | null>(null);
   const [refreshingWechat, setRefreshingWechat] = useState(false);
 
-  // 后端运行态信息（只读 + 供应商切换）
-  const [providers, setProviders] = useState<ProvidersResponse | null>(null);
+  // 后端运行态信息（只读）
   const [qqStatus, setQqStatus] = useState<QqStatusResponse | null>(null);
   const [wecomStatus, setWecomStatus] = useState<WecomStatusResponse | null>(null);
   const [wechatStatus, setWechatStatus] = useState<WechatStatusResponse | null>(null);
@@ -151,58 +153,26 @@ export default function SettingsPage() {
   const [confirmPwd, setConfirmPwd] = useState('');
   const [changingPwd, setChangingPwd] = useState(false);
 
-  const tokenRef = useRef<string | null>(null);
-  tokenRef.current = session?.token ?? null;
+  // 安全 Tab：找回密码问题与受信任设备
+  const [recoveryQuestion, setRecoveryQuestion] = useState('');
+  const [recoveryAnswer, setRecoveryAnswer] = useState('');
+  const [savingRecovery, setSavingRecovery] = useState(false);
+  const [togglingDevice, setTogglingDevice] = useState(false);
 
-  const lockOut = useCallback(
-    (reason?: string) => {
-      const currentToken = tokenRef.current;
-      if (currentToken && api) {
-        void api.auth.logout(currentToken);
-      }
-      setSession(null);
-      setLlmApiKeyInput('');
-      setLlmProviderKeysInput({});
-      setQqBotSecretInput('');
-      setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
-      setWechatSecretInputs(EMPTY_WECHAT_SECRET_INPUTS);
-      setCurrentPwd('');
-      setNewPwd('');
-      setConfirmPwd('');
-      if (reason) toast.info(reason);
-    },
-    [api],
-  );
-
-  // 离开设置页时清空并注销 token（AGENTS.md §11.6）
   useEffect(() => {
-    return () => {
-      if (tokenRef.current && api) {
-        void api.auth.logout(tokenRef.current);
-      }
-    };
-  }, [api]);
+    if (authStatus?.recoveryQuestion) setRecoveryQuestion(authStatus.recoveryQuestion);
+  }, [authStatus?.recoveryQuestion]);
 
-  // 窗口失焦超过 10 分钟自动锁定
-  useEffect(() => {
-    if (!session) return;
-    let blurredAt: number | null = null;
-    const onBlur = (): void => {
-      blurredAt = Date.now();
-    };
-    const onFocus = (): void => {
-      if (blurredAt !== null && Date.now() - blurredAt >= BLUR_LOCK_MS) {
-        lockOut('应用失焦超时，已重新锁定设置页');
-      }
-      blurredAt = null;
-    };
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [session, lockOut]);
+  const reloadConfigSnapshot = useCallback(async (): Promise<void> => {
+    if (!api || !session) return;
+    const result = await api.config.read(session.token);
+    if (result.ok) {
+      setConfig(result.data.config);
+      setSecrets(result.data.secrets);
+    } else if (result.code === 'unauthorized') {
+      void lock();
+    }
+  }, [api, session, lock]);
 
   // 解锁后加载配置与后端状态
   useEffect(() => {
@@ -215,7 +185,7 @@ export default function SettingsPage() {
         setConfig(result.data.config);
         setSecrets(result.data.secrets);
       } else if (result.code === 'unauthorized') {
-        lockOut(ipcErrorMessage(result.code));
+        void lock();
       } else {
         toast.error(ipcErrorMessage(result.code));
       }
@@ -223,11 +193,6 @@ export default function SettingsPage() {
     });
 
     const controller = new AbortController();
-    void getLlmProviders(controller.signal)
-      .then((res) => {
-        if (active) setProviders(res);
-      })
-      .catch(() => undefined);
     void getQqStatus(controller.signal)
       .then((res) => {
         if (active) setQqStatus(res);
@@ -247,24 +212,32 @@ export default function SettingsPage() {
       active = false;
       controller.abort();
     };
-  }, [session, api, lockOut]);
-
-  if (!session) {
-    return <PasswordGate onUnlocked={setSession} />;
-  }
+  }, [session, api, lock]);
 
   const handleSave = async (): Promise<void> => {
-    if (!api || !saveMode) return;
+    if (!api || !saveMode || !session) return;
     const shouldRestart = saveMode === 'save-and-restart';
     setSaving(true);
     try {
+      const providerEnvNames = declaredEnvNames(config.llmProvidersJson, 'api_key_env');
+      const mcpEnvNames = declaredEnvNames(config.mcpServersJson, 'auth_header_env');
+      const llmProviderKeys = Object.fromEntries(
+        Object.entries(llmProviderKeysInput).filter(
+          ([envName, value]) => value.trim() !== '' && providerEnvNames.has(envName),
+        ),
+      );
+      const mcpAuthHeaders = Object.fromEntries(
+        Object.entries(mcpAuthHeadersInput).filter(
+          ([envName, value]) => value.trim() !== '' && mcpEnvNames.has(envName),
+        ),
+      );
       const result = await api.config.save(session.token, {
         config,
         secrets: {
           llmApiKey: llmApiKeyInput || undefined,
-          llmProviderKeys: Object.fromEntries(
-            Object.entries(llmProviderKeysInput).filter(([, value]) => value.trim() !== ''),
-          ),
+          llmProviderKeys,
+          embeddingApiKey: embeddingApiKeyInput || undefined,
+          mcpAuthHeaders,
           qqBotSecret: qqBotSecretInput || undefined,
           wecomBotSecret: wecomSecretInputs.botSecret || undefined,
           wecomWebhookUrl: wecomSecretInputs.webhookUrl || undefined,
@@ -275,7 +248,7 @@ export default function SettingsPage() {
         },
       });
       if (!result.ok) {
-        if (result.code === 'unauthorized') lockOut(ipcErrorMessage(result.code));
+        if (result.code === 'unauthorized') void lock();
         else toast.error(ipcErrorMessage(result.code));
         return;
       }
@@ -283,6 +256,8 @@ export default function SettingsPage() {
       setSecrets(result.data.secrets);
       setLlmApiKeyInput('');
       setLlmProviderKeysInput({});
+      setEmbeddingApiKeyInput('');
+      setMcpAuthHeadersInput({});
       setQqBotSecretInput('');
       setWecomSecretInputs(EMPTY_WECOM_SECRET_INPUTS);
       setWechatSecretInputs(EMPTY_WECHAT_SECRET_INPUTS);
@@ -312,7 +287,7 @@ export default function SettingsPage() {
   };
 
   const handleTestQq = async (): Promise<void> => {
-    if (!api) return;
+    if (!api || !session) return;
     setTestingQq(true);
     setQqTestMessage(null);
     try {
@@ -326,7 +301,7 @@ export default function SettingsPage() {
         if (result.data.connected) toast.success(result.data.message);
         else toast.error(result.data.message);
       } else if (result.code === 'unauthorized') {
-        lockOut(ipcErrorMessage(result.code));
+        void lock();
       } else {
         toast.error(ipcErrorMessage(result.code));
       }
@@ -350,19 +325,9 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSwitchProvider = async (name: string): Promise<void> => {
-    try {
-      const updated = await switchLlmProvider(name);
-      setProviders(updated);
-      toast.success(`已切换默认模型供应商为 ${updated.active}`);
-    } catch (error) {
-      toast.error(toUserMessage(error));
-    }
-  };
-
   const handleChangePassword = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!api) return;
+    if (!api || !session) return;
     if (newPwd.length < 6) {
       toast.error('新密码长度不能少于 6 位');
       return;
@@ -379,8 +344,9 @@ export default function SettingsPage() {
       setConfirmPwd('');
       if (result.ok) {
         toast.success('管理密码已更新');
+        void refreshStatus();
       } else if (result.code === 'unauthorized') {
-        lockOut(ipcErrorMessage(result.code));
+        void lock();
       } else {
         toast.error(ipcErrorMessage(result.code));
       }
@@ -389,7 +355,59 @@ export default function SettingsPage() {
     }
   };
 
-  const providerKeyFields = parseProviderKeyFields(config.llmProvidersJson);
+  const handleSaveRecovery = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!api || !session) return;
+    if (recoveryQuestion.trim().length < 2) {
+      toast.error('请填写找回密码的问题（至少 2 个字）');
+      return;
+    }
+    if (recoveryAnswer.trim().length < 2) {
+      toast.error('请填写找回密码的答案（至少 2 个字）');
+      return;
+    }
+    setSavingRecovery(true);
+    try {
+      const result = await api.auth.setRecovery(
+        session.token,
+        recoveryQuestion.trim(),
+        recoveryAnswer,
+      );
+      setRecoveryAnswer('');
+      if (result.ok) {
+        toast.success('找回密码的问题与答案已更新');
+        await refreshStatus();
+      } else if (result.code === 'unauthorized') {
+        void lock();
+      } else {
+        toast.error(ipcErrorMessage(result.code));
+      }
+    } finally {
+      setSavingRecovery(false);
+    }
+  };
+
+  const handleToggleTrustedDevice = async (): Promise<void> => {
+    if (!api || !session || !authStatus) return;
+    setTogglingDevice(true);
+    try {
+      const result = authStatus.trustedDevice
+        ? await api.auth.forgetDevice(session.token)
+        : await api.auth.rememberDevice(session.token);
+      if (result.ok) {
+        toast.success(
+          authStatus.trustedDevice ? '已关闭自动登录，下次打开需输入密码' : '已记住此设备，下次打开将自动登录',
+        );
+        await refreshStatus();
+      } else if (result.code === 'unauthorized') {
+        void lock();
+      } else {
+        toast.error(ipcErrorMessage(result.code));
+      }
+    } finally {
+      setTogglingDevice(false);
+    }
+  };
 
   return (
     <div className="page-shell max-w-5xl">
@@ -402,7 +420,7 @@ export default function SettingsPage() {
             variant="secondary"
             size="sm"
             icon={<Icon name="lock" size={14} />}
-            onClick={() => lockOut('已锁定设置页')}
+            onClick={() => void lock()}
           >
             立即锁定
           </Button>
@@ -446,7 +464,7 @@ export default function SettingsPage() {
       ) : (
         <div className="card mb-6 shrink-0 p-5">
           {activeTab === 'llm' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <label className="block text-xs text-slate-600">
                 LLM Base URL（LLM_BASE_URL）
                 <input
@@ -479,9 +497,23 @@ export default function SettingsPage() {
                 />
               </label>
 
+              <div className="border-t border-slate-100 pt-4">
+                <LlmProvidersEditor
+                  value={config.llmProvidersJson}
+                  onChange={(value) =>
+                    setConfig((prev) => ({ ...prev, llmProvidersJson: value }))
+                  }
+                  providerKeysInput={llmProviderKeysInput}
+                  onProviderKeyChange={(envName, value) =>
+                    setLlmProviderKeysInput((prev) => ({ ...prev, [envName]: value }))
+                  }
+                  configuredKeys={secrets.llmProviderKeysConfigured}
+                />
+              </div>
+
               <details className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
                 <summary className="cursor-pointer text-xs font-medium text-slate-700">
-                  高级选项（超时、附加参数与多供应商 JSON）
+                  高级选项（单供应商默认值、超时与附加参数）
                 </summary>
                 <div className="mt-3 space-y-3">
                   <div className="grid grid-cols-2 gap-3">
@@ -520,100 +552,138 @@ export default function SettingsPage() {
                       onChange={(e) => setConfig({ ...config, llmExtraBody: e.target.value })}
                     />
                   </label>
-                  <label className="block text-xs text-slate-600">
-                    多供应商配置 JSON 数组（LLM_PROVIDERS_JSON，留空使用上方单供应商）
-                    <textarea
-                      rows={3}
-                      className="input mt-1 font-mono text-xs"
-                      placeholder='[{"name":"deepseek","base_url":"...","model":"...","priority":1}]'
-                      value={config.llmProvidersJson}
-                      onChange={(e) => setConfig({ ...config, llmProvidersJson: e.target.value })}
-                    />
-                  </label>
                 </div>
               </details>
 
-              {providerKeyFields.length > 0 && (
-                <div className="rounded-lg border border-slate-100 p-3">
-                  <div className="mb-1 text-xs font-medium text-slate-700">
-                    各供应商独立 API Key
-                  </div>
-                  <p className="mb-2 text-[11px] text-slate-500">
-                    按上方 JSON 中声明的{' '}
-                    <code className="rounded bg-slate-100 px-1">api_key_env</code>{' '}
-                    分别加密保存，重启后端后作为同名环境变量注入；留空表示不修改。
-                  </p>
-                  <div className="space-y-2">
-                    {providerKeyFields.map((field) => (
-                      <label key={field.envName} className="block text-xs text-slate-600">
-                        <span>
-                          {field.name}
-                          {field.model ? `（${field.model}）` : ''} · {field.envName}（状态：
-                          {secrets.llmProviderKeysConfigured?.[field.envName] ? '已配置' : '未配置'}
-                          ）
-                        </span>
-                        <input
-                          type="password"
-                          autoComplete="off"
-                          className="input mt-1"
-                          placeholder="留空表示不修改"
-                          value={llmProviderKeysInput[field.envName] ?? ''}
-                          onChange={(e) =>
-                            setLlmProviderKeysInput((prev) => ({
-                              ...prev,
-                              [field.envName]: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <div className="border-t border-slate-100 pt-4">
+                <LlmRuntimePanel />
+              </div>
+            </div>
+          )}
 
-              {providers && providers.providers.length > 0 && (
-                <div className="border-t border-slate-100 pt-4">
-                  <div className="mb-2 text-xs font-medium text-slate-500">
-                    当前运行供应商（激活：{providers.active}）
-                  </div>
-                  <div className="space-y-2">
-                    {providers.providers.map((p) => (
-                      <div
-                        key={p.name}
-                        className="flex items-center justify-between rounded border border-slate-200 px-3 py-2 text-sm"
-                      >
-                        <div>
-                          <span className="font-medium">{p.name}</span>
-                          <span className="ml-2 text-xs text-slate-500">{p.model}</span>
-                          {p.roles && p.roles.length > 0 && (
-                            <span className="ml-2 inline-flex flex-wrap gap-1 align-middle">
-                              {p.roles.map((role) => (
-                                <span
-                                  key={role}
-                                  className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
-                                >
-                                  {role}
-                                </span>
-                              ))}
-                            </span>
-                          )}
-                          {p.failures > 0 && (
-                            <span className="ml-2 text-xs text-rose-600">失败 {p.failures} 次</span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-xs"
-                          disabled={p.active}
-                          onClick={() => void handleSwitchProvider(p.name)}
-                        >
-                          {p.active ? '当前使用' : '切换'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+          {activeTab === 'agent' && (
+            <div className="space-y-5">
+              <section className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">核心能力开关</h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    保存后需要重启后端生效；受控 Tool-Calling 始终使用白名单工具与最大步数上限。
+                  </p>
                 </div>
-              )}
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={config.agentToolCallingEnabled}
+                      onChange={(e) =>
+                        setConfig({ ...config, agentToolCallingEnabled: e.target.checked })
+                      }
+                    />
+                    <span>启用受控 Tool-Calling Agent（AGENT_TOOL_CALLING_ENABLED）</span>
+                  </label>
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={config.visionUnderstandingEnabled}
+                      onChange={(e) =>
+                        setConfig({ ...config, visionUnderstandingEnabled: e.target.checked })
+                      }
+                    />
+                    <span>启用多模态识图（VISION_UNDERSTANDING_ENABLED）</span>
+                  </label>
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={config.humanlikeSplitReplyEnabled}
+                      onChange={(e) =>
+                        setConfig({ ...config, humanlikeSplitReplyEnabled: e.target.checked })
+                      }
+                    />
+                    <span>启用拟人分段回复（HUMANLIKE_SPLIT_REPLY_ENABLED）</span>
+                  </label>
+                  <label className="block text-xs text-slate-600">
+                    Tool-Calling 最大步数（1-12，AGENT_TOOL_MAX_STEPS）
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      className="input input-sm mt-1"
+                      value={config.agentToolMaxSteps}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          agentToolMaxSteps: Number(e.target.value) || 4,
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">RAG Embedding</h3>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                    留空 Base URL / Model 时沿用单供应商默认值或纯中文 BM25；API Key
+                    仅通过系统安全存储加密保存，不回显。
+                  </p>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="block text-xs text-slate-600">
+                    Embedding Base URL（EMBEDDING_BASE_URL）
+                    <input
+                      className="input input-sm mt-1"
+                      placeholder="https://api.example.com/v1"
+                      value={config.embeddingBaseUrl}
+                      onChange={(e) =>
+                        setConfig({ ...config, embeddingBaseUrl: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="block text-xs text-slate-600">
+                    Embedding Model（EMBEDDING_MODEL）
+                    <input
+                      className="input input-sm mt-1"
+                      placeholder="留空使用 BM25"
+                      value={config.embeddingModel}
+                      onChange={(e) => setConfig({ ...config, embeddingModel: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <label className="block text-xs text-slate-600">
+                  Embedding API Key（状态：
+                  {secrets.embeddingApiKeyConfigured ? '已配置' : '未配置'}）
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    className="input input-sm mt-1"
+                    placeholder="留空表示不修改"
+                    value={embeddingApiKeyInput}
+                    onChange={(e) => setEmbeddingApiKeyInput(e.target.value)}
+                  />
+                </label>
+              </section>
+
+              <section className="border-t border-slate-100 pt-4">
+                <McpServersEditor
+                  value={config.mcpServersJson}
+                  onChange={(value) => setConfig((prev) => ({ ...prev, mcpServersJson: value }))}
+                  authHeadersInput={mcpAuthHeadersInput}
+                  onAuthHeaderChange={(envName, value) =>
+                    setMcpAuthHeadersInput((prev) => ({ ...prev, [envName]: value }))
+                  }
+                  configuredHeaders={secrets.mcpAuthHeadersConfigured}
+                />
+              </section>
+
+              <section className="border-t border-slate-100 pt-4">
+                <PersonasEditor
+                  value={config.agentPersonasJson}
+                  onChange={(value) =>
+                    setConfig((prev) => ({ ...prev, agentPersonasJson: value }))
+                  }
+                />
+              </section>
             </div>
           )}
 
@@ -928,7 +998,7 @@ export default function SettingsPage() {
           {activeTab === 'adapters' && (
         <div className="space-y-4">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
-            <AdapterSchemaPanel />
+            <AdapterSchemaPanel onPersisted={reloadConfigSnapshot} />
           </section>
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
             <AgentExtensionsPanel />
@@ -1278,44 +1348,126 @@ export default function SettingsPage() {
           )}
 
           {activeTab === 'security' && (
-            <form className="space-y-4" onSubmit={(e) => void handleChangePassword(e)}>
-              <label className="block text-xs text-slate-600">
-                当前管理密码
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  className="input mt-1"
-                  value={currentPwd}
-                  disabled={changingPwd}
-                  onChange={(e) => setCurrentPwd(e.target.value)}
-                />
-              </label>
-              <label className="block text-xs text-slate-600">
-                新管理密码（≥ 6 位）
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  className="input mt-1"
-                  value={newPwd}
-                  disabled={changingPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                />
-              </label>
-              <label className="block text-xs text-slate-600">
-                确认新管理密码
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  className="input mt-1"
-                  value={confirmPwd}
-                  disabled={changingPwd}
-                  onChange={(e) => setConfirmPwd(e.target.value)}
-                />
-              </label>
-              <button type="submit" className="btn btn-primary" disabled={changingPwd}>
-                {changingPwd ? '保存中…' : '更新管理密码'}
-              </button>
-            </form>
+            <div className="space-y-6">
+              <section className="flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-xl">
+                  <h3 className="text-sm font-semibold text-slate-900">受信任设备</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    开启后，下次打开应用将在这台设备上自动登录，无需再次输入密码。标记保存在本机系统安全存储中，不会写入明文配置；修改或找回密码后会自动关闭。
+                  </p>
+                  <p className="mt-2 text-xs text-slate-600">
+                    当前状态：
+                    <span
+                      className={
+                        authStatus?.trustedDevice
+                          ? 'font-medium text-emerald-700'
+                          : 'font-medium text-slate-500'
+                      }
+                    >
+                      {authStatus?.trustedDevice ? '已记住此设备' : '未记住此设备'}
+                    </span>
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={authStatus?.trustedDevice ? 'secondary' : 'primary'}
+                  loading={togglingDevice}
+                  onClick={() => void handleToggleTrustedDevice()}
+                >
+                  {authStatus?.trustedDevice ? '关闭自动登录' : '记住此设备'}
+                </Button>
+              </section>
+
+              <section className="border-t border-slate-100 pt-5">
+                <h3 className="text-sm font-semibold text-slate-900">修改管理密码</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  修改后当前运行中的会话保持有效，下次启动需要重新输入新密码。
+                </p>
+                <form
+                  className="mt-3 grid gap-3 sm:grid-cols-3"
+                  onSubmit={(e) => void handleChangePassword(e)}
+                >
+                  <label className="block text-xs text-slate-600">
+                    当前管理密码
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      className="input mt-1"
+                      value={currentPwd}
+                      disabled={changingPwd}
+                      onChange={(e) => setCurrentPwd(e.target.value)}
+                    />
+                  </label>
+                  <label className="block text-xs text-slate-600">
+                    新管理密码（≥ 6 位）
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      className="input mt-1"
+                      value={newPwd}
+                      disabled={changingPwd}
+                      onChange={(e) => setNewPwd(e.target.value)}
+                    />
+                  </label>
+                  <label className="block text-xs text-slate-600">
+                    确认新管理密码
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      className="input mt-1"
+                      value={confirmPwd}
+                      disabled={changingPwd}
+                      onChange={(e) => setConfirmPwd(e.target.value)}
+                    />
+                  </label>
+                  <div className="sm:col-span-3">
+                    <button type="submit" className="btn btn-primary" disabled={changingPwd}>
+                      {changingPwd ? '保存中…' : '更新管理密码'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              <section className="border-t border-slate-100 pt-5">
+                <h3 className="text-sm font-semibold text-slate-900">找回密码问题和答案</h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  忘记密码时可通过回答问题重置密码。答案只保存不可逆哈希，不会回显。
+                  <span className="ml-1 font-medium text-slate-600">
+                    状态：{authStatus?.hasRecovery ? '已设置' : '未设置'}
+                  </span>
+                </p>
+                <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(e) => void handleSaveRecovery(e)}>
+                  <label className="block text-xs text-slate-600">
+                    找回密码的问题
+                    <input
+                      className="input mt-1"
+                      maxLength={100}
+                      placeholder="例如：我的第一只宠物叫什么？"
+                      value={recoveryQuestion}
+                      disabled={savingRecovery}
+                      onChange={(e) => setRecoveryQuestion(e.target.value)}
+                    />
+                  </label>
+                  <label className="block text-xs text-slate-600">
+                    {authStatus?.hasRecovery ? '新的找回答案（至少 2 个字，不会回显）' : '找回答案'}
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      className="input mt-1"
+                      maxLength={128}
+                      value={recoveryAnswer}
+                      disabled={savingRecovery}
+                      onChange={(e) => setRecoveryAnswer(e.target.value)}
+                    />
+                  </label>
+                  <div className="sm:col-span-2">
+                    <button type="submit" className="btn btn-secondary" disabled={savingRecovery}>
+                      {savingRecovery ? '保存中…' : '保存找回问题'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </div>
           )}
 
           {activeTab !== 'security' && (

@@ -1,4 +1,5 @@
 import type {
+  LlmTestResponse,
   ProvidersResponse,
   QqStatusResponse,
   WechatStatusResponse,
@@ -14,6 +15,14 @@ export function switchLlmProvider(name: string): Promise<ProvidersResponse> {
   return request<ProvidersResponse>('/api/llm/switch', {
     method: 'POST',
     body: { name },
+  });
+}
+
+export function testLlmProvider(name: string): Promise<LlmTestResponse> {
+  return request<LlmTestResponse>('/api/llm/test', {
+    method: 'POST',
+    body: { name },
+    timeoutMs: 40_000,
   });
 }
 

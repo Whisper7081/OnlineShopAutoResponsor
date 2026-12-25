@@ -7,6 +7,7 @@ pyxianyu 的登录、WebSocket、商品详情都用假对象替代；
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -116,6 +117,48 @@ def test_decode_push_accepts_unwrapped_payload() -> None:
     assert parsed.sender_id == "buyer-1"
 
 
+def encrypted_push(
+    *, text: str = "在吗", sender: str = "buyer-1", cid: str = "conv-1"
+) -> Mapping[str, Any]:
+    """真实推送形态：base64 + msgpack 的加密帧（pyxianyu.decrypt 解）。"""
+    msgpack = pytest.importorskip("msgpack")
+    inner = {
+        "1": {
+            "2": f"{cid}@goofish",
+            "10": {
+                "senderUserId": sender,
+                "reminderTitle": "小明",
+                "reminderContent": text,
+                "reminderContentType": 1,
+            },
+        }
+    }
+    blob = base64.b64encode(msgpack.dumps(inner)).decode("ascii")
+    return {"headers": {"mid": "x"}, "body": {"syncPushPackage": {"data": [{"data": blob}]}}}
+
+
+def test_decode_push_handles_encrypted_payload() -> None:
+    """回归：真实推送是加密帧，只解 JSON 会让所有买家消息被静默丢弃。"""
+    parsed = decode_push(encrypted_push(text="在吗"))
+
+    assert parsed is not None
+    assert parsed.cid == "conv-1"
+    assert parsed.sender_id == "buyer-1"
+    assert parsed.text == "在吗"
+    assert parsed.content_type == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"body": {"syncPushPackage": {"data": [{"data": "!!!不是 JSON 也不是 base64!!!"}]}}},
+        {"body": {"syncPushPackage": {"data": [{"data": ""}]}}},
+    ],
+)
+def test_decode_push_rejects_undecodable_inner_payload(message: Mapping[str, Any]) -> None:
+    assert decode_push(message) is None
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -203,6 +246,40 @@ async def test_image_push_triggers_customization_intent() -> None:
 
     assert inbound.has_attachment is True
     assert inbound.wants_customization is True
+    await channel.close()
+
+
+async def test_encrypted_push_produces_inbound_message() -> None:
+    """真实账号收到的推送是加密帧：通道层必须能把它变成入站消息。"""
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+
+    await live.push(encrypted_push(text="这个能便宜点吗"))
+    inbound = await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    assert inbound.buyer_id == "buyer-1"
+    assert inbound.buyer_nick == "小明"
+    assert inbound.text == "这个能便宜点吗"
+    await channel.close()
+
+
+async def test_undecodable_frame_is_skipped_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    channel, live, _ = build_channel()
+    await channel.connect()
+    await asyncio.wait_for(live.started.wait(), 1.0)
+    stream = channel.inbound()
+
+    with caplog.at_level("WARNING"):
+        await live.push({"body": {"syncPushPackage": {"data": [{"data": "broken"}]}}})
+    await live.push(push(sender="buyer-9", mid="m-ok"))
+    inbound = await asyncio.wait_for(stream.__anext__(), 1.0)
+
+    assert inbound.buyer_id == "buyer-9"
+    assert any("无法解码" in record.getMessage() for record in caplog.records)
     await channel.close()
 
 

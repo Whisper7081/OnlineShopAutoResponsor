@@ -59,6 +59,8 @@ const IPC_MESSAGES: Record<IpcErrorCode, string> = {
   password_already_set: '管理密码已设置，请直接验证',
   password_not_set: '尚未设置管理密码',
   password_too_short: '密码长度不能少于 6 位',
+  recovery_not_set: '尚未设置找回密码的问题，请先用密码登录后在「系统设置 → 安全」中设置',
+  recovery_invalid: '回答不正确，请重试',
   locked: '密码错误次数过多，请稍后重试',
   storage_unavailable: '系统安全存储不可用，无法读写敏感配置',
   login_cancelled: '已取消扫码登录',

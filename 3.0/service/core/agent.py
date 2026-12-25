@@ -145,6 +145,8 @@ class TraceStore(Protocol):
 
     def list_by_umo(self, umo: str, *, limit: int = 50) -> list[AgentTrace]: ...
 
+    def list_recent(self, *, limit: int = 50) -> list[AgentTrace]: ...
+
 
 class InMemoryTraceStore:
     """离线测试与默认内存轨迹存储。"""
@@ -162,6 +164,12 @@ class InMemoryTraceStore:
     def list_by_umo(self, umo: str, *, limit: int = 50) -> list[AgentTrace]:
         bucket = self._data.get(umo, [])
         return list(bucket[-max(1, limit) :])
+
+    def list_recent(self, *, limit: int = 50) -> list[AgentTrace]:
+        """合并各 UMO 桶，按时间戳倒序返回最近若干条。"""
+        merged = [trace for bucket in self._data.values() for trace in bucket]
+        merged.sort(key=lambda trace: trace.ts, reverse=True)
+        return merged[: max(1, limit)]
 
 
 def _step_from_dict(raw: Mapping[str, Any]) -> TraceStep:
@@ -261,6 +269,14 @@ class JsonlTraceStore:
             self._ensure_loaded_locked()
             bucket = self._data.get(umo, [])
             return list(bucket[-max(1, limit) :])
+
+    def list_recent(self, *, limit: int = 50) -> list[AgentTrace]:
+        """合并各 UMO 桶，按时间戳倒序返回最近若干条。"""
+        with self._lock:
+            self._ensure_loaded_locked()
+            merged = [trace for bucket in self._data.values() for trace in bucket]
+        merged.sort(key=lambda trace: trace.ts, reverse=True)
+        return merged[: max(1, limit)]
 
 
 @dataclass(frozen=True, slots=True)

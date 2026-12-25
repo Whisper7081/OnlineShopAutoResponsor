@@ -10,6 +10,8 @@ import type {
   PluginToggleRequest,
   PluginView,
   ScheduledJobView,
+  SimulateInboundRequest,
+  SimulateResponse,
   SchedulerJobsResponse,
   TracesResponse,
 } from '../../shared/api';
@@ -41,6 +43,25 @@ export function getSessionTraces(
   return request<TracesResponse>(`/api/sessions/${encodeURIComponent(umo)}/traces`, {
     query: { limit },
     signal,
+  });
+}
+
+export function getAgentTraces(
+  limit = 50,
+  umo = '',
+  signal?: AbortSignal,
+): Promise<TracesResponse> {
+  return request<TracesResponse>('/api/agent/traces', {
+    query: { limit, umo: umo.trim() || undefined },
+    signal,
+  });
+}
+
+export function simulateInbound(payload: SimulateInboundRequest): Promise<SimulateResponse> {
+  return request<SimulateResponse>('/api/simulate/inbound', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 40_000,
   });
 }
 

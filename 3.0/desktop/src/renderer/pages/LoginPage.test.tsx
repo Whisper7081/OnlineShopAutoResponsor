@@ -1,4 +1,4 @@
-﻿import { render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as xianyuApi from '../api/xianyu';
@@ -136,6 +136,11 @@ describe('LoginPage', () => {
         getStatus: vi.fn(),
         setup: vi.fn(),
         verify: vi.fn(),
+        autoLogin: vi.fn(),
+        rememberDevice: vi.fn(),
+        forgetDevice: vi.fn(),
+        recover: vi.fn(),
+        setRecovery: vi.fn(),
         changePassword: vi.fn(),
         logout: vi.fn(),
       },
@@ -143,6 +148,7 @@ describe('LoginPage', () => {
         read: vi.fn(),
         save: vi.fn(),
         testQq: vi.fn(),
+        setAdapterField: vi.fn(),
       },
       xianyu: { openLogin },
     };

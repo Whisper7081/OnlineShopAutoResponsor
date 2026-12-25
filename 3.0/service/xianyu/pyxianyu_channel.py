@@ -39,8 +39,11 @@ logger = logging.getLogger(__name__)
 # pyxianyu 发送 payload 里的内容类型：1=文本，2=图片
 _CONTENT_TYPE_IMAGE = 2
 
-# 推送回调：库在收到 WebSocket 消息时调用 (message, websocket)
+#: 推送回调：库在收到 WebSocket 消息时调用 (message, websocket)
 PushHandler = Callable[[Any, Any], Any]
+
+#: 无法解码的推送帧，头几条打 WARN（之后每 100 条一次），便于发现平台改加密
+_UNDECODABLE_WARN_LIMIT = 5
 
 
 class PyxianyuChannelError(RuntimeError):
@@ -79,8 +82,45 @@ ApisFactory = Callable[[Mapping[str, str], str], ApisLike]
 
 
 # --------------------------------------------------------------- payload 解析
-def _payload_from_push(message: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """把 WebSocket 推送拆到内层业务 payload。"""
+#: 帧里带了 syncPushPackage，但内层 data 既不是 JSON 也解不开（加密形态变化/缺依赖）。
+UNDECODABLE = "undecodable"
+
+
+def _decrypt_payload(raw: str) -> Mapping[str, Any] | None:
+    """用 pyxianyu 的 decrypt 解 base64 + msgpack 形态（真实推送的主要形态）。
+
+    pyxianyu 是可选依赖；未安装或解不开时返回 None，由调用方按「无法解析」处理。
+    """
+    try:
+        from pyxianyu.utils.xianyu_utils import decrypt
+    except ImportError:
+        return None
+    try:
+        decoded = json.loads(decrypt(raw))
+    except Exception:  # decrypt = base64 + msgpack + json，异常类型不固定
+        return None
+    return decoded if isinstance(decoded, Mapping) else None
+
+
+def _decode_inner_payload(raw: str) -> Mapping[str, Any] | None:
+    """解码 ``body.syncPushPackage.data[0].data``：先试明文 JSON，再试 decrypt。
+
+    真实闲鱼推送绝大多数是 base64 + msgpack 的加密帧；只解 JSON 会把买家消息
+    全部静默丢掉（2026-12 在真实账号上实测确认），所以两条路径都必须走。
+    """
+    text = raw.strip()
+    if text.startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, Mapping):
+            return parsed
+    return _decrypt_payload(text)
+
+
+def _extract_payload(message: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, str]:
+    """把 WebSocket 推送拆到内层业务 payload；第二个返回值说明失败原因。"""
     body = message.get("body")
     if isinstance(body, Mapping):
         package = body.get("syncPushPackage")
@@ -89,15 +129,20 @@ def _payload_from_push(message: Mapping[str, Any]) -> Mapping[str, Any] | None:
             if isinstance(items, list) and items and isinstance(items[0], Mapping):
                 raw = items[0].get("data")
                 if isinstance(raw, Mapping):
-                    return raw
+                    return raw, ""
                 if isinstance(raw, str):
-                    try:
-                        decoded = json.loads(raw)
-                    except json.JSONDecodeError:
-                        return None
-                    return decoded if isinstance(decoded, Mapping) else None
+                    decoded = _decode_inner_payload(raw)
+                    return (decoded, "") if decoded is not None else (None, UNDECODABLE)
     # 有些分支推送过来时已经是业务 payload
-    return message if "1" in message else None
+    if "1" in message:
+        return message, ""
+    return None, ""
+
+
+def _payload_from_push(message: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """把 WebSocket 推送拆到内层业务 payload。"""
+    payload, _reason = _extract_payload(message)
+    return payload
 
 
 def _as_int(value: object) -> int | None:
@@ -112,7 +157,11 @@ def _as_int(value: object) -> int | None:
 
 def decode_push(message: Mapping[str, Any]) -> ParsedPush | None:
     """把一条推送解码成 ParsedPush；不认识的结构返回 None（绝不猜测）。"""
-    payload = _payload_from_push(message)
+    return _parse_payload(_payload_from_push(message))
+
+
+def _parse_payload(payload: Mapping[str, Any] | None) -> ParsedPush | None:
+    """把已解码的业务 payload 映射成 ParsedPush；不认识就返回 None。"""
     if payload is None:
         return None
     node = payload.get("1")
@@ -316,6 +365,7 @@ class PyxianyuChannel:
         self._task: asyncio.Task[None] | None = None
         self._my_id: str = ""
         self._seq = 0
+        self._undecodable_frames = 0
         self.connected = False
 
     # ------------------------------------------------------------ 生命周期
@@ -371,9 +421,22 @@ class PyxianyuChannel:
         self._ws = websocket
         if not isinstance(message, Mapping):
             return
-        parsed = decode_push(message)
+        payload, reason = _extract_payload(message)
+        parsed = _parse_payload(payload)
         if parsed is None:
-            logger.debug("无法识别的推送结构，已跳过")
+            if reason == UNDECODABLE:
+                self._undecodable_frames += 1
+                # 只在头几条与每 100 条时告警，避免高频帧刷屏；不打印任何报文内容
+                if (
+                    self._undecodable_frames <= _UNDECODABLE_WARN_LIMIT
+                    or self._undecodable_frames % 100 == 0
+                ):
+                    logger.warning(
+                        "闲鱼推送帧无法解码（累计 %d 条）：加密形态可能变化或缺少 pyxianyu",
+                        self._undecodable_frames,
+                    )
+            else:
+                logger.debug("无法识别的推送结构，已跳过")
             return
         if self._my_id and parsed.sender_id == self._my_id:
             return  # 自己发的消息不当作买家入站

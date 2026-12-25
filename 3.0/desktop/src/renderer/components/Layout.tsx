@@ -19,6 +19,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: '日常运营',
     items: [
       { to: '/overview', label: '运营总览', icon: 'overview' },
+      { to: '/agent', label: 'Agent 工作台', icon: 'spark' },
       { to: '/sessions', label: '会话监控', icon: 'chat' },
       { to: '/alerts', label: '告警与捞人', icon: 'bell' },
       { to: '/learning', label: '档案与总结', icon: 'library' },

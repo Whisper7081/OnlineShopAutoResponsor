@@ -1,14 +1,29 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_APP_CONFIG } from '../../shared/config';
+import { DEFAULT_APP_CONFIG, type AuthStatus } from '../../shared/config';
 import type { DesktopAPI } from '../../shared/ipc';
+import { AuthProvider } from '../auth/AuthProvider';
 import * as settingsApi from '../api/settings';
 import Toaster from '../components/Toaster';
 import { useToastStore } from '../stores/toastStore';
-import SettingsPage, { BLUR_LOCK_MS } from './SettingsPage';
+import SettingsPage from './SettingsPage';
 
 vi.mock('../api/settings');
+
+function authStatus(overrides: Partial<AuthStatus> = {}): AuthStatus {
+  return {
+    hasPassword: true,
+    hasRecovery: true,
+    recoveryQuestion: '我的第一只宠物叫什么？',
+    lockedUntil: null,
+    retryAfterSeconds: 0,
+    attemptsRemaining: 3,
+    lockoutStage: 0,
+    trustedDevice: false,
+    ...overrides,
+  };
+}
 
 function createDesktopMock(): DesktopAPI {
   return {
@@ -21,16 +36,24 @@ function createDesktopMock(): DesktopAPI {
     auth: {
       getStatus: vi.fn(async () => ({
         ok: true as const,
-        data: { hasPassword: true, lockedUntil: null, retryAfterSeconds: 0 },
+        data: authStatus(),
       })),
       setup: vi.fn(async () => ({
         ok: true as const,
-        data: { token: 'tok-setup', expiresAt: Date.now() + 300_000 },
+        data: { token: 'tok-setup', expiresAt: null },
       })),
       verify: vi.fn(async () => ({
         ok: true as const,
-        data: { token: 'tok-verify', expiresAt: Date.now() + 300_000 },
+        data: { token: 'tok-verify', expiresAt: null },
       })),
+      autoLogin: vi.fn(async () => ({ ok: false as const, code: 'unauthorized' as const })),
+      rememberDevice: vi.fn(async () => ({ ok: true as const, data: null })),
+      forgetDevice: vi.fn(async () => ({ ok: true as const, data: null })),
+      recover: vi.fn(async () => ({
+        ok: true as const,
+        data: { token: 'tok-recover', expiresAt: null },
+      })),
+      setRecovery: vi.fn(async () => ({ ok: true as const, data: null })),
       changePassword: vi.fn(async () => ({ ok: true as const, data: null })),
       logout: vi.fn(async () => ({ ok: true as const, data: null })),
     },
@@ -49,6 +72,7 @@ function createDesktopMock(): DesktopAPI {
             wechatBridgeTokenConfigured: false,
             wechatNotifyTargetsConfigured: false,
             wechatAdminUserIdsConfigured: false,
+            embeddingApiKeyConfigured: false,
           },
         },
       })),
@@ -66,12 +90,17 @@ function createDesktopMock(): DesktopAPI {
             wechatBridgeTokenConfigured: true,
             wechatNotifyTargetsConfigured: true,
             wechatAdminUserIdsConfigured: true,
+            embeddingApiKeyConfigured: true,
           },
         },
       })),
       testQq: vi.fn(async () => ({
         ok: true as const,
         data: { connected: true, message: '连接正常' },
+      })),
+      setAdapterField: vi.fn(async () => ({
+        ok: true as const,
+        data: { ok: true, message: '已保存，重启后端后生效', restartRequired: true },
       })),
     },
     xianyu: {
@@ -83,7 +112,9 @@ function createDesktopMock(): DesktopAPI {
 function renderSettings() {
   return render(
     <>
-      <SettingsPage />
+      <AuthProvider>
+        <SettingsPage />
+      </AuthProvider>
       <Toaster />
     </>,
   );
@@ -139,23 +170,35 @@ describe('SettingsPage & PasswordGate', () => {
   it('首次未设密码时校验长度与二次确认，通过后进入设置页', async () => {
     vi.mocked(api.auth.getStatus).mockResolvedValue({
       ok: true,
-      data: { hasPassword: false, lockedUntil: null, retryAfterSeconds: 0 },
+      data: authStatus({
+        hasPassword: false,
+        hasRecovery: false,
+        recoveryQuestion: null,
+      }),
     });
     renderSettings();
 
-    expect(await screen.findByText('首次使用：设置管理密码')).toBeInTheDocument();
+    expect(await screen.findByText('首次使用，先设置管理密码')).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('设置管理密码（≥ 6 位）'), '12345');
     await userEvent.type(screen.getByLabelText('确认管理密码'), '12345');
-    await userEvent.click(screen.getByRole('button', { name: '保存密码并进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '保存密码并进入' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('密码长度不能少于 6 位');
 
     await userEvent.clear(screen.getByLabelText('设置管理密码（≥ 6 位）'));
     await userEvent.clear(screen.getByLabelText('确认管理密码'));
     await userEvent.type(screen.getByLabelText('设置管理密码（≥ 6 位）'), 'abc12345');
     await userEvent.type(screen.getByLabelText('确认管理密码'), 'abc12345');
-    await userEvent.click(screen.getByRole('button', { name: '保存密码并进入设置' }));
+    await userEvent.type(screen.getByLabelText(/找回密码问题/), '我的第一只宠物叫什么？');
+    await userEvent.type(screen.getByLabelText('找回答案'), 'Milo');
+    await userEvent.type(screen.getByLabelText('确认找回答案'), 'Milo');
+    await userEvent.click(screen.getByRole('button', { name: '保存密码并进入' }));
 
     expect(await screen.findByText('系统设置')).toBeInTheDocument();
+    expect(api.auth.setup).toHaveBeenCalledWith(
+      'abc12345',
+      '我的第一只宠物叫什么？',
+      'Milo',
+    );
     expect(api.config.read).toHaveBeenCalledWith('tok-setup');
   });
 
@@ -167,18 +210,19 @@ describe('SettingsPage & PasswordGate', () => {
 
     const input = await screen.findByLabelText('管理密码');
     await userEvent.type(input, 'wrong1');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('密码错误');
 
     await userEvent.type(input, 'wrong2');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('已锁定，请 240 秒后重试');
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('已锁定');
+    expect(await screen.findByRole('alert')).toHaveTextContent('04:00');
   });
 
   it('保存配置需二次确认，成功后刷新密钥状态并清空密钥输入框', async () => {
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     expect(await screen.findByText('系统设置')).toBeInTheDocument();
 
     const keyInput = screen.getByLabelText(/LLM API Key/);
@@ -202,7 +246,7 @@ describe('SettingsPage & PasswordGate', () => {
   it('QQ 配置页支持主进程直连测试连接，通用页频率上限可填写并保存', async () => {
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     await userEvent.click(screen.getByRole('tab', { name: 'QQ Bot 配置' }));
@@ -240,7 +284,7 @@ describe('SettingsPage & PasswordGate', () => {
     });
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     await userEvent.click(screen.getByRole('button', { name: '保存并重启后端' }));
@@ -255,7 +299,7 @@ describe('SettingsPage & PasswordGate', () => {
   it('多供应商配置声明 api_key_env 后按供应商分别填写密钥并提交加密保存', async () => {
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     const json = screen.getByLabelText(/多供应商配置 JSON 数组/);
@@ -281,28 +325,147 @@ describe('SettingsPage & PasswordGate', () => {
     );
   });
 
-  it('失焦超过 10 分钟或卸载页面时注销 token 回到密码门', async () => {
-    let now = 10_000_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+  it('验证通过后本次运行持续有效，失焦与离开设置页都不会重新要求验证', async () => {
     const { unmount } = renderSettings();
 
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     fireEvent.blur(window);
-    now += BLUR_LOCK_MS + 1000;
     fireEvent.focus(window);
 
-    expect(await screen.findByText('验证管理密码')).toBeInTheDocument();
-    expect(api.auth.logout).toHaveBeenCalledWith('tok-verify');
+    expect(screen.getByText('系统设置')).toBeInTheDocument();
+    expect(screen.queryByLabelText('管理密码')).not.toBeInTheDocument();
+    expect(api.auth.verify).toHaveBeenCalledTimes(1);
     unmount();
+    expect(api.auth.logout).not.toHaveBeenCalled();
+  });
+
+  it('点击立即锁定会注销会话并回到身份验证页', async () => {
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('button', { name: '立即锁定' }));
+    expect(api.auth.logout).toHaveBeenCalledWith('tok-verify');
+    expect(await screen.findByRole('heading', { name: '欢迎回来' })).toBeInTheDocument();
+    expect(screen.queryByText('系统设置')).not.toBeInTheDocument();
+  });
+
+  it('安全页可设置找回问题、保存答案并管理受信任设备', async () => {
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('tab', { name: '安全' }));
+    expect(screen.getByText('受信任设备')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '记住此设备' }));
+    expect(api.auth.rememberDevice).toHaveBeenCalledWith('tok-verify');
+
+    const questionInput = screen.getByLabelText('找回密码的问题');
+    await userEvent.clear(questionInput);
+    await userEvent.type(questionInput, '我最喜欢的城市？');
+    await userEvent.type(screen.getByLabelText(/找回答案/), '杭州');
+    await userEvent.click(screen.getByRole('button', { name: '保存找回问题' }));
+
+    expect(api.auth.setRecovery).toHaveBeenCalledWith(
+      'tok-verify',
+      '我最喜欢的城市？',
+      '杭州',
+    );
+  });
+
+  it('Agent 与扩展页提交能力开关、Embedding 密钥及 MCP 鉴权头，保存后清空密钥输入', async () => {
+    vi.mocked(api.config.save).mockImplementation(async (_token, payload) => ({
+      ok: true as const,
+      data: {
+        config: { ...DEFAULT_APP_CONFIG, ...payload.config },
+        secrets: {
+          llmApiKeyConfigured: false,
+          qqBotSecretConfigured: false,
+          wecomBotSecretConfigured: false,
+          wecomWebhookUrlConfigured: false,
+          wecomCallbackTokenConfigured: false,
+          wecomCallbackEncodingAesKeyConfigured: false,
+          wechatNotifyTargetsConfigured: false,
+          wechatAdminUserIdsConfigured: false,
+          embeddingApiKeyConfigured: true,
+          mcpAuthHeadersConfigured: { MCP_TEST_AUTH: true },
+        },
+      },
+    }));
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
+    await screen.findByText('系统设置');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Agent 与扩展' }));
+    expect(await screen.findByText('核心能力开关')).toBeInTheDocument();
+    expect(screen.getByText(/所有场景人设仅作为附加段叠加在/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText(/启用受控 Tool-Calling Agent/));
+    await userEvent.click(screen.getByLabelText(/启用多模态识图/));
+    await userEvent.click(screen.getByLabelText(/启用拟人分段回复/));
+    const maxSteps = screen.getByLabelText(/Tool-Calling 最大步数/);
+    fireEvent.change(maxSteps, { target: { value: '8' } });
+    await userEvent.type(screen.getByLabelText(/Embedding Base URL/), 'https://embed.test/v1');
+    await userEvent.type(screen.getByLabelText(/Embedding Model/), 'embed-small');
+    await userEvent.type(screen.getByLabelText(/Embedding API Key/), 'emb-secret-input');
+
+    await userEvent.click(screen.getByRole('button', { name: '新增 MCP Server' }));
+    const mcpCard = await screen.findByRole('region', { name: 'MCP Server mcp-1' });
+    await userEvent.type(within(mcpCard).getByLabelText(/HTTP URL/), 'https://mcp.test/rpc');
+    await userEvent.type(
+      within(mcpCard).getByLabelText(/鉴权头环境变量/),
+      'MCP_TEST_AUTH',
+    );
+    const authInput = await within(mcpCard).findByLabelText(/MCP_TEST_AUTH 鉴权头值/);
+    await userEvent.type(authInput, 'Bearer mcp-secret-input');
+
+    await userEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认保存' }),
+    );
+
+    expect(api.config.save).toHaveBeenCalledWith(
+      'tok-verify',
+      expect.objectContaining({
+        config: expect.objectContaining({
+          agentToolCallingEnabled: true,
+          agentToolMaxSteps: 8,
+          visionUnderstandingEnabled: true,
+          humanlikeSplitReplyEnabled: true,
+          embeddingBaseUrl: 'https://embed.test/v1',
+          embeddingModel: 'embed-small',
+          mcpServersJson: expect.stringContaining('MCP_TEST_AUTH'),
+        }),
+        secrets: expect.objectContaining({
+          embeddingApiKey: 'emb-secret-input',
+          mcpAuthHeaders: { MCP_TEST_AUTH: 'Bearer mcp-secret-input' },
+        }),
+      }),
+    );
+    expect(api.config.save).toHaveBeenCalledWith(
+      'tok-verify',
+      expect.not.objectContaining({
+        config: expect.objectContaining({
+          mcpServersJson: expect.stringContaining('Bearer mcp-secret-input'),
+        }),
+      }),
+    );
+    expect(screen.getByLabelText(/Embedding API Key/)).toHaveValue('');
+    expect(await screen.findByLabelText(/MCP_TEST_AUTH 鉴权头值（状态：已配置）/)).toHaveValue(
+      '',
+    );
   });
 
   it('企业微信 Bot 配置页展示边界提示并加密提交四项敏感凭据后清空输入', async () => {
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     await userEvent.click(screen.getByRole('tab', { name: '企业微信 Bot 配置' }));
@@ -358,12 +521,13 @@ describe('SettingsPage & PasswordGate', () => {
           wecomCallbackEncodingAesKeyConfigured: false,
           wechatNotifyTargetsConfigured: true,
           wechatAdminUserIdsConfigured: true,
+          embeddingApiKeyConfigured: true,
         },
       },
     }));
     renderSettings();
     await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
-    await userEvent.click(screen.getByRole('button', { name: '进入设置' }));
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
     await screen.findByText('系统设置');
 
     await userEvent.click(screen.getByRole('tab', { name: '个人微信配置' }));

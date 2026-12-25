@@ -1,4 +1,4 @@
-﻿import { render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendStatus, DesktopAPI } from '../../shared/ipc';
@@ -36,6 +36,11 @@ describe('BackendBanner', () => {
         getStatus: vi.fn(),
         setup: vi.fn(),
         verify: vi.fn(),
+        autoLogin: vi.fn(),
+        rememberDevice: vi.fn(),
+        forgetDevice: vi.fn(),
+        recover: vi.fn(),
+        setRecovery: vi.fn(),
         changePassword: vi.fn(),
         logout: vi.fn(),
       },
@@ -43,6 +48,7 @@ describe('BackendBanner', () => {
         read: vi.fn(),
         save: vi.fn(),
         testQq: vi.fn(),
+        setAdapterField: vi.fn(),
       },
       xianyu: {
         openLogin: vi.fn(),
