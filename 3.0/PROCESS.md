@@ -31,9 +31,20 @@
 
 | 阶段 | 目标 | 关键交付 | 状态 |
 |---|---|---|---|
-| **阶段 1** | 后端最小闭环 | `core/` 补 `umo`、`AdapterManager`、`Pipeline`、`AgentTool` / `AgentTrace` 协议；`agent/` 落地受控 Tool-Calling 循环（白名单 + 最大步数），用 `mock` 通道跑通离线测试。 | 待开始 |
-| **阶段 2** | 多平台收拢 | 将 `xianyu` / `qq` / `wecom` / `wechat` 挂入 `AdapterManager`，按 `umo` 统一路由入站与出站。 | 待开始 |
-| **阶段 3** | 桌面端对接 | 按 FastAPI `/docs` 更新共享类型，新增 Schema 驱动通用接入配置页与会话内 Agent 运行轨迹面板。 | 待开始 |
+| **阶段 1** | 后端最小闭环 | `core/` 补 `umo`、`AdapterManager`、`UnifiedPipeline`、`AgentTool` / `AgentTrace` 协议；`agent/tooling.py` 落地受控 Tool-Calling 循环（白名单 + 最大步数 + 写工具审计），已通过 `mock` 离线测试。 | 已完成 |
+| **阶段 2** | 多平台收拢 | `core/channel_adapters.py` 将 `xianyu` / `qq` / `wecom` / `wechat` 挂入 `AdapterManager`，并在 `main.py` 暴露 `/api/adapters/schemas`、`/api/adapters`、`/api/adapters/{id}/toggle`、`/api/sessions/{umo}/traces`。 | 已完成 |
+| **阶段 3** | 桌面端对接 | 已同步 `shared/api.ts` 与 `api/adapters.ts`，新增 Schema 驱动 `AdapterSchemaPanel`（接入设置页「通用接入」Tab）与会话内 `AgentTracePanel`（接入 `SessionDetail`），通过 `tsc`、`eslint` 与单测。 | 已完成 |
+| **P0-1** | AdapterManager 真实接线（出站白名单 + 入站启停） | 新增 `adapter_wiring.py`（`make_qq_send` / `make_wecom_send` / `make_wechat_send` 白名单出站与 `BackgroundTaskSlot`）；`WecomGateway.reopen()` 与 `WecomRuntime.stop_inbound()` 支持启停重开；`main.py` 将 4 个渠道的入站任务与出站发送统一接入 `AdapterManager`。局限：个人微信仅按配置原文匹配（ID 或群名），不做别名解析（Webhook 启停门禁已在 P0-2 补齐）。 | 已完成 |
+| **P0-2** | UnifiedPipeline 真实接入与 Webhook 停止门禁 | `AdapterManager.is_running()` 与 `UnifiedPipeline._check_adapter_running()` / `dispatch_channel()` 落地 Step 0 适配器停止门禁（不污染去重窗口、写 `pipeline.adapter_stopped` 审计）；新增 `SingleTurnAgentRunner` 供未开 Tool-Calling 时装配；QQ（WS + Webhook）、企微（WS + HTTP 回调）与个人微信入站全部接入 `app.state.unified_pipeline`，停止后 webhook/回调均被门禁拦截（QQ `op=13` 校验不受影响）。 | 已完成 |
+| **P0-3** | 原生 OpenAI `tools`/`tool_calls` 与并行只读工具 | `agent/llm.py` 新增 `LLMToolsUnsupportedError`、`RawToolCall`、`ToolCompletion`、`ToolCapableLLMClient` 与 `HttpLLMClient.complete_with_tools()`；`agent/providers.py` 新增多供应商 `complete_with_tools` 故障转移；`core/agent.py` 新增 `ToolCall.call_id`；`agent/tooling.py` 支持多工具并发只读执行（`asyncio.gather`）与写入工具串行短路审计；`agent/llm_tool_model.py` 新增 `tool_spec_to_openai()`，优先原生 FC 并在不支持时自动回退 Prompt JSON。 | 已完成 |
+| **P0-4** | `TraceStore` 持久化落盘（P0 收口） | `core/agent.py` 新增 `JsonlTraceStore`（按行追加 JSON、懒加载恢复、容错损坏行、按 `umo` 容量裁剪）；`config.py` 新增 `trace_log_path`（默认 `service/data/traces.jsonl`，空串自动回退默认值）；`main.py` lifespan 已切换为 `JsonlTraceStore`；测试基座隔离至 `tmp_path`。 | 已完成 |
+| **P1-1** | 受控 MCP Client 桥接 | 零依赖新增 `agent/mcp_client.py`（`HttpMcpTransport` 支持 JSON/SSE，`StdioMcpTransport` 支持本地子进程，`McpToolAdapter` / `McpToolRegistry`）；默认强制 `READ`、仅显式 `write_tools` 标 `WRITE` 并走审计；`config.py` 新增 `mcp_servers_json`；`main.py` 挂载至 `ControlledToolAgent` 并暴露脱敏只读接口 `GET /api/mcp/tools`。 | 已完成 |
+| **P1-2** | 多模态 `MessageChain` 与 VLM 视觉理解 | `core/channel.py` 新增 `MessageSegment` / `MessageChain`（支持 `split_text_chunks`）；`agent/llm.py` 支持多模态 `ChatTurn` 与 OpenAI Vision `content` 块；`ControlledToolAgent` / `LLMClientToolModel` / `SingleTurnAgentRunner` 透传 `image_urls`；`config.py` 新增默认关闭灰度开关 `vision_understanding_enabled` 与 `humanlike_split_reply_enabled`；`pipeline.py` 支持视觉咨询分流（定制关键词/非图片附件仍走定制链路）及拟人分段发送。 | 已完成 |
+| **P1-3** | 按 UMO 绑定 Persona 与长对话摘要压缩 | 新增 `agent/persona.py`（`PersonaRegistry` 最长前缀路由、自定义覆盖同长度默认人设、叠加于 `reply-rules.md` 底座之上）；`session/models.py` 新增 `BuyerSession.summary` 与 `compress_messages_to_summary()`（溢出滑窗自动脱敏压缩并持久化）；`config.py` 新增 `agent_personas_json`；`main.py` 注入全部运行器并暴露只读接口 `GET /api/personas`。 | 已完成 |
+| **P1-4** | 轻量混合检索知识库（RAG） | 零依赖新增 `agent/rag.py`（中文 unigram/bigram `tokenize_zh`、Okapi `BM25Index`、可选 OpenAI 兼容 `HttpEmbeddingClient` 与 `HybridRetriever` RRF 融合；Embedding 故障静默降级纯 BM25）；升级 `builtin_tools.py` 的 `search_reply_rules` 与 `get_item_knowledge`（支持 `query` 模糊检索并保持精确 `item_id` 兼容）；`config.py` 新增可选 `embedding_*` 配置。 | 已完成 |
+| **P1-5** | 多模型按能力路由角色池（P1 收口） | 扩展 `agent/providers.py`：`ProviderSpec`/`ProviderStatus` 新增 `roles` 字段，`ProviderRegistry.for_role()` 返回共享锁与 failover 审计的 `RoleRoutedLLMClient`（支持 `chat_fast`、`chat_agent`、`vision` 等角色路由与通用项兜底）；`pipeline.py` 与 `main.py` 接线多角色路由并在 `/api/llm/providers` 暴露 `roles`。 | 已完成 |
+| **P2-1** | 轻量插件 Hook 与通用 UMO 定时任务引擎 | 新增 `core/plugins.py`（`PluginRegistry` 支持 `before_event`/`after_reply`、热启停与异常隔离；`after_reply` 后仍强制过 `guard_check`）并接入 `UnifiedPipeline`；新增 `core/scheduler.py`（`UmoScheduler` 支持防重入、热启停与 `send_by_umo` 主动推送）；`main.py` 暴露 `/api/plugins`、`/api/plugins/{id}/toggle`、`/api/scheduler/jobs`、`/api/scheduler/jobs/{id}/toggle`。 | 已完成 |
+| **P2-2** | 桌面端 AstrBot 扩展控制面对接 | 同步 `shared/api.ts` 与 `api/adapters.ts`（MCP 工具池、Persona、插件、定时任务与 `ProviderStatusView.roles`）；新增 `AgentExtensionsPanel.tsx`（接入设置页「通用接入」Tab，支持 MCP/Persona 只读展示及插件/定时任务热启停）；LLM 列表同步展示能力角色标签。 | 已完成 |
 
 ## 3. 待验证 / 遗留事项
 

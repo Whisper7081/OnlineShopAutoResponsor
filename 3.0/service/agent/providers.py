@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import SecretStr
 
-from agent.llm import ChatTurn, LLMClient, LLMError
+from agent.llm import ChatTurn, LLMClient, LLMError, LLMToolsUnsupportedError, ToolCompletion
 from config import ConfigError, Settings
 from core.audit import AuditEntry, AuditSink
 
@@ -31,6 +31,7 @@ __all__ = [
     "ProviderRegistry",
     "ProviderSpec",
     "ProviderStatus",
+    "RoleRoutedLLMClient",
     "load_provider_specs",
 ]
 
@@ -58,6 +59,8 @@ class ProviderSpec:
     api_key: SecretStr
     extra_body: Mapping[str, Any] = field(default_factory=dict)
     priority: int = 100
+    # 能力角色（如 chat_fast / chat_agent / vision）；空元组表示通用，适配全部角色
+    roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +72,7 @@ class ProviderStatus:
     active: bool
     failures: int
     last_error: str | None
+    roles: tuple[str, ...] = ()
 
 
 ClientFactory = Callable[[ProviderSpec], LLMClient]
@@ -130,6 +134,7 @@ def load_provider_specs(
 
         extra_body = _item_extra_body(item, position=position)
         priority = _item_priority(item, position=position)
+        roles = _item_roles(item, position=position)
 
         api_key = _item_api_key(item, position=position, settings=settings, env=environment)
         if api_key is None:
@@ -148,6 +153,7 @@ def load_provider_specs(
                 api_key=api_key,
                 extra_body=extra_body,
                 priority=priority,
+                roles=roles,
             )
         )
 
@@ -200,6 +206,21 @@ class ProviderRegistry:
         """尝试顺序：当前 active 在首位，其余按 specs 顺序。"""
         return (self._active, *(name for name in self._specs if name != self._active))
 
+    def names_for_role(self, role: str) -> tuple[str, ...]:
+        """按能力角色计算尝试顺序：显式匹配该角色优先，其次通用项，均无则回退全部。"""
+        target = role.strip().lower()
+        base = self.names()
+        if not target:
+            return base
+        explicit = [n for n in base if target in self._specs[n].roles]
+        generic = [n for n in base if not self._specs[n].roles]
+        ordered = (*explicit, *generic)
+        return ordered if ordered else base
+
+    def for_role(self, role: str) -> RoleRoutedLLMClient:
+        """返回按能力角色动态路由的 `LLMClient` 视图（共享锁、计数与 failover 审计）。"""
+        return RoleRoutedLLMClient(self, role)
+
     def status(self) -> list[ProviderStatus]:
         """按 specs 顺序返回每个供应商的运行态。"""
         return [self._status_of(name) for name in self._specs]
@@ -224,7 +245,11 @@ class ProviderRegistry:
     # ------------------------------------------------------------------ 调用
     async def complete(self, *, system: str, turns: Sequence[ChatTurn]) -> str:
         """按尝试顺序逐个供应商调用；第一个成功即返回，全部失败抛 LLMError。"""
-        order = self.names()
+        return await self._complete_with_order(self.names(), system=system, turns=turns)
+
+    async def _complete_with_order(
+        self, order: Sequence[str], *, system: str, turns: Sequence[ChatTurn]
+    ) -> str:
         failures: list[str] = []
         for index, name in enumerate(order):
             try:
@@ -248,6 +273,79 @@ class ProviderRegistry:
                         )
                     )
         raise LLMError("; ".join(failures)[:_MAX_COMPLETE_ERROR_CHARS])
+
+    async def complete_with_tools(
+        self,
+        *,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> ToolCompletion:
+        """按尝试顺序逐个供应商发起原生 `tools` 推理；全部不支持则抛 `LLMToolsUnsupportedError`。"""
+        return await self._complete_with_tools_with_order(
+            self.names(), system=system, messages=messages, tools=tools
+        )
+
+    async def _complete_with_tools_with_order(
+        self,
+        order: Sequence[str],
+        *,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> ToolCompletion:
+        failures: list[str] = []
+        unsupported_count = 0
+        for index, name in enumerate(order):
+            try:
+                client = await self._client_for(name)
+                fn = getattr(client, "complete_with_tools", None)
+                if not callable(fn):
+                    raise LLMToolsUnsupportedError(f"供应商 {name} 未实现原生 tools 协议")
+                result: ToolCompletion = await fn(
+                    system=system, messages=messages, tools=tools
+                )
+                self._last_error[name] = None
+                return result
+            except asyncio.CancelledError:
+                raise
+            except LLMToolsUnsupportedError as exc:
+                unsupported_count += 1
+                summary = _summarize_error(exc, self._specs[name].api_key)
+                self._failures[name] += 1
+                self._last_error[name] = summary
+                failures.append(f"{name}: {summary}")
+                next_name = order[index + 1] if index + 1 < len(order) else None
+                if next_name is not None:
+                    self._audit.write(
+                        AuditEntry(
+                            event="llm.failover",
+                            actor="llm",
+                            summary=f"{name} -> {next_name}",
+                            result="failed",
+                            extra={"from": name, "to": next_name, "error": summary},
+                        )
+                    )
+            except Exception as exc:
+                summary = _summarize_error(exc, self._specs[name].api_key)
+                self._failures[name] += 1
+                self._last_error[name] = summary
+                failures.append(f"{name}: {summary}")
+                next_name = order[index + 1] if index + 1 < len(order) else None
+                if next_name is not None:
+                    self._audit.write(
+                        AuditEntry(
+                            event="llm.failover",
+                            actor="llm",
+                            summary=f"{name} -> {next_name}",
+                            result="failed",
+                            extra={"from": name, "to": next_name, "error": summary},
+                        )
+                    )
+        detail = "; ".join(failures)[:_MAX_COMPLETE_ERROR_CHARS]
+        if unsupported_count == len(order):
+            raise LLMToolsUnsupportedError(detail)
+        raise LLMError(detail)
 
     async def aclose(self) -> None:
         """关闭已创建的客户端；关连接失败只告警，不影响服务退出。"""
@@ -295,6 +393,37 @@ class ProviderRegistry:
             active=name == self._active,
             failures=self._failures[name],
             last_error=self._last_error[name],
+            roles=spec.roles,
+        )
+
+
+class RoleRoutedLLMClient:
+    """按能力角色动态路由到 `ProviderRegistry` 对应子池的客户端视图。"""
+
+    def __init__(self, registry: ProviderRegistry, role: str) -> None:
+        self._registry = registry
+        self._role = role.strip().lower()
+
+    @property
+    def role(self) -> str:
+        return self._role
+
+    async def complete(self, *, system: str, turns: Sequence[ChatTurn]) -> str:
+        order = self._registry.names_for_role(self._role)
+        return await self._registry._complete_with_order(
+            order, system=system, turns=turns
+        )
+
+    async def complete_with_tools(
+        self,
+        *,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> ToolCompletion:
+        order = self._registry.names_for_role(self._role)
+        return await self._registry._complete_with_tools_with_order(
+            order, system=system, messages=messages, tools=tools
         )
 
 
@@ -363,6 +492,22 @@ def _item_priority(item: Mapping[str, Any], *, position: int) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         raise ProviderConfigError(f"LLM_PROVIDERS 第 {position} 项 priority 必须是整数")
     return raw
+
+
+def _item_roles(item: Mapping[str, Any], *, position: int) -> tuple[str, ...]:
+    raw = item.get("roles")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(r, str) for r in raw):
+        raise ProviderConfigError(
+            f"LLM_PROVIDERS 第 {position} 项 roles 必须是字符串数组"
+        )
+    deduped: list[str] = []
+    for role in raw:
+        norm = role.strip().lower()
+        if norm and norm not in deduped:
+            deduped.append(norm)
+    return tuple(deduped)
 
 
 def _item_api_key(

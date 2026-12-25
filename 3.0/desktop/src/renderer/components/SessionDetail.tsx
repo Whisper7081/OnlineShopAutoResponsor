@@ -6,6 +6,7 @@ import { getSession, pauseSession, resumeSession } from '../api/sessions';
 import { toast } from '../stores/toastStore';
 import { formatTime } from '../utils/format';
 import ConfirmDialog from './ConfirmDialog';
+import AgentTracePanel from './AgentTracePanel';
 import StateBadge from './StateBadge';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
@@ -229,6 +230,8 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
           </ul>
         )}
       </div>
+
+      <AgentTracePanel umo={`xianyu_default:buyer:${buyerId}`} />
 
       {previewUrl && (
         <div

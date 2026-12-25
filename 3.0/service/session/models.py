@@ -10,11 +10,61 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
+
+_LONG_DIGITS_RE = re.compile(r"\b\d{11,}\b")
+_SUMMARY_ITEM_LIMIT = 60
+_SUMMARY_MAX_CHARS = 400
+_SUMMARY_ROLE_LABEL = {
+    "buyer": "买家",
+    "agent": "客服",
+    "human": "真人",
+}
+
+
+def compress_messages_to_summary(
+    existing_summary: str,
+    evicted: Sequence[ChatMessage],
+    *,
+    max_chars: int = _SUMMARY_MAX_CHARS,
+) -> str:
+    """将溢出滑窗的旧消息压缩为脱敏摘要要点，保留最新上下文。"""
+    lines: list[str] = [
+        line.strip() for line in existing_summary.splitlines() if line.strip()
+    ]
+    seen = set(lines)
+    for msg in evicted:
+        flat = " ".join(msg.text.split())
+        if not flat:
+            continue
+        masked = _LONG_DIGITS_RE.sub(
+            lambda m: m.group(0)[:3] + "****" + m.group(0)[-2:], flat
+        )
+        if len(masked) > _SUMMARY_ITEM_LIMIT:
+            masked = masked[:_SUMMARY_ITEM_LIMIT] + "…"
+        role_label = _SUMMARY_ROLE_LABEL.get(str(msg.role), str(msg.role))
+        bullet = f"{role_label}: {masked}"
+        if bullet not in seen:
+            lines.append(bullet)
+            seen.add(bullet)
+    if not lines:
+        return ""
+    budget = max(40, max_chars)
+    kept: list[str] = []
+    total = 0
+    for line in reversed(lines):
+        cost = len(line) + (1 if kept else 0)
+        if kept and total + cost > budget:
+            break
+        kept.append(line)
+        total += cost
+    kept.reverse()
+    return "\n".join(kept)
 
 
 def _now_iso() -> str:
@@ -91,6 +141,7 @@ class BuyerSession:
     updated_at: str = field(default_factory=_now_iso)
     buyer_nick: str = ""
     item_ids: list[str] = field(default_factory=list)
+    summary: str = ""
 
     def remember_item(self, item_id: str | None, *, limit: int = 20) -> None:
         """记录关联商品 ID（去重保序，最多保留最近 N 个）."""
@@ -104,12 +155,14 @@ class BuyerSession:
             del self.item_ids[: len(self.item_ids) - limit]
 
     def append(self, message: ChatMessage, *, limit: int = 50) -> None:
-        """追加消息并按 `limit` 丢弃最旧的, 避免历史无限增长."""
+        """追加消息并按 `limit` 丢弃最旧的（溢出消息先压缩进 `summary`）."""
         if limit <= 0:
             raise ValueError("limit 必须大于 0")
         self.messages.append(message)
         overflow = len(self.messages) - limit
         if overflow > 0:
+            evicted = self.messages[:overflow]
+            self.summary = compress_messages_to_summary(self.summary, evicted)
             del self.messages[:overflow]
         self.updated_at = _now_iso()
 
@@ -135,6 +188,7 @@ class BuyerSession:
             "item_ids": list(self.item_ids),
             "state": str(self.state),
             "messages": [message.to_json_dict() for message in self.messages],
+            "summary": self.summary,
             "pause_reason": self.pause_reason,
             "paused_by": self.paused_by,
             "updated_at": self.updated_at,
@@ -157,6 +211,7 @@ class BuyerSession:
             item_ids=item_ids,
             state=SessionState(str(raw.get("state") or SessionState.AUTO)),
             messages=[ChatMessage.from_json_dict(item) for item in messages_raw],
+            summary=str(raw.get("summary") or ""),
             pause_reason=str(pause_reason_raw) if pause_reason_raw is not None else None,
             paused_by=str(paused_by_raw) if paused_by_raw is not None else None,
             updated_at=str(raw.get("updated_at") or "") or _now_iso(),

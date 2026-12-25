@@ -10,13 +10,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, cast
 
@@ -24,18 +24,37 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from adapter_wiring import (
+    BackgroundTaskSlot,
+    make_qq_send,
+    make_wechat_send,
+    make_wecom_send,
+)
+from agent.builtin_tools import build_builtin_tools
 from agent.chat import GroupChatResponder
 from agent.context import ItemTracker, SessionContextProvider
+from agent.guard import check_reply
 from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
+from agent.llm_tool_model import LLMClientToolModel, SingleTurnAgentRunner
+from agent.mcp_client import McpToolRegistry, load_mcp_server_specs
+from agent.persona import PersonaRegistry, load_persona_specs
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
+from agent.rag import HttpEmbeddingClient, HybridRetriever
 from agent.ratelimit import SlidingWindowLimiter
-from agent.rules import ReplyRules, load_reply_rules
+from agent.rules import ReplyRules, build_system_prompt, load_reply_rules
+from agent.tooling import ControlledToolAgent
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
+from core.adapters import AdapterManager, AdapterNotConfiguredError, AdapterNotFoundError
+from core.agent import JsonlTraceStore, TraceStore
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from core.channel_adapters import build_default_adapter_manager
 from core.notify import CompositeNotifier, Notifier, ReplyReporter
+from core.plugins import PluginRegistry
 from core.reply_report import ReplyReportAggregator
+from core.scheduler import UmoScheduler
+from core.unified_pipeline import ChannelDispatchResult, UnifiedPipeline, UnifiedStatus
 from items_kb import (
     ItemImageRecord,
     ItemKnowledgeError,
@@ -124,6 +143,105 @@ class HealthResponse(BaseModel):
     wecom_configured: bool = False
     wechat_configured: bool = False
     learning_enabled: bool = False
+
+
+class AdapterHealthView(BaseModel):
+    instance_id: str
+    channel: str
+    running: bool
+    healthy: bool
+    detail: str = ""
+
+
+class AdaptersListResponse(BaseModel):
+    count: int
+    adapters: list[AdapterHealthView] = Field(default_factory=list)
+
+
+class AdapterSchemasResponse(BaseModel):
+    schemas: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+
+
+class AdapterToggleRequest(BaseModel):
+    enabled: bool
+
+
+class TracesResponse(BaseModel):
+    umo: str
+    count: int
+    traces: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class McpToolView(BaseModel):
+    name: str
+    raw_name: str
+    access: str
+    description: str = ""
+
+
+class McpServerStatusView(BaseModel):
+    name: str
+    transport: str
+    connected: bool
+    tool_count: int
+    tools: list[McpToolView] = Field(default_factory=list)
+    last_error: str | None = None
+
+
+class McpToolsResponse(BaseModel):
+    server_count: int
+    tool_count: int
+    servers: list[McpServerStatusView] = Field(default_factory=list)
+
+
+class PersonaView(BaseModel):
+    persona_id: str
+    name: str
+    umo_prefixes: list[str] = Field(default_factory=list)
+    has_appendix: bool = False
+
+
+class PersonasResponse(BaseModel):
+    count: int
+    personas: list[PersonaView] = Field(default_factory=list)
+
+
+class PluginView(BaseModel):
+    plugin_id: str
+    name: str
+    version: str = "1.0.0"
+    description: str = ""
+    enabled: bool = True
+
+
+class PluginsResponse(BaseModel):
+    count: int
+    plugins: list[PluginView] = Field(default_factory=list)
+
+
+class PluginToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ScheduledJobView(BaseModel):
+    job_id: str
+    name: str
+    umo: str
+    interval_seconds: float
+    enabled: bool
+    description: str = ""
+    run_count: int = 0
+    last_run_at: str | None = None
+    last_error: str | None = None
+
+
+class SchedulerJobsResponse(BaseModel):
+    count: int
+    jobs: list[ScheduledJobView] = Field(default_factory=list)
+
+
+class JobToggleRequest(BaseModel):
+    enabled: bool
 
 
 class ChannelStatus(BaseModel):
@@ -373,6 +491,7 @@ class ProviderStatusView(BaseModel):
     active: bool
     failures: int
     last_error: str | None = None
+    roles: list[str] = Field(default_factory=list)
 
 
 class ProvidersResponse(BaseModel):
@@ -659,6 +778,17 @@ def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClie
     return build
 
 
+async def _dispatch_wecom_command(
+    dispatcher: Any, event: Any
+) -> ChannelDispatchResult:
+    outcome = await dispatcher.handle(event)
+    return ChannelDispatchResult(
+        handled=outcome.handled,
+        reply=outcome.reply,
+        reason=outcome.reason,
+    )
+
+
 def _registry(request: Request) -> ProviderRegistry | None:
     return cast(ProviderRegistry | None, getattr(request.app.state, "llm_registry", None))
 
@@ -686,6 +816,7 @@ def _providers_view(registry: ProviderRegistry) -> ProvidersResponse:
                 active=status.active,
                 failures=status.failures,
                 last_error=status.last_error,
+                roles=list(status.roles),
             )
             for status in registry.status()
         ],
@@ -732,9 +863,19 @@ def create_app(
             )
             llm_client = registry
 
+        fast_llm: LLMClient = (
+            registry.for_role("chat_fast") if registry is not None else llm_client
+        )
+        agent_llm: LLMClient = (
+            registry.for_role("chat_agent") if registry is not None else llm_client
+        )
+        vision_llm: LLMClient | None = (
+            registry.for_role("vision") if registry is not None else None
+        )
+
         # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
         intent_parser = (
-            LLMIntentParser(llm_client)
+            LLMIntentParser(fast_llm)
             if resolved.qq_nl_enabled or resolved.wecom_nl_enabled
             else None
         )
@@ -752,7 +893,7 @@ def create_app(
         # 群内 LLM 问答（仅 QQ_CHAT_ENABLED=true 时构造；只回答，不碰买家会话）
         chat_responder = (
             GroupChatResponder(
-                llm=llm_client,
+                llm=fast_llm,
                 rules=rules,
                 max_chars=resolved.qq_chat_max_chars,
                 context_provider=context_provider,
@@ -771,7 +912,7 @@ def create_app(
         )
         recorder = LearningRecorder(learning_store)
         summarizer = DailySummarizer(
-            llm=llm_client,
+            llm=fast_llm,
             store=learning_store,
             playbook=playbook,
             audit=audit,
@@ -854,18 +995,27 @@ def create_app(
         app.state.qq = qq_runtime
         app.state.wecom = wecom_runtime
         app.state.wechat = wechat_runtime
-        wechat_inbound_task: asyncio.Task[None] | None = None
+        wechat_slot: BackgroundTaskSlot | None = None
         if wechat_runtime is not None and wechat_runtime.inbound is not None:
+            inbound_pump = wechat_runtime.inbound
+
             async def _handle_wechat_inbound(event: WechatInboundEvent) -> None:
                 await handle_wechat_event(
-                    runtime=wechat_runtime, audit=audit, payload=event
+                    runtime=wechat_runtime,
+                    audit=audit,
+                    payload=event,
+                    pipeline=cast(
+                        UnifiedPipeline | None,
+                        getattr(app.state, "unified_pipeline", None),
+                    ),
                 )
 
-            wechat_runtime.inbound.bind(_handle_wechat_inbound)
-            wechat_inbound_task = asyncio.create_task(
-                wechat_runtime.inbound.run(), name="wechat-pc-inbound"
+            inbound_pump.bind(_handle_wechat_inbound)
+            wechat_slot = BackgroundTaskSlot(
+                lambda: (inbound_pump.run(), None),
+                name="wechat-pc-inbound",
             )
-        app.state.wechat_inbound_task = wechat_inbound_task
+        app.state.wechat_slot = wechat_slot
         app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -876,13 +1026,64 @@ def create_app(
         rate_limiter = SlidingWindowLimiter(
             resolved.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
+        trace_store = JsonlTraceStore(resolved.trace_log_path)
+        app.state.trace_store = trace_store
+        mcp_specs = load_mcp_server_specs(resolved.mcp_servers_json)
+        mcp_registry = McpToolRegistry(mcp_specs, audit=audit)
+        if mcp_specs:
+            await mcp_registry.connect_all()
+        app.state.mcp_registry = mcp_registry
+        persona_registry = PersonaRegistry(
+            load_persona_specs(resolved.agent_personas_json)
+        )
+        app.state.persona_registry = persona_registry
+        embed_client: HttpEmbeddingClient | None = None
+        if resolved.embedding_model.strip():
+            embed_key = (
+                resolved.embedding_api_key
+                if resolved.embedding_api_key.get_secret_value().strip()
+                else resolved.llm_api_key
+            )
+            embed_base = resolved.embedding_base_url.strip() or resolved.llm_base_url
+            embed_client = HttpEmbeddingClient(
+                api_key=embed_key,
+                base_url=embed_base,
+                model=resolved.embedding_model,
+            )
+        rag_retriever = HybridRetriever(embedder=embed_client)
+        app.state.rag_retriever = rag_retriever
+        tool_agent: ControlledToolAgent | None = None
+        if resolved.agent_tool_calling_enabled:
+            buyer_ctx_provider = SessionContextProvider(
+                store=session_store,
+                tracker=item_tracker,
+                item_lookup=chat_channel.get_item_info,
+            )
+            builtin_tools = build_builtin_tools(
+                get_rules=lambda: cast(ReplyRules, app.state.rules),
+                machine=machine,
+                items_kb=items_kb,
+                buyer_context=buyer_ctx_provider,
+                learning_store=learning_store,
+                notifier=combined_notifier,
+                retriever=rag_retriever,
+            )
+            tool_agent = ControlledToolAgent(
+                model=LLMClientToolModel(agent_llm),
+                base_system_prompt=build_system_prompt(rules),
+                tools=(*builtin_tools, *mcp_registry.tools()),
+                audit=audit,
+                max_steps=max(1, resolved.agent_tool_max_steps),
+                persona_registry=persona_registry,
+            )
+        app.state.tool_agent = tool_agent
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
             store=session_store,
             machine=machine,
             rules=rules,
-            llm=llm_client,
+            llm=fast_llm,
             audit=audit,
             notifier=combined_notifier,
             reporter=reply_reporter,
@@ -892,58 +1093,138 @@ def create_app(
             journal=recorder,
             monitor=monitor_service,
             rate_limiter=rate_limiter,
+            trace_store=trace_store,
+            tool_agent=tool_agent,
+            persona_registry=persona_registry,
+            vision_llm=vision_llm,
         )
-        # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
-        app.state.worker_task = InboundWorker(
-            channel=chat_channel, agent=app.state.agent, audit=audit
-        ).start()
+        # 入站消息流 -> 管线；统一由 AdapterManager 启停（单条失败不影响后续）
+        xianyu_slot = BackgroundTaskSlot(
+            lambda: (
+                InboundWorker(
+                    channel=chat_channel, agent=app.state.agent, audit=audit
+                ).run(),
+                None,
+            ),
+            name="xianyu-inbound-worker",
+        )
+        app.state.xianyu_slot = xianyu_slot
         # 每日总结任务：睡到下一个 DAILY_SUMMARY_AT 再跑；关闭学习开关则不启动
         if summary_job is not None:
             summary_job.start()
         # WebSocket 事件接入（无公网回调地址时使用）；不开启则只用 webhook 路由
-        qq_ws_task: asyncio.Task[None] | None = None
-        qq_ws_worker: QQWebSocketWorker | None = None
+        qq_slot: BackgroundTaskSlot | None = None
         if resolved.qq_ws_enabled:
             if qq_runtime is None:
                 raise ConfigError(
                     "QQ_WS_ENABLED=true 但 QQ Bot 未配置"
                     "（需要 QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）"
                 )
-            qq_ws_worker = QQWebSocketWorker(
-                gateway=QQGateway(
-                    token_provider=qq_runtime.token_manager,
-                    url=resolved.qq_ws_url,
-                    intents=resolved.qq_ws_intents,
+            qq_rt = qq_runtime
+
+            def _make_qq_ws_worker() -> tuple[Any, Callable[[], None]]:
+                worker = QQWebSocketWorker(
+                    gateway=QQGateway(
+                        token_provider=qq_rt.token_manager,
+                        url=resolved.qq_ws_url,
+                        intents=resolved.qq_ws_intents,
+                        audit=audit,
+                    ),
+                    runtime=qq_rt,
                     audit=audit,
-                ),
-                runtime=qq_runtime,
-                audit=audit,
-            )
-            # 暴露连接状态给 /api/qq/status（只读观测字段）
-            qq_runtime.gateway = qq_ws_worker.gateway
-            qq_ws_task = qq_ws_worker.start()
+                    pipeline=cast(
+                        UnifiedPipeline | None,
+                        getattr(app.state, "unified_pipeline", None),
+                    ),
+                )
+                # 暴露连接状态给 /api/qq/status（只读观测字段）
+                qq_rt.gateway = worker.gateway
+                return worker.run(), worker.stop
+
+            qq_slot = BackgroundTaskSlot(_make_qq_ws_worker, name="qq-ws-worker")
+        app.state.qq_slot = qq_slot
+
+        async def _xianyu_send(target_id: str, text: str, _target_type: str) -> None:
+            await chat_channel.send_to(target_id, text)
+
+        adapter_manager = build_default_adapter_manager(
+            audit=audit,
+            xianyu_backend=resolved.xianyu_backend,
+            xianyu_send=_xianyu_send,
+            xianyu_start=xianyu_slot.start,
+            xianyu_stop=xianyu_slot.stop,
+            qq_configured=qq_runtime is not None,
+            qq_send=(
+                make_qq_send(qq_runtime.client, qq_runtime.group_openid)
+                if qq_runtime is not None
+                else None
+            ),
+            qq_start=qq_slot.start if qq_slot is not None else None,
+            qq_stop=qq_slot.stop if qq_slot is not None else None,
+            wecom_configured=wecom_runtime is not None,
+            wecom_send=(
+                make_wecom_send(
+                    wecom_runtime.client,
+                    wecom_runtime.target_chat_id,
+                    resolved.wecom_admin_ids,
+                )
+                if wecom_runtime is not None
+                else None
+            ),
+            wecom_start=wecom_runtime.start if wecom_runtime is not None else None,
+            wecom_stop=wecom_runtime.stop_inbound if wecom_runtime is not None else None,
+            wechat_configured=wechat_runtime is not None,
+            wechat_send=(
+                make_wechat_send(wechat_runtime.client, wechat_runtime.targets)
+                if wechat_runtime is not None
+                else None
+            ),
+            wechat_start=wechat_slot.start if wechat_slot is not None else None,
+            wechat_stop=wechat_slot.stop if wechat_slot is not None else None,
+        )
+        await adapter_manager.start_adapter("xianyu_default", record_audit=False)
+        if qq_runtime is not None:
+            await adapter_manager.start_adapter("qq_default", record_audit=False)
         if wecom_runtime is not None:
-            await wecom_runtime.start()
+            await adapter_manager.start_adapter("wecom_default", record_audit=False)
+        if wechat_runtime is not None:
+            await adapter_manager.start_adapter("wechat_default", record_audit=False)
+        app.state.adapter_manager = adapter_manager
+        pipeline_agent: ControlledToolAgent | SingleTurnAgentRunner = (
+            tool_agent
+            if tool_agent is not None
+            else SingleTurnAgentRunner(
+                llm=llm_client,
+                base_system_prompt=build_system_prompt(rules),
+                persona_registry=persona_registry,
+            )
+        )
+        plugin_registry = PluginRegistry(audit=audit)
+        app.state.plugin_registry = plugin_registry
+        unified_pipeline = UnifiedPipeline(
+            adapters=adapter_manager,
+            agent=pipeline_agent,
+            guard_check=lambda text: check_reply(text, max_chars=resolved.max_reply_chars),
+            audit=audit,
+            traces=trace_store,
+            plugins=plugin_registry,
+        )
+        app.state.pipeline_agent = pipeline_agent
+        app.state.unified_pipeline = unified_pipeline
+        scheduler = UmoScheduler(adapters=adapter_manager, audit=audit)
+        scheduler.start()
+        app.state.scheduler = scheduler
+        if wecom_runtime is not None and wecom_runtime.worker is not None:
+            wecom_runtime.worker.set_pipeline(unified_pipeline)
         try:
             yield
         finally:
-            worker_task = getattr(app.state, "worker_task", None)
-            if isinstance(worker_task, asyncio.Task):
-                await InboundWorker.stop(worker_task)
-            wechat_task = getattr(app.state, "wechat_inbound_task", None)
-            if isinstance(wechat_task, asyncio.Task):
-                wechat_task.cancel()
-                try:
-                    await wechat_task
-                except asyncio.CancelledError:
-                    pass
+            await scheduler.stop()
+            await adapter_manager.stop_all(record_audit=False)
             job = getattr(app.state, "summary_job", None)
             if isinstance(job, DailySummaryJob):
                 await job.stop()
             await chat_channel.close()
-            if qq_ws_worker is not None and qq_ws_task is not None:
-                qq_ws_worker.stop()
-                await QQWebSocketWorker.stop_task(qq_ws_task)
             if qq_runtime is not None:
                 await qq_runtime.aclose()
             if wecom_runtime is not None:
@@ -952,6 +1233,9 @@ def create_app(
                 await wechat_runtime.aclose()
             if isinstance(reply_reporter, ReplyReportAggregator):
                 await reply_reporter.aclose()
+            await mcp_registry.aclose()
+            if embed_client is not None:
+                await embed_client.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -1225,15 +1509,28 @@ def create_app(
         )
         if event is None:
             return {"errcode": 0, "errmsg": "ok"}
-        outcome = await runtime.dispatcher.handle(event)
-        if outcome.reply:
+        dispatcher = runtime.dispatcher
+        pipeline = cast(
+            UnifiedPipeline | None, getattr(request.app.state, "unified_pipeline", None)
+        )
+        if pipeline is not None:
+            unified = await pipeline.dispatch_channel(
+                replace(event, instance_id="wecom_default"),
+                handler=lambda ev: _dispatch_wecom_command(dispatcher, ev),
+            )
+            if unified.status is UnifiedStatus.ADAPTER_STOPPED:
+                return {"errcode": 0, "errmsg": "ok"}
+            reply_text = unified.reply
+        else:
+            reply_text = (await dispatcher.handle(event)).reply
+        if reply_text:
             reply_payload = json.dumps(
                 {
                     "msgtype": "stream",
                     "stream": {
                         "id": event.event_id,
                         "finish": True,
-                        "content": outcome.reply,
+                        "content": reply_text,
                     },
                 },
                 ensure_ascii=False,
@@ -1306,7 +1603,14 @@ def create_app(
             )
             raise HTTPException(status_code=401, detail="webhook 签名校验失败")
 
-        return await handle_event(runtime=runtime, audit=audit, payload=payload)
+        return await handle_event(
+            runtime=runtime,
+            audit=audit,
+            payload=payload,
+            pipeline=cast(
+                UnifiedPipeline | None, getattr(request.app.state, "unified_pipeline", None)
+            ),
+        )
 
     @app.get("/api/alerts")
     async def read_alerts(
@@ -1651,6 +1955,14 @@ def create_app(
         rules: ReplyRules = load_reply_rules(resolved.reply_rules_path)
         request.app.state.rules = rules
         _agent(request).replace_rules(rules)
+        active_tool_agent = getattr(request.app.state, "tool_agent", None)
+        if isinstance(active_tool_agent, ControlledToolAgent):
+            active_tool_agent.replace_base_system_prompt(build_system_prompt(rules))
+        active_pipeline_agent = getattr(request.app.state, "pipeline_agent", None)
+        if active_pipeline_agent is not None and active_pipeline_agent is not active_tool_agent:
+            replace_prompt = getattr(active_pipeline_agent, "replace_base_system_prompt", None)
+            if callable(replace_prompt):
+                replace_prompt(build_system_prompt(rules))
         logger.info("回复规则已重载 sha=%s", rules.sha256)
         return RulesReloadResponse(
             sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)
@@ -2125,6 +2437,170 @@ def create_app(
                 for item in entries
             ],
         )
+
+    # ------------------------------------------------- AstrBot 控制面契约（阶段 2）
+    def _adapter_manager(request: Request) -> AdapterManager:
+        mgr = getattr(request.app.state, "adapter_manager", None)
+        if not isinstance(mgr, AdapterManager):
+            raise HTTPException(status_code=503, detail="AdapterManager 未初始化")
+        return mgr
+
+    def _trace_store(request: Request) -> TraceStore:
+        store = getattr(request.app.state, "trace_store", None)
+        if store is None:
+            raise HTTPException(status_code=503, detail="TraceStore 未初始化")
+        return cast(TraceStore, store)
+
+    @app.get("/api/adapters/schemas")
+    async def list_adapter_schemas(request: Request) -> AdapterSchemasResponse:
+        mgr = _adapter_manager(request)
+        return AdapterSchemasResponse(schemas=mgr.config_schemas())
+
+    @app.get("/api/adapters")
+    async def list_adapters(request: Request) -> AdaptersListResponse:
+        mgr = _adapter_manager(request)
+        report = mgr.health_report()
+        return AdaptersListResponse(
+            count=len(report),
+            adapters=[AdapterHealthView(**item.to_dict()) for item in report],
+        )
+
+    @app.post("/api/adapters/{instance_id}/toggle")
+    async def toggle_adapter(
+        instance_id: str,
+        body: AdapterToggleRequest,
+        request: Request,
+    ) -> AdapterHealthView:
+        mgr = _adapter_manager(request)
+        try:
+            if body.enabled:
+                await mgr.start_adapter(instance_id)
+            else:
+                await mgr.stop_adapter(instance_id)
+        except AdapterNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AdapterNotConfiguredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        adapter = mgr.get(instance_id)
+        assert adapter is not None
+        return AdapterHealthView(**adapter.health().to_dict())
+
+    @app.get("/api/sessions/{umo}/traces")
+    async def get_session_traces(
+        umo: str,
+        request: Request,
+        limit: int = 50,
+    ) -> TracesResponse:
+        store = _trace_store(request)
+        clamped = max(1, min(limit, 200))
+        items = store.list_by_umo(umo, limit=clamped)
+        return TracesResponse(
+            umo=umo,
+            count=len(items),
+            traces=[item.to_dict() for item in items],
+        )
+
+    @app.get("/api/mcp/tools")
+    async def list_mcp_tools(request: Request) -> McpToolsResponse:
+        registry = cast(
+            McpToolRegistry | None, getattr(request.app.state, "mcp_registry", None)
+        )
+        if registry is None:
+            return McpToolsResponse(server_count=0, tool_count=0, servers=[])
+        statuses = registry.status()
+        servers = [
+            McpServerStatusView(
+                name=str(item["name"]),
+                transport=str(item["transport"]),
+                connected=bool(item["connected"]),
+                tool_count=int(item["tool_count"]),
+                tools=[McpToolView(**t) for t in item["tools"]],
+                last_error=item["last_error"],
+            )
+            for item in statuses
+        ]
+        return McpToolsResponse(
+            server_count=len(servers),
+            tool_count=sum(s.tool_count for s in servers),
+            servers=servers,
+        )
+
+    @app.get("/api/personas")
+    async def list_personas(request: Request) -> PersonasResponse:
+        registry = cast(
+            PersonaRegistry | None, getattr(request.app.state, "persona_registry", None)
+        )
+        if registry is None:
+            return PersonasResponse(count=0, personas=[])
+        items = registry.list_personas()
+        return PersonasResponse(
+            count=len(items),
+            personas=[PersonaView(**item) for item in items],
+        )
+
+    @app.get("/api/plugins")
+    async def list_plugins(request: Request) -> PluginsResponse:
+        registry = cast(
+            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
+        )
+        if registry is None:
+            return PluginsResponse(count=0, plugins=[])
+        items = registry.list_plugins()
+        return PluginsResponse(
+            count=len(items),
+            plugins=[PluginView(**item) for item in items],
+        )
+
+    @app.post("/api/plugins/{plugin_id}/toggle")
+    async def toggle_plugin(
+        plugin_id: str,
+        body: PluginToggleRequest,
+        request: Request,
+    ) -> PluginView:
+        registry = cast(
+            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
+        )
+        if registry is None:
+            raise HTTPException(status_code=503, detail="PluginRegistry 未初始化")
+        try:
+            data = (
+                registry.enable(plugin_id)
+                if body.enabled
+                else registry.disable(plugin_id)
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return PluginView(**data)
+
+    @app.get("/api/scheduler/jobs")
+    async def list_scheduler_jobs(request: Request) -> SchedulerJobsResponse:
+        sched = cast(
+            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
+        )
+        if sched is None:
+            return SchedulerJobsResponse(count=0, jobs=[])
+        items = sched.list_jobs()
+        return SchedulerJobsResponse(
+            count=len(items),
+            jobs=[ScheduledJobView(**item) for item in items],
+        )
+
+    @app.post("/api/scheduler/jobs/{job_id}/toggle")
+    async def toggle_scheduler_job(
+        job_id: str,
+        body: JobToggleRequest,
+        request: Request,
+    ) -> ScheduledJobView:
+        sched = cast(
+            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
+        )
+        if sched is None:
+            raise HTTPException(status_code=503, detail="UmoScheduler 未初始化")
+        try:
+            data = sched.toggle(job_id, body.enabled)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ScheduledJobView(**data)
 
     return app
 

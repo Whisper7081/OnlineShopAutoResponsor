@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -22,10 +23,13 @@ from enum import StrEnum
 from agent.context import ItemTracker
 from agent.guard import check_reply
 from agent.llm import ChatTurn, LLMClient, LLMError
+from agent.persona import PersonaRegistry
 from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
+from core.agent import AgentRunner, AgentTrace, TraceStep, TraceStore
 from core.audit import AuditEntry, AuditSink
+from core.channel import MessageChain, MessageSegment, format_umo
 from core.learning import JournalSink
 from core.notify import (
     CustomizationNotice,
@@ -38,7 +42,13 @@ from items_kb import ItemKnowledgeRecord, ItemKnowledgeStore
 from learning.playbook import Playbook
 from monitor.service import MonitorService
 from session.machine import SessionMachine
-from session.models import BuyerSession, ChatMessage, ChatRole, SessionState
+from session.models import (
+    BuyerSession,
+    ChatMessage,
+    ChatRole,
+    SessionState,
+    compress_messages_to_summary,
+)
 from session.store import SessionStore
 from xianyu.protocol import InboundMessage, ItemInfo, XianyuChannel
 
@@ -138,6 +148,17 @@ def extract_image_directives(reply: str) -> tuple[str, list[str]]:
     return cleaned, unique_ids
 
 
+def parse_reply_chain(raw_reply: str) -> MessageChain:
+    """将 LLM 原始回复解析为跨渠道 `MessageChain`（文本段 + 图片 ID 段）。"""
+    cleaned, image_ids = extract_image_directives(raw_reply)
+    segments: list[MessageSegment] = []
+    if cleaned:
+        segments.append(MessageSegment(kind="text", text=cleaned))
+    for image_id in image_ids:
+        segments.append(MessageSegment(kind="image", image_id=image_id))
+    return MessageChain(segments=tuple(segments))
+
+
 class SupportAgent:
     def __init__(
         self,
@@ -157,6 +178,10 @@ class SupportAgent:
         journal: JournalSink | None = None,
         monitor: MonitorService | None = None,
         rate_limiter: SlidingWindowLimiter | None = None,
+        trace_store: TraceStore | None = None,
+        tool_agent: AgentRunner | None = None,
+        persona_registry: PersonaRegistry | None = None,
+        vision_llm: LLMClient | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -165,6 +190,7 @@ class SupportAgent:
         self._machine = machine
         self._rules = rules
         self._llm = llm
+        self._vision_llm = vision_llm
         self._audit = audit
         self._notifier = notifier
         self._reporter = reporter
@@ -176,6 +202,9 @@ class SupportAgent:
         self._rate_limiter = rate_limiter or SlidingWindowLimiter(
             settings.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
+        self._trace_store = trace_store
+        self._tool_agent = tool_agent
+        self._persona_registry = persona_registry
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -194,6 +223,7 @@ class SupportAgent:
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
+        started = time.perf_counter()
         session = await self._machine.get(inbound.buyer_id)
         # 记录“该买家最近一次说话关联的商品”，供群答疑只读上下文使用（不改会话状态机）
         if self._item_tracker is not None and inbound.item_id:
@@ -235,7 +265,12 @@ class SupportAgent:
         if self._rate_limiter.is_limited():
             return self._rate_limited(inbound)
 
-        if inbound.wants_customization:
+        should_customize = (
+            inbound.has_attachment or inbound.has_customization_keyword
+            if self._settings.vision_understanding_enabled
+            else inbound.wants_customization
+        )
+        if should_customize:
             # 定制订单：固定话术（不承诺价格/交期）+ 转发人工群；通知失败不影响对买家的回复
             if not self._allow_auto_reply():
                 return self._rate_limited(inbound)
@@ -245,28 +280,194 @@ class SupportAgent:
                 OutcomeStatus.CUSTOMIZATION_FORWARDED,
                 item_id=resolved_item_id,
             )
+            self._record_trace(
+                inbound,
+                started=started,
+                matched_rules=[CUSTOMIZATION_SECTION],
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="final_reply",
+                        summary="命中定制固定话术并转发人工群",
+                        ok=True,
+                    )
+                ],
+            )
             await self._notify_customization(inbound)
             return outcome
+
+        if self._tool_agent is not None:
+            return await self._handle_with_tool_agent(
+                inbound, session, resolved_item_id=resolved_item_id
+            )
 
         try:
             raw_reply, gen_item_id = await self._generate(inbound, session)
         except LLMError as exc:
-            return await self._escalate(inbound, reason=f"llm_error:{exc}")
+            reason = f"llm_error:{exc}"
+            self._record_trace(
+                inbound,
+                started=started,
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="error",
+                        summary=f"LLM 生成失败: {type(exc).__name__}",
+                        ok=False,
+                    )
+                ],
+                escalated=True,
+                escalation_reason=reason,
+            )
+            return await self._escalate(inbound, reason=reason)
 
         final_item_id = gen_item_id or resolved_item_id
         reply, requested_images = extract_image_directives(raw_reply)
         guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
         if not guard.ok:
             reason = "guard:" + ",".join(violation.value for violation in guard.violations)
+            self._record_trace(
+                inbound,
+                started=started,
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="final_reply",
+                        summary=f"候选回复未通过护栏 ({len(guard.violations)} 项违规)",
+                        ok=False,
+                    )
+                ],
+                guard_blocked=True,
+                guard_reasons=list(guard.reasons),
+                escalated=True,
+                escalation_reason=reason,
+            )
             return await self._escalate(inbound, reason=reason)
 
         # 自动回复频率上限：护栏降级话术不占额度；超限只记录消息并审计（窗口滚动后恢复）
         if not self._allow_auto_reply():
             return self._rate_limited(inbound)
         outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED, item_id=final_item_id)
+        self._record_trace(
+            inbound,
+            started=started,
+            steps=[
+                TraceStep(
+                    step=1,
+                    kind="final_reply",
+                    summary=f"自动回复已发送 ({len(reply)} 字)",
+                    ok=True,
+                )
+            ],
+        )
         if requested_images and final_item_id:
             await self._send_item_images(inbound, final_item_id, requested_images)
         return outcome
+
+    async def _handle_with_tool_agent(
+        self,
+        inbound: InboundMessage,
+        session: BuyerSession,
+        *,
+        resolved_item_id: str | None,
+    ) -> PipelineOutcome:
+        """受控 Tool-Calling Agent 生成路径：仍强制经过 check_reply 后置护栏与限流。"""
+        assert self._tool_agent is not None
+        umo = format_umo("xianyu_default", "buyer", inbound.buyer_id)
+        history = tuple(
+            ("user" if msg.role is ChatRole.BUYER else "assistant", _format_message(msg))
+            for msg in session.recent(self._settings.session_history_limit)
+        )
+        item_ctx = ""
+        if resolved_item_id:
+            item = await self._channel.get_item_info(resolved_item_id)
+            if item is not None:
+                if self._items_kb is not None:
+                    self._items_kb.upsert_snapshot(item)
+                item_ctx = _format_item(item)
+        summary_text = self._build_session_summary(session)
+        if summary_text:
+            block = f"[历史对话摘要]\n{summary_text}"
+            item_ctx = f"{item_ctx}\n\n{block}" if item_ctx else block
+        result = await self._tool_agent.run(
+            umo=umo,
+            event_id=inbound.msg_id,
+            buyer_id=inbound.buyer_id,
+            user_text=inbound.text,
+            history=history,
+            item_context=item_ctx,
+            image_urls=(
+                inbound.image_urls if self._settings.vision_understanding_enabled else ()
+            ),
+        )
+        trace = result.trace
+        if result.escalated:
+            if self._trace_store is not None:
+                self._trace_store.record(trace)
+            # 若由 request_human_takeover 工具已触发过捞人通知，避免重复刷群
+            already_notified = any(
+                s.tool_name == "request_human_takeover" and s.ok for s in trace.steps
+            )
+            return await self._escalate(
+                inbound,
+                reason=result.escalation_reason or "tool_agent_escalated",
+                notify=not already_notified,
+            )
+
+        reply, requested_images = extract_image_directives(result.reply)
+        guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
+        if not guard.ok:
+            reason = "guard:" + ",".join(v.value for v in guard.violations)
+            trace.guard_blocked = True
+            trace.guard_reasons.extend(guard.reasons)
+            trace.escalated = True
+            trace.escalation_reason = reason
+            if self._trace_store is not None:
+                self._trace_store.record(trace)
+            return await self._escalate(inbound, reason=reason)
+
+        if not self._allow_auto_reply():
+            return self._rate_limited(inbound)
+        outcome = await self._send(
+            inbound, reply, OutcomeStatus.REPLIED, item_id=resolved_item_id
+        )
+        if self._trace_store is not None:
+            self._trace_store.record(trace)
+        if requested_images and resolved_item_id:
+            await self._send_item_images(inbound, resolved_item_id, requested_images)
+        return outcome
+
+    def _record_trace(
+        self,
+        inbound: InboundMessage,
+        *,
+        started: float,
+        steps: list[TraceStep],
+        matched_rules: list[str] | None = None,
+        guard_blocked: bool = False,
+        guard_reasons: list[str] | None = None,
+        escalated: bool = False,
+        escalation_reason: str = "",
+    ) -> None:
+        if self._trace_store is None:
+            return
+        try:
+            umo = format_umo("xianyu_default", "buyer", inbound.buyer_id)
+        except ValueError:
+            return
+        self._trace_store.record(
+            AgentTrace(
+                umo=umo,
+                event_id=inbound.msg_id,
+                matched_rules=matched_rules or [],
+                steps=steps,
+                guard_blocked=guard_blocked,
+                guard_reasons=guard_reasons or [],
+                escalated=escalated,
+                escalation_reason=escalation_reason,
+                total_ms=int((time.perf_counter() - started) * 1000),
+            )
+        )
 
     def _allow_auto_reply(self) -> bool:
         """尝试占用一次自动回复额度；超过上限返回 False（由调用方走 _rate_limited）。"""
@@ -296,10 +497,21 @@ class SupportAgent:
             return self._item_tracker.get(inbound.buyer_id)
         return None
 
+    def _build_session_summary(self, session: BuyerSession) -> str:
+        """合并持久化溢出摘要与超出 `session_history_limit` 的较早消息要点。"""
+        limit = self._settings.session_history_limit
+        older = session.messages[:-limit] if limit > 0 and len(session.messages) > limit else []
+        if not older:
+            return session.summary.strip()
+        return compress_messages_to_summary(session.summary, older)
+
     async def _generate(
         self, inbound: InboundMessage, session: BuyerSession
     ) -> tuple[str, str | None]:
         turns: list[ChatTurn] = []
+        summary_text = self._build_session_summary(session)
+        if summary_text:
+            turns.append(ChatTurn(role="user", content=f"[历史对话摘要]\n{summary_text}"))
         item_id = self._resolve_item_id(inbound)
         item = await self._channel.get_item_info(item_id) if item_id else None
         if item is not None:
@@ -320,14 +532,26 @@ class SupportAgent:
         if last_human is not None:
             # 真人接管过：把最近一条真人回复作为口径基准，避免自动回复与人工口径冲突
             turns.append(ChatTurn(role="user", content=_format_human_baseline(last_human)))
-        turns.extend(
-            ChatTurn(
-                role="user" if message.role is ChatRole.BUYER else "assistant",
-                content=_format_message(message),
+        recent_messages = list(session.recent(self._settings.session_history_limit))
+        vision_on = self._settings.vision_understanding_enabled and bool(inbound.image_urls)
+        for idx, message in enumerate(recent_messages):
+            is_last_buyer = (
+                vision_on
+                and idx == len(recent_messages) - 1
+                and message.role is ChatRole.BUYER
             )
-            for message in session.recent(self._settings.session_history_limit)
-        )
+            attach_images = inbound.image_urls if is_last_buyer else ()
+            turns.append(
+                ChatTurn(
+                    role="user" if message.role is ChatRole.BUYER else "assistant",
+                    content=_format_message(message),
+                    image_urls=attach_images,
+                )
+            )
         system = build_system_prompt(self._rules)
+        if self._persona_registry is not None:
+            umo = format_umo("xianyu_default", "buyer", inbound.buyer_id)
+            system = self._persona_registry.compose_system_prompt(system, umo=umo)
         playbook_section = ""
         if self._playbook is not None:
             playbook_section = self._playbook.prompt_section(
@@ -335,7 +559,12 @@ class SupportAgent:
             )
             if playbook_section:
                 system = f"{system}\n\n{playbook_section}"
-        reply = await self._llm.complete(system=system, turns=turns)
+        active_llm = (
+            self._vision_llm
+            if (vision_on and self._vision_llm is not None)
+            else self._llm
+        )
+        reply = await active_llm.complete(system=system, turns=turns)
         return reply, item_id
 
     async def _send_item_images(
@@ -431,31 +660,39 @@ class SupportAgent:
         *,
         item_id: str | None = None,
     ) -> PipelineOutcome:
-        delay = self._typing_delay(text)
-        if delay > 0:
-            await self._sleep(delay)
-        remote_id = await self._channel.send_reply(inbound, text)
+        chunks = (
+            MessageChain.from_text(text).split_text_chunks(max_chunks=3)
+            if self._settings.humanlike_split_reply_enabled
+            else (text,)
+        )
+        if not chunks:
+            chunks = (text,)
         target_item_id = item_id if item_id is not None else inbound.item_id
-        await self._append(inbound.buyer_id, text, remote_id, item_id=target_item_id)
-        self._record_journal(
-            inbound,
-            role="agent",
-            text=text,
-            kind="reply",
-            item_id=target_item_id,
-            msg_id=remote_id,
-        )
-        self._log(
-            "reply.sent",
-            inbound,
-            result="ok",
-            summary=_summarize(text),
-            extra={
-                "remote_msg_id": remote_id,
-                "mode": status.value,
-                "typing_delay_ms": str(int(delay * 1000)),
-            },
-        )
+        for chunk in chunks:
+            delay = self._typing_delay(chunk)
+            if delay > 0:
+                await self._sleep(delay)
+            remote_id = await self._channel.send_reply(inbound, chunk)
+            await self._append(inbound.buyer_id, chunk, remote_id, item_id=target_item_id)
+            self._record_journal(
+                inbound,
+                role="agent",
+                text=chunk,
+                kind="reply",
+                item_id=target_item_id,
+                msg_id=remote_id,
+            )
+            self._log(
+                "reply.sent",
+                inbound,
+                result="ok",
+                summary=_summarize(chunk),
+                extra={
+                    "remote_msg_id": remote_id,
+                    "mode": status.value,
+                    "typing_delay_ms": str(int(delay * 1000)),
+                },
+            )
         await self._report_reply(inbound, text, mode=status.value)
         return PipelineOutcome(status, reply=text)
 
@@ -487,7 +724,9 @@ class SupportAgent:
         bounded = min(max(raw_ms, cfg.humanlike_min_delay_ms), cfg.humanlike_max_delay_ms)
         return max(bounded, 0) / 1000.0
 
-    async def _escalate(self, inbound: InboundMessage, *, reason: str) -> PipelineOutcome:
+    async def _escalate(
+        self, inbound: InboundMessage, *, reason: str, notify: bool = True
+    ) -> PipelineOutcome:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
@@ -507,7 +746,8 @@ class SupportAgent:
             summary=reason,
             extra={"reply": ESCALATION_REPLY, "remote_msg_id": remote_id},
         )
-        await self._notify_escalation(inbound, reason=reason)
+        if notify:
+            await self._notify_escalation(inbound, reason=reason)
         return PipelineOutcome(OutcomeStatus.ESCALATED, reply=ESCALATION_REPLY, reason=reason)
 
     # ------------------------------------------------------------------ 通知

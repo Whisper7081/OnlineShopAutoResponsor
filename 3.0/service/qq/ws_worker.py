@@ -11,6 +11,7 @@ import asyncio
 import logging
 
 from core.audit import AuditEntry, AuditSink
+from core.unified_pipeline import UnifiedPipeline
 from qq.events import GROUP_MESSAGE_EVENT_TYPES
 from qq.gateway import QQGateway
 from qq.ingest import handle_event
@@ -23,10 +24,18 @@ ERROR_SUMMARY_LIMIT = 200
 
 
 class QQWebSocketWorker:
-    def __init__(self, *, gateway: QQGateway, runtime: QQRuntime, audit: AuditSink) -> None:
+    def __init__(
+        self,
+        *,
+        gateway: QQGateway,
+        runtime: QQRuntime,
+        audit: AuditSink,
+        pipeline: UnifiedPipeline | None = None,
+    ) -> None:
         self._gateway = gateway
         self._runtime = runtime
         self._audit = audit
+        self._pipeline = pipeline
 
     @property
     def gateway(self) -> QQGateway:
@@ -44,7 +53,10 @@ class QQWebSocketWorker:
             )
             try:
                 response = await handle_event(
-                    runtime=self._runtime, audit=self._audit, payload=payload
+                    runtime=self._runtime,
+                    audit=self._audit,
+                    payload=payload,
+                    pipeline=self._pipeline,
                 )
                 logger.info(
                     "WebSocket 事件已处理 type=%s id=%s handled=%s reason=%s",
