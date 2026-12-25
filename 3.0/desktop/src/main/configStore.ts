@@ -39,8 +39,20 @@ interface EncryptedSecrets {
   wechatNotifyTargets?: string;
   wechatAdminUserIds?: string;
   adminPasswordHash?: string;
+  recoveryQuestion?: string;
+  recoveryAnswerHash?: string;
+  /** 受信任设备标记：仅保存在本机 safeStorage 密文中，渲染层拿不到凭证 */
+  trustedDevice?: boolean;
+  authLockout?: {
+    failedAttempts: number;
+    lockoutCount: number;
+    lockedUntil: number | null;
+  };
   /** 供应商 JSON 中 api_key_env -> 密钥；只在加密 secrets.bin 中保存。 */
   llmProviderKeys?: Record<string, string>;
+  embeddingApiKey?: string;
+  /** MCP Server 声明的 auth_header_env -> 鉴权头；只在加密 secrets.bin 中保存。 */
+  mcpAuthHeaders?: Record<string, string>;
 }
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -51,6 +63,10 @@ const STRING_LIMITS = {
   llmExtraBody: 2048,
   llmProvidersJson: 16384,
   llmProvider: 128,
+  mcpServersJson: 32768,
+  agentPersonasJson: 32768,
+  embeddingBaseUrl: 512,
+  embeddingModel: 128,
   qqBotAppId: 128,
   qqTargetGroupOpenid: 256,
   qqAdminUserIds: 2048,
@@ -86,6 +102,9 @@ const BOOL_KEYS = [
   'wechatNlEnabled',
   'learningEnabled',
   'humanlikeTypingEnabled',
+  'agentToolCallingEnabled',
+  'humanlikeSplitReplyEnabled',
+  'visionUnderstandingEnabled',
   'dashboardEnabled',
   'dashboardHeadless',
 ] as const;
@@ -116,6 +135,7 @@ const NUMBER_RULES = {
   playbookInjectChars: { min: 100, max: 5000, integer: true },
   maxReplyChars: { min: 20, max: 2000, integer: true },
   autoReplyRateLimitPerMinute: { min: 0, max: 600, integer: true },
+  agentToolMaxSteps: { min: 1, max: 12, integer: true },
   humanlikeMsPerChar: { min: 0, max: 500, integer: true },
   humanlikeMinDelayMs: { min: 0, max: 10000, integer: true },
   humanlikeMaxDelayMs: { min: 0, max: 30000, integer: true },
@@ -201,6 +221,26 @@ export class ConfigStore {
         secretsDirty = true;
       }
     }
+    if (
+      payload.secrets?.embeddingApiKey !== undefined &&
+      payload.secrets.embeddingApiKey.trim() !== ''
+    ) {
+      secrets.embeddingApiKey = payload.secrets.embeddingApiKey.trim();
+      secretsDirty = true;
+    }
+    if (payload.secrets?.mcpAuthHeaders !== undefined) {
+      const mcpAuthHeaders = validateMcpAuthHeaders(
+        payload.secrets.mcpAuthHeaders,
+        nextConfig.mcpServersJson,
+      );
+      if (Object.keys(mcpAuthHeaders).length > 0) {
+        secrets.mcpAuthHeaders = {
+          ...(secrets.mcpAuthHeaders ?? {}),
+          ...mcpAuthHeaders,
+        };
+        secretsDirty = true;
+      }
+    }
     validateWechatConfiguration(nextConfig, secrets);
 
     mkdirSync(this.dataDir, { recursive: true });
@@ -219,6 +259,49 @@ export class ConfigStore {
   setAdminPasswordHash(hash: string): void {
     const secrets = this.readSecrets();
     secrets.adminPasswordHash = hash;
+    this.writeSecrets(secrets);
+  }
+
+  getAuthRecovery(): { question: string; answerHash: string } | null {
+    const secrets = this.readSecrets();
+    if (!secrets.recoveryQuestion || !secrets.recoveryAnswerHash) return null;
+    return { question: secrets.recoveryQuestion, answerHash: secrets.recoveryAnswerHash };
+  }
+
+  setAuthRecovery(question: string, answerHash: string): void {
+    const secrets = this.readSecrets();
+    secrets.recoveryQuestion = question;
+    secrets.recoveryAnswerHash = answerHash;
+    this.writeSecrets(secrets);
+  }
+
+  isTrustedDevice(): boolean {
+    return this.readSecrets().trustedDevice === true;
+  }
+
+  setTrustedDevice(trusted: boolean): void {
+    const secrets = this.readSecrets();
+    if (trusted) secrets.trustedDevice = true;
+    else delete secrets.trustedDevice;
+    this.writeSecrets(secrets);
+  }
+
+  getAuthLockout(): {
+    failedAttempts: number;
+    lockoutCount: number;
+    lockedUntil: number | null;
+  } | null {
+    return this.readSecrets().authLockout ?? null;
+  }
+
+  setAuthLockout(state: {
+    failedAttempts: number;
+    lockoutCount: number;
+    lockedUntil: number | null;
+  } | null): void {
+    const secrets = this.readSecrets();
+    if (state) secrets.authLockout = state;
+    else delete secrets.authLockout;
     this.writeSecrets(secrets);
   }
 
@@ -279,10 +362,18 @@ export class ConfigStore {
       PLAYBOOK_INJECT_CHARS: String(cfg.playbookInjectChars),
       MAX_REPLY_CHARS: String(cfg.maxReplyChars),
       AUTO_REPLY_RATE_LIMIT_PER_MINUTE: String(cfg.autoReplyRateLimitPerMinute),
+      AGENT_TOOL_CALLING_ENABLED: String(cfg.agentToolCallingEnabled),
+      AGENT_TOOL_MAX_STEPS: String(cfg.agentToolMaxSteps),
+      MCP_SERVERS_JSON: cfg.mcpServersJson,
+      AGENT_PERSONAS_JSON: cfg.agentPersonasJson,
+      EMBEDDING_BASE_URL: cfg.embeddingBaseUrl,
+      EMBEDDING_MODEL: cfg.embeddingModel,
       HUMANLIKE_TYPING_ENABLED: String(cfg.humanlikeTypingEnabled),
       HUMANLIKE_MS_PER_CHAR: String(cfg.humanlikeMsPerChar),
       HUMANLIKE_MIN_DELAY_MS: String(cfg.humanlikeMinDelayMs),
       HUMANLIKE_MAX_DELAY_MS: String(cfg.humanlikeMaxDelayMs),
+      HUMANLIKE_SPLIT_REPLY_ENABLED: String(cfg.humanlikeSplitReplyEnabled),
+      VISION_UNDERSTANDING_ENABLED: String(cfg.visionUnderstandingEnabled),
       XIANYU_COOKIE_TTL_HOURS: String(cfg.xianyuCookieTtlHours),
       DASHBOARD_ENABLED: String(cfg.dashboardEnabled),
       DASHBOARD_TIMEOUT_SECONDS: String(cfg.dashboardTimeoutSeconds),
@@ -293,7 +384,11 @@ export class ConfigStore {
     if (cfg.llmProvidersJson) env.LLM_PROVIDERS_JSON = cfg.llmProvidersJson;
     if (cfg.llmProvider) env.LLM_PROVIDER = cfg.llmProvider;
     if (secrets.llmApiKey) env.LLM_API_KEY = secrets.llmApiKey;
+    if (secrets.embeddingApiKey) env.EMBEDDING_API_KEY = secrets.embeddingApiKey;
     for (const [envName, value] of Object.entries(secrets.llmProviderKeys ?? {})) {
+      if (isProviderEnvName(envName) && value) env[envName] = value;
+    }
+    for (const [envName, value] of Object.entries(secrets.mcpAuthHeaders ?? {})) {
       if (isProviderEnvName(envName) && value) env[envName] = value;
     }
     if (cfg.qqBotAppId) env.QQ_BOT_APPID = cfg.qqBotAppId;
@@ -340,6 +435,35 @@ export class ConfigStore {
           }
         }
       }
+      const mcpAuthHeaders: Record<string, string> = {};
+      if (typeof raw.mcpAuthHeaders === 'object' && raw.mcpAuthHeaders !== null) {
+        for (const [name, value] of Object.entries(raw.mcpAuthHeaders)) {
+          if (isProviderEnvName(name) && typeof value === 'string' && value.trim() !== '') {
+            mcpAuthHeaders[name] = value;
+          }
+        }
+      }
+      const rawLockout =
+        typeof raw.authLockout === 'object' && raw.authLockout !== null
+          ? (raw.authLockout as Record<string, unknown>)
+          : null;
+      const authLockout =
+        rawLockout &&
+        typeof rawLockout.failedAttempts === 'number' &&
+        Number.isInteger(rawLockout.failedAttempts) &&
+        rawLockout.failedAttempts >= 0 &&
+        typeof rawLockout.lockoutCount === 'number' &&
+        Number.isInteger(rawLockout.lockoutCount) &&
+        rawLockout.lockoutCount >= 0 &&
+        (rawLockout.lockedUntil === null ||
+          (typeof rawLockout.lockedUntil === 'number' &&
+            Number.isFinite(rawLockout.lockedUntil)))
+          ? {
+              failedAttempts: rawLockout.failedAttempts,
+              lockoutCount: rawLockout.lockoutCount,
+              lockedUntil: rawLockout.lockedUntil as number | null,
+            }
+          : undefined;
       return {
         llmApiKey: typeof raw.llmApiKey === 'string' ? raw.llmApiKey : undefined,
         qqBotSecret: typeof raw.qqBotSecret === 'string' ? raw.qqBotSecret : undefined,
@@ -357,7 +481,16 @@ export class ConfigStore {
           typeof raw.wechatAdminUserIds === 'string' ? raw.wechatAdminUserIds : undefined,
         adminPasswordHash:
           typeof raw.adminPasswordHash === 'string' ? raw.adminPasswordHash : undefined,
+        recoveryQuestion:
+          typeof raw.recoveryQuestion === 'string' ? raw.recoveryQuestion : undefined,
+        recoveryAnswerHash:
+          typeof raw.recoveryAnswerHash === 'string' ? raw.recoveryAnswerHash : undefined,
+        trustedDevice: raw.trustedDevice === true ? true : undefined,
+        ...(authLockout ? { authLockout } : {}),
+        embeddingApiKey:
+          typeof raw.embeddingApiKey === 'string' ? raw.embeddingApiKey : undefined,
         ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeys: providerKeys } : {}),
+        ...(Object.keys(mcpAuthHeaders).length > 0 ? { mcpAuthHeaders } : {}),
       };
     } catch {
       return {};
@@ -384,6 +517,9 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
   const providerKeys = Object.fromEntries(
     Object.entries(secrets.llmProviderKeys ?? {}).map(([name, value]) => [name, Boolean(value)]),
   );
+  const mcpAuthHeaders = Object.fromEntries(
+    Object.entries(secrets.mcpAuthHeaders ?? {}).map(([name, value]) => [name, Boolean(value)]),
+  );
   return {
     llmApiKeyConfigured: Boolean(secrets.llmApiKey),
     qqBotSecretConfigured: Boolean(secrets.qqBotSecret),
@@ -393,8 +529,12 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
     wecomCallbackEncodingAesKeyConfigured: Boolean(secrets.wecomCallbackEncodingAesKey),
     wechatNotifyTargetsConfigured: Boolean(secrets.wechatNotifyTargets),
     wechatAdminUserIdsConfigured: Boolean(secrets.wechatAdminUserIds),
+    embeddingApiKeyConfigured: Boolean(secrets.embeddingApiKey),
     // 没有声明任何供应商密钥时省略该字段，保持旧快照形状不变
     ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeysConfigured: providerKeys } : {}),
+    ...(Object.keys(mcpAuthHeaders).length > 0
+      ? { mcpAuthHeadersConfigured: mcpAuthHeaders }
+      : {}),
   };
 }
 
@@ -433,6 +573,41 @@ function validateProviderKeys(
     }
     if (typeof value !== 'string' || value.length > 4096) {
       throw new ConfigValidationError(`供应商密钥格式不合法: ${envName}`);
+    }
+    if (value.trim()) result[envName] = value.trim();
+  }
+  return result;
+}
+
+function validateMcpAuthHeaders(
+  rawHeaders: Record<string, string>,
+  mcpServersJson: string,
+): Record<string, string> {
+  let declaredEnvNames = new Set<string>();
+  if (mcpServersJson.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(mcpServersJson);
+      if (!Array.isArray(parsed)) throw new ConfigValidationError('MCP Server 配置必须为 JSON 数组');
+      declaredEnvNames = new Set(
+        parsed.flatMap((item) => {
+          if (typeof item !== 'object' || item === null) return [];
+          const envName = (item as Record<string, unknown>).auth_header_env;
+          return typeof envName === 'string' && isProviderEnvName(envName) ? [envName] : [];
+        }),
+      );
+    } catch (error) {
+      if (error instanceof ConfigValidationError) throw error;
+      throw new ConfigValidationError('MCP Server 配置不是合法 JSON');
+    }
+  }
+
+  const result: Record<string, string> = {};
+  for (const [envName, value] of Object.entries(rawHeaders)) {
+    if (!isProviderEnvName(envName) || !declaredEnvNames.has(envName)) {
+      throw new ConfigValidationError(`MCP 鉴权头环境变量未在配置中声明: ${envName}`);
+    }
+    if (typeof value !== 'string' || value.length > 4096) {
+      throw new ConfigValidationError(`MCP 鉴权头格式不合法: ${envName}`);
     }
     if (value.trim()) result[envName] = value.trim();
   }
@@ -572,6 +747,30 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
     } catch (error) {
       if (error instanceof ConfigValidationError) throw error;
       throw new ConfigValidationError('多供应商配置不是合法 JSON');
+    }
+  }
+
+  if (next.mcpServersJson) {
+    try {
+      const parsed: unknown = JSON.parse(next.mcpServersJson);
+      if (!Array.isArray(parsed)) {
+        throw new ConfigValidationError('MCP Server 配置必须为 JSON 数组');
+      }
+    } catch (error) {
+      if (error instanceof ConfigValidationError) throw error;
+      throw new ConfigValidationError('MCP Server 配置不是合法 JSON');
+    }
+  }
+
+  if (next.agentPersonasJson) {
+    try {
+      const parsed: unknown = JSON.parse(next.agentPersonasJson);
+      if (!Array.isArray(parsed)) {
+        throw new ConfigValidationError('场景人设配置必须为 JSON 数组');
+      }
+    } catch (error) {
+      if (error instanceof ConfigValidationError) throw error;
+      throw new ConfigValidationError('场景人设配置不是合法 JSON');
     }
   }
 

@@ -503,6 +503,18 @@ class SwitchRequest(BaseModel):
     name: str = Field(min_length=1)
 
 
+class LlmTestRequest(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class LlmTestResponse(BaseModel):
+    ok: bool
+    name: str
+    model: str
+    latency_ms: int
+    detail: str
+
+
 class InboundRequest(BaseModel):
     msg_id: str = Field(min_length=1)
     buyer_id: str = Field(min_length=1)
@@ -1315,6 +1327,25 @@ def create_app(
         except ConfigError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return _providers_view(registry)
+
+    @app.post("/api/llm/test")
+    async def test_llm_provider(request: Request, payload: LlmTestRequest) -> LlmTestResponse:
+        registry = _registry(request)
+        if registry is None:
+            raise HTTPException(status_code=409, detail="当前使用注入的 LLM 客户端，无法测试供应商")
+        key = payload.name.strip()
+        try:
+            ok, latency_ms, detail = await registry.test_provider(key)
+        except ConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        model = next((item.model for item in registry.status() if item.name == key), "")
+        return LlmTestResponse(
+            ok=ok,
+            name=key,
+            model=model,
+            latency_ms=latency_ms,
+            detail=detail,
+        )
 
     @app.get("/api/qq/status")
     async def qq_status(request: Request) -> QQStatusView:
@@ -2496,6 +2527,27 @@ def create_app(
         items = store.list_by_umo(umo, limit=clamped)
         return TracesResponse(
             umo=umo,
+            count=len(items),
+            traces=[item.to_dict() for item in items],
+        )
+
+    @app.get("/api/agent/traces")
+    async def list_agent_traces(
+        request: Request,
+        limit: int = 50,
+        umo: str = "",
+    ) -> TracesResponse:
+        """全局最近 Trace 查询；umo 非空时仅返回该会话轨迹。"""
+        store = _trace_store(request)
+        clamped = max(1, min(limit, 200))
+        target = umo.strip()
+        items = (
+            store.list_by_umo(target, limit=clamped)
+            if target
+            else store.list_recent(limit=clamped)
+        )
+        return TracesResponse(
+            umo=target,
             count=len(items),
             traces=[item.to_dict() for item in items],
         )

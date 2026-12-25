@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import type { XianyuLoginResponse } from '../shared/api';
 import { IPC_CHANNELS, type BackendStatus, type IpcResult } from '../shared/ipc';
+import { saveAdapterField } from './adapterFieldSave';
 import { AuthManager } from './auth';
 import { BackendManager, DEFAULT_BACKEND_OPTIONS } from './backend';
 import { ConfigStore } from './configStore';
@@ -209,6 +210,31 @@ async function bootstrap(): Promise<void> {
   const manager = backend;
   manager.onChange(broadcast);
 
+  const setAdapterField = async (
+    token: string,
+    instanceId: string,
+    fieldKey: string,
+    value: string,
+  ) =>
+    saveAdapterField(
+      {
+        store: configStore,
+        submitXianyuCookie: async (cookie) => {
+          const response = await net.fetch(backendUrl(port, '/api/xianyu/login', ''), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cookie }),
+          });
+          if (!response.ok) {
+            return { ok: false, message: '本地服务暂不可用，无法校验 Cookie' };
+          }
+          const data = (await response.json()) as XianyuLoginResponse;
+          return { ok: data.ok, message: data.message };
+        },
+      },
+      { authorized: auth.validateToken(token), instanceId, fieldKey, value },
+    );
+
   registerIpcHandlers(
     ipcMain,
     {
@@ -220,8 +246,17 @@ async function bootstrap(): Promise<void> {
         return error ? { ok: false, code: 'log_unavailable' } : { ok: true, data: null };
       },
       [IPC_CHANNELS.authGetStatus]: async () => ({ ok: true, data: auth.getStatus() }),
-      [IPC_CHANNELS.authSetup]: async (password) => auth.setup(password),
+      [IPC_CHANNELS.authSetup]: async (password, recoveryQuestion, recoveryAnswer) =>
+        auth.setup(password, recoveryQuestion, recoveryAnswer),
       [IPC_CHANNELS.authVerify]: async (password) => auth.verify(password),
+      [IPC_CHANNELS.authAutoLogin]: async () => auth.autoLogin(),
+      [IPC_CHANNELS.authRememberDevice]: async (token) => auth.rememberDevice(token),
+      [IPC_CHANNELS.authForgetDevice]: async (token) => auth.forgetDevice(token),
+      [IPC_CHANNELS.authRecover]: async (answer, newPassword) => auth.recover(answer, newPassword),
+      [IPC_CHANNELS.authSetRecovery]: async (token, recoveryQuestion, recoveryAnswer) =>
+        auth.setRecovery(token, recoveryQuestion, recoveryAnswer),
+      [IPC_CHANNELS.configSetAdapterField]: async (token, instanceId, fieldKey, value) =>
+        setAdapterField(token, instanceId, fieldKey, value),
       [IPC_CHANNELS.authChangePassword]: async (token, currentPassword, newPassword) =>
         auth.changePassword(token, currentPassword, newPassword),
       [IPC_CHANNELS.authLogout]: async (token) => {

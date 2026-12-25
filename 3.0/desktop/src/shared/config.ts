@@ -80,12 +80,21 @@ export interface AppConfig {
   maxReplyChars: number;
   /** 自动回复频率上限（条/分钟）；0 = 不限制 */
   autoReplyRateLimitPerMinute: number;
+  /** 受控 Tool-Calling Agent（默认关闭，保持既有单轮链路） */
+  agentToolCallingEnabled: boolean;
+  agentToolMaxSteps: number;
+  mcpServersJson: string;
+  agentPersonasJson: string;
+  embeddingBaseUrl: string;
+  embeddingModel: string;
   /** 跨渠道回复汇报聚合窗口（秒）；0 = 逐条汇报 */
   replyReportWindowSeconds: number;
   humanlikeTypingEnabled: boolean;
   humanlikeMsPerChar: number;
   humanlikeMinDelayMs: number;
   humanlikeMaxDelayMs: number;
+  humanlikeSplitReplyEnabled: boolean;
+  visionUnderstandingEnabled: boolean;
   /** 可选自定义路径：留空则使用默认路径（打包态默认落在 userData） */
   replyRulesPath: string;
   auditLogPath: string;
@@ -162,11 +171,19 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   playbookInjectChars: 700,
   maxReplyChars: 200,
   autoReplyRateLimitPerMinute: 0,
+  agentToolCallingEnabled: false,
+  agentToolMaxSteps: 4,
+  mcpServersJson: '',
+  agentPersonasJson: '',
+  embeddingBaseUrl: '',
+  embeddingModel: '',
   replyReportWindowSeconds: 60,
   humanlikeTypingEnabled: true,
   humanlikeMsPerChar: 40,
   humanlikeMinDelayMs: 400,
   humanlikeMaxDelayMs: 4000,
+  humanlikeSplitReplyEnabled: false,
+  visionUnderstandingEnabled: false,
   replyRulesPath: '',
   auditLogPath: '',
   learningDataDir: '',
@@ -190,6 +207,9 @@ export interface SecretStatus {
   wechatAdminUserIdsConfigured: boolean;
   /** 按供应商声明的 api_key_env 返回是否已配置，不返回任何密钥值。 */
   llmProviderKeysConfigured?: Record<string, boolean>;
+  embeddingApiKeyConfigured: boolean;
+  /** 按 MCP Server 声明的 auth_header_env 返回是否已配置，不返回任何密钥值。 */
+  mcpAuthHeadersConfigured?: Record<string, boolean>;
 }
 
 /** 渲染进程读取配置时拿到的快照（不含任何密钥明文） */
@@ -212,19 +232,33 @@ export interface ConfigSavePayload {
     wechatAdminUserIds?: string;
     /** 键为供应商 JSON 中的 api_key_env，值只用于加密存储。 */
     llmProviderKeys?: Record<string, string>;
+    embeddingApiKey?: string;
+    /** 键为 MCP Server 声明的 auth_header_env，值仅用于加密存储。 */
+    mcpAuthHeaders?: Record<string, string>;
   };
 }
 
 export interface AuthStatus {
   hasPassword: boolean;
+  /** 是否已经设置找回密码的问题与答案 */
+  hasRecovery: boolean;
+  /** 找回问题本身可以展示；答案只保存哈希，永不回显 */
+  recoveryQuestion: string | null;
   /** 锁定截止时间戳（ms）；未锁定时为 null */
   lockedUntil: number | null;
   retryAfterSeconds: number;
+  /** 当前这一轮还剩多少次尝试机会 */
+  attemptsRemaining: number;
+  /** 已触发锁定的次数（0 表示尚未锁定；超过 3 后沿用 15 分钟） */
+  lockoutStage: number;
+  /** 本机是否已记住登录（受信任设备） */
+  trustedDevice: boolean;
 }
 
 export interface AuthSession {
   token: string;
-  expiresAt: number;
+  /** null 表示本次应用会话内持续有效，不因打开设置页或失焦而重复验证 */
+  expiresAt: number | null;
 }
 
 export interface TestQqRequest {

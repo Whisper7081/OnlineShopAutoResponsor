@@ -1,4 +1,4 @@
-﻿import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { INVOKE_CHANNELS, IPC_CHANNELS, type IpcResult } from '../shared/ipc';
 import {
   makeTrustedSenderCheck,
@@ -28,11 +28,17 @@ function makeHandlers(overrides: Partial<IpcHandlers> = {}): IpcHandlers {
     [IPC_CHANNELS.authGetStatus]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.authSetup]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.authVerify]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authAutoLogin]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authRememberDevice]: vi.fn(async () => ({ ok: true as const, data: null })),
+    [IPC_CHANNELS.authForgetDevice]: vi.fn(async () => ({ ok: true as const, data: null })),
+    [IPC_CHANNELS.authRecover]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.authSetRecovery]: vi.fn(async () => ({ ok: true as const, data: null })),
     [IPC_CHANNELS.authChangePassword]: vi.fn(async () => ({ ok: true as const, data: null })),
     [IPC_CHANNELS.authLogout]: vi.fn(async () => ({ ok: true as const, data: null })),
     [IPC_CHANNELS.configRead]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configSave]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configTestQq]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.configSetAdapterField]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.xianyuOpenLogin]: vi.fn(async () => ({ ok: true as const, data: {} })),
     ...overrides,
   };
@@ -84,6 +90,57 @@ describe('registerIpcHandlers', () => {
     const result = (await listener({ senderFrame: { url: 'app://desktop/index.html' } })) as IpcResult<unknown>;
     expect(result).toEqual({ ok: false, code: 'internal' });
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('校验身份验证与通用接入字段保存的入参，合法入参分发到对应处理函数', async () => {
+    const { ipc, registered } = createFakeIpc();
+    const handlers = makeHandlers();
+    registerIpcHandlers(ipc, handlers, makeTrustedSenderCheck(undefined));
+    const event = { senderFrame: { url: 'app://desktop/index.html' } };
+
+    // 首次设置必须同时提供密码、找回问题、找回答案
+    const setupListener = registered.get(IPC_CHANNELS.authSetup)!;
+    expect(await setupListener(event, 'secret123')).toEqual({ ok: false, code: 'invalid_args' });
+    expect(handlers[IPC_CHANNELS.authSetup]).not.toHaveBeenCalled();
+    expect(
+      await setupListener(event, 'secret123', '我的宠物叫什么？', 'Milo'),
+    ).toEqual({ ok: true, data: {} });
+    expect(handlers[IPC_CHANNELS.authSetup]).toHaveBeenCalledWith(
+      'secret123',
+      '我的宠物叫什么？',
+      'Milo',
+    );
+
+    // 自动登录不接受任何入参；找回密码恰好两个入参
+    const autoLoginListener = registered.get(IPC_CHANNELS.authAutoLogin)!;
+    expect(await autoLoginListener(event, 'unexpected')).toEqual({
+      ok: false,
+      code: 'invalid_args',
+    });
+    expect(await autoLoginListener(event)).toEqual({ ok: true, data: {} });
+    const recoverListener = registered.get(IPC_CHANNELS.authRecover)!;
+    expect(await recoverListener(event, 'Milo')).toEqual({ ok: false, code: 'invalid_args' });
+    expect(await recoverListener(event, 'Milo', 'newpass2')).toEqual({ ok: true, data: {} });
+    expect(handlers[IPC_CHANNELS.authRecover]).toHaveBeenCalledWith('Milo', 'newpass2');
+
+    // 通用接入字段保存必须为 4 个字符串参数，超长值拒绝
+    const fieldListener = registered.get(IPC_CHANNELS.configSetAdapterField)!;
+    expect(
+      await fieldListener(event, 'tok', 'xianyu_default', 'XIANYU_BACKEND'),
+    ).toEqual({ ok: false, code: 'invalid_args' });
+    expect(
+      await fieldListener(event, 'tok', 'xianyu_default', 'XIANYU_BACKEND', 'x'.repeat(4097)),
+    ).toEqual({ ok: false, code: 'invalid_args' });
+    expect(handlers[IPC_CHANNELS.configSetAdapterField]).not.toHaveBeenCalled();
+    expect(
+      await fieldListener(event, 'tok', 'xianyu_default', 'XIANYU_BACKEND', 'pyxianyu'),
+    ).toEqual({ ok: true, data: {} });
+    expect(handlers[IPC_CHANNELS.configSetAdapterField]).toHaveBeenCalledWith(
+      'tok',
+      'xianyu_default',
+      'XIANYU_BACKEND',
+      'pyxianyu',
+    );
   });
 });
 

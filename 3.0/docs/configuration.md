@@ -18,7 +18,7 @@
 | 企业微信 URL 回调 Token / EncodingAESKey | `safeStorage` | `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_ENCODING_AES_KEY`；仅后端读取，不写审计 |
 | 企业微信群机器人 webhook URL | `safeStorage` | `WECOM_WEBHOOK_URL`；仅后端读取，不写审计 |
 | 个人微信发送白名单与会话 / 指令管理员 sender ID | `safeStorage` | `WECHAT_NOTIFY_TARGETS` / `WECHAT_ADMIN_USER_IDS`；仅后端读取，不写入明文配置、日志或审计 |
-| 设置管理密码 | 主进程安全存储其哈希/验证材料 | 不传入后端 |
+| 设置管理密码、找回密码问题与答案哈希、受信任设备标记、锁定状态 | 主进程 `safeStorage` 加密存储；密码与找回答案只存不可逆哈希，受信任标记与锁定次数仅本机 | 不传入后端 |
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
 

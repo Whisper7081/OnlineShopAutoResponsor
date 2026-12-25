@@ -58,6 +58,7 @@ describe('ConfigStore', () => {
       wecomCallbackEncodingAesKeyConfigured: false,
       wechatNotifyTargetsConfigured: false,
       wechatAdminUserIdsConfigured: false,
+      embeddingApiKeyConfigured: false,
     });
 
     const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
@@ -285,5 +286,163 @@ describe('ConfigStore', () => {
     expect(env.DASHBOARD_TIMEOUT_SECONDS).toBe('60');
     expect(env.DASHBOARD_HEADLESS).toBe('false');
     expect(env.REPLY_RULES_PATH).toBe('C:\\custom\\reply-rules.md');
+  });
+
+  it('Agent 扩展配置、Embedding 密钥与 MCP 鉴权头加密保存并注入环境变量', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const mcpServersJson = JSON.stringify([
+      {
+        name: 'lookup',
+        transport: 'http',
+        url: 'https://mcp.example.test/rpc',
+        auth_header_env: 'MCP_LOOKUP_AUTH',
+      },
+    ]);
+    const agentPersonasJson = JSON.stringify([
+      {
+        persona_id: 'wholesale',
+        name: '批发顾问',
+        umo_prefixes: ['xianyu_default:buyer:'],
+        prompt_appendix: '先确认数量与交期。',
+      },
+    ]);
+
+    const snapshot = store.save({
+      config: {
+        agentToolCallingEnabled: true,
+        agentToolMaxSteps: 8,
+        mcpServersJson,
+        agentPersonasJson,
+        embeddingBaseUrl: 'https://embed.example.test/v1',
+        embeddingModel: 'embed-small',
+        humanlikeSplitReplyEnabled: true,
+        visionUnderstandingEnabled: true,
+      },
+      secrets: {
+        embeddingApiKey: 'emb-secret-value',
+        mcpAuthHeaders: { MCP_LOOKUP_AUTH: 'Bearer header-secret-value' },
+      },
+    });
+
+    expect(snapshot.config.agentToolCallingEnabled).toBe(true);
+    expect(snapshot.config.agentToolMaxSteps).toBe(8);
+    expect(snapshot.secrets.embeddingApiKeyConfigured).toBe(true);
+    expect(snapshot.secrets.mcpAuthHeadersConfigured).toEqual({ MCP_LOOKUP_AUTH: true });
+    expect(JSON.stringify(snapshot)).not.toContain('emb-secret-value');
+    expect(JSON.stringify(snapshot)).not.toContain('header-secret-value');
+
+    const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
+    expect(rawConfig).not.toContain('emb-secret-value');
+    expect(rawConfig).not.toContain('header-secret-value');
+
+    const env = store.toBackendEnv();
+    expect(env.AGENT_TOOL_CALLING_ENABLED).toBe('true');
+    expect(env.AGENT_TOOL_MAX_STEPS).toBe('8');
+    expect(env.MCP_SERVERS_JSON).toBe(mcpServersJson);
+    expect(env.AGENT_PERSONAS_JSON).toBe(agentPersonasJson);
+    expect(env.EMBEDDING_BASE_URL).toBe('https://embed.example.test/v1');
+    expect(env.EMBEDDING_MODEL).toBe('embed-small');
+    expect(env.EMBEDDING_API_KEY).toBe('emb-secret-value');
+    expect(env.HUMANLIKE_SPLIT_REPLY_ENABLED).toBe('true');
+    expect(env.VISION_UNDERSTANDING_ENABLED).toBe('true');
+    expect(env.MCP_LOOKUP_AUTH).toBe('Bearer header-secret-value');
+
+    // 加密密钥留空保存时保留既有值
+    const next = store.save({
+      config: {},
+      secrets: { embeddingApiKey: '', mcpAuthHeaders: { MCP_LOOKUP_AUTH: '' } },
+    });
+    expect(next.secrets.embeddingApiKeyConfigured).toBe(true);
+    expect(store.toBackendEnv().EMBEDDING_API_KEY).toBe('emb-secret-value');
+  });
+
+  it('Agent 扩展字段默认关闭并严格校验 JSON 数组、步数范围与 MCP 鉴权头声明', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const defaults = store.readSnapshot().config;
+    expect(defaults.agentToolCallingEnabled).toBe(false);
+    expect(defaults.agentToolMaxSteps).toBe(4);
+    expect(defaults.mcpServersJson).toBe('');
+    expect(defaults.agentPersonasJson).toBe('');
+    expect(defaults.embeddingBaseUrl).toBe('');
+    expect(defaults.embeddingModel).toBe('');
+    expect(defaults.humanlikeSplitReplyEnabled).toBe(false);
+    expect(defaults.visionUnderstandingEnabled).toBe(false);
+    expect(store.toBackendEnv().MCP_SERVERS_JSON).toBe('');
+    expect(store.toBackendEnv().EMBEDDING_API_KEY).toBeUndefined();
+
+    for (const key of ['mcpServersJson', 'agentPersonasJson'] as const) {
+      expect(() => store.save({ config: { [key]: '{}' } })).toThrow(ConfigValidationError);
+      expect(() => store.save({ config: { [key]: '[broken' } })).toThrow(ConfigValidationError);
+      expect(() => store.save({ config: { [key]: 'x'.repeat(32769) } })).toThrow(
+        ConfigValidationError,
+      );
+    }
+    expect(() => store.save({ config: { agentToolMaxSteps: 0 } })).toThrow(ConfigValidationError);
+    expect(() => store.save({ config: { agentToolMaxSteps: 13 } })).toThrow(
+      ConfigValidationError,
+    );
+    expect(() => store.save({ config: { agentToolMaxSteps: 2.5 } })).toThrow(
+      ConfigValidationError,
+    );
+
+    const mcpServersJson = JSON.stringify([
+      {
+        name: 'lookup',
+        transport: 'http',
+        url: 'https://mcp.example.test/rpc',
+        auth_header_env: 'MCP_LOOKUP_AUTH',
+      },
+    ]);
+    expect(() =>
+      store.save({
+        config: { mcpServersJson },
+        secrets: { mcpAuthHeaders: { OTHER_AUTH: 'Bearer hidden' } },
+      }),
+    ).toThrow(ConfigValidationError);
+    expect(() =>
+      store.save({
+        config: { mcpServersJson },
+        secrets: { mcpAuthHeaders: { 'bad-name': 'Bearer hidden' } },
+      }),
+    ).toThrow(ConfigValidationError);
+  });
+
+  it('身份验证的找回信息、受信任设备与锁定状态只保存在加密存储中并可跨实例读取', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    store.save({ config: { llmModel: 'deepseek-flash' } });
+    store.setAdminPasswordHash('salt:password-hash');
+    store.setAuthRecovery('我的第一只宠物叫什么？', 'salt:answer-hash');
+    store.setTrustedDevice(true);
+    store.setAuthLockout({ failedAttempts: 1, lockoutCount: 2, lockedUntil: 1_234_567 });
+
+    const reopened = new ConfigStore(tempDir, createFakeCipher());
+    expect(reopened.getAdminPasswordHash()).toBe('salt:password-hash');
+    expect(reopened.getAuthRecovery()).toEqual({
+      question: '我的第一只宠物叫什么？',
+      answerHash: 'salt:answer-hash',
+    });
+    expect(reopened.isTrustedDevice()).toBe(true);
+    expect(reopened.getAuthLockout()).toEqual({
+      failedAttempts: 1,
+      lockoutCount: 2,
+      lockedUntil: 1_234_567,
+    });
+
+    const rawConfig = readFileSync(path.join(tempDir, 'config.json'), 'utf8');
+    expect(rawConfig).not.toContain('answer-hash');
+    expect(rawConfig).not.toContain('trustedDevice');
+    expect(rawConfig).not.toContain('authLockout');
+    expect(rawConfig).not.toContain('password-hash');
+
+    reopened.setTrustedDevice(false);
+    reopened.setAuthLockout(null);
+    reopened.setAuthRecovery('新问题', 'salt:new-answer-hash');
+    const after = new ConfigStore(tempDir, createFakeCipher());
+    expect(after.isTrustedDevice()).toBe(false);
+    expect(after.getAuthLockout()).toBeNull();
+    expect(after.getAuthRecovery()).toEqual({
+      question: '新问题',
+      answerHash: 'salt:new-answer-hash',
+    });
   });
 });

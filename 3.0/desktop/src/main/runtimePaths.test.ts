@@ -54,6 +54,7 @@ describe('ensurePackagedDataPaths', () => {
     expect(existsSync(env.REPLY_RULES_PATH)).toBe(true);
     expect(readFileSync(env.REPLY_RULES_PATH, 'utf8')).toBe('# 默认规则');
     expect(env.AUDIT_LOG_PATH).toBe(path.join(userDataDir, 'data', 'audit.jsonl'));
+    expect(env.TRACE_LOG_PATH).toBe(path.join(userDataDir, 'data', 'traces.jsonl'));
     expect(env.LEARNING_DATA_DIR).toBe(path.join(userDataDir, 'data', 'learning'));
 
     // 用户自定义修改后再次启动不被覆盖

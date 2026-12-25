@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -224,6 +225,27 @@ class ProviderRegistry:
     def status(self) -> list[ProviderStatus]:
         """按 specs 顺序返回每个供应商的运行态。"""
         return [self._status_of(name) for name in self._specs]
+
+    async def test_provider(self, name: str) -> tuple[bool, int, str]:
+        """对指定供应商发起一次最小连通性请求，返回脱敏后的结果与耗时。"""
+        key = name.strip()
+        if key not in self._specs:
+            raise ProviderConfigError(f"未知的 LLM 供应商: {name}")
+        spec = self._specs[key]
+        started = time.perf_counter()
+        try:
+            await self._call(
+                key,
+                system="Reply OK only.",
+                turns=[ChatTurn(role="user", content="ping")],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return False, latency_ms, _summarize_error(exc, spec.api_key)
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return True, latency_ms, "连接成功"
 
     # ------------------------------------------------------------------ 切换
     def activate(self, name: str) -> ProviderStatus:

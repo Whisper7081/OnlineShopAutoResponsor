@@ -1,0 +1,143 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { describe, expect, it } from 'vitest';
+import LlmProvidersEditor from './LlmProvidersEditor';
+
+const INITIAL = JSON.stringify([
+  {
+    name: 'deepseek',
+    base_url: 'https://api.deepseek.com/v1',
+    model: 'deepseek-flash',
+    priority: 10,
+    enabled: true,
+    api_key_env: 'DS_KEY',
+    extra_body: { thinking: { type: 'disabled' } },
+    roles: ['chat_fast'],
+  },
+]);
+
+function Harness({ initial = INITIAL }: { initial?: string }) {
+  const [value, setValue] = useState(initial);
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  return (
+    <>
+      <LlmProvidersEditor
+        value={value}
+        onChange={setValue}
+        providerKeysInput={keys}
+        onProviderKeyChange={(envName, next) =>
+          setKeys((prev) => ({ ...prev, [envName]: next }))
+        }
+        configuredKeys={{ DS_KEY: true }}
+      />
+      <output data-testid="raw-json">{value}</output>
+      <output data-testid="key-draft">{keys.DS_KEY ?? ''}</output>
+    </>
+  );
+}
+
+describe('LlmProvidersEditor', () => {
+  it('shows provider cards, edits config and roles, and submits independent encrypted key drafts', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    expect(screen.getByText('deepseek')).toBeInTheDocument();
+    expect(screen.getByText('chat_fast')).toBeInTheDocument();
+    expect(screen.getByText(/DS_KEY 独立 API Key（状态：已配置）/)).toBeInTheDocument();
+    expect(screen.getByLabelText('供应商名称（name，唯一标识）')).toHaveValue('deepseek');
+
+    await user.clear(screen.getByLabelText('供应商名称（name，唯一标识）'));
+    await user.type(screen.getByLabelText('供应商名称（name，唯一标识）'), 'deepseek-main');
+    await user.clear(screen.getByLabelText('优先级（priority）'));
+    await user.type(screen.getByLabelText('优先级（priority）'), '5');
+    await user.click(screen.getByLabelText('chat_agent（工具调用）'));
+
+    const edited = JSON.parse(screen.getByTestId('raw-json').textContent ?? '') as Array<
+      Record<string, unknown>
+    >;
+    expect(edited[0].name).toBe('deepseek-main');
+    expect(edited[0].priority).toBe(5);
+    expect(edited[0].roles).toEqual(['chat_fast', 'chat_agent']);
+    expect(edited[0].extra_body).toEqual({ thinking: { type: 'disabled' } });
+    expect(edited[0].api_key_env).toBe('DS_KEY');
+
+    const keyInput = screen.getByLabelText(/deepseek-main · DS_KEY 独立 API Key|DS_KEY 独立 API Key/);
+    await user.type(keyInput, 'sk-provider-draft');
+    expect(screen.getByTestId('key-draft')).toHaveTextContent('sk-provider-draft');
+    expect(screen.getByTestId('raw-json')).not.toHaveTextContent('sk-provider-draft');
+  });
+
+  it('adds and deletes cards while keeping raw JSON in sync', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(screen.getByRole('button', { name: '新增供应商' }));
+    expect(await screen.findByText(/base_url 不能为空/)).toBeInTheDocument();
+    const newCard = screen.getByRole('region', { name: '供应商 provider-2' });
+    await user.type(within(newCard).getByLabelText(/API 地址/), 'https://backup.example.com/v1');
+    await user.type(within(newCard).getByLabelText(/模型（model）/), 'backup-model');
+
+    let edited = JSON.parse(screen.getByTestId('raw-json').textContent ?? '') as Array<
+      Record<string, unknown>
+    >;
+    expect(edited.map((item) => item.name)).toEqual(['deepseek', 'provider-2']);
+    expect(edited[1].base_url).toBe('https://backup.example.com/v1');
+    expect(edited[1]).not.toHaveProperty('api_key_env');
+
+    const card = screen.getByRole('region', { name: '供应商 provider-2' });
+    await user.click(within(card).getByRole('button', { name: '删除供应商 provider-2' }));
+    edited = JSON.parse(screen.getByTestId('raw-json').textContent ?? '') as Array<
+      Record<string, unknown>
+    >;
+    expect(edited).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: '供应商 provider-2' })).not.toBeInTheDocument();
+  });
+
+  it('syncs raw JSON back into cards, locks cards on invalid JSON, and validates extra_body', async () => {
+    render(<Harness initial="" />);
+    const raw = screen.getByLabelText('多供应商配置 JSON 数组');
+
+    fireEvent.change(raw, {
+      target: {
+        value: JSON.stringify([
+          {
+            name: 'qwen',
+            base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            model: 'qwen-plus',
+            priority: 20,
+          },
+        ]),
+      },
+    });
+    expect(await screen.findByLabelText('供应商名称（name，唯一标识）')).toHaveValue('qwen');
+
+    fireEvent.change(raw, { target: { value: '[broken' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('不是合法 JSON');
+    expect(screen.getByLabelText('供应商名称（name，唯一标识）')).toBeDisabled();
+
+    fireEvent.change(raw, {
+      target: {
+        value: JSON.stringify([
+          {
+            name: 'qwen',
+            base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            model: 'qwen-plus',
+          },
+        ]),
+      },
+    });
+    expect(screen.getByLabelText('供应商名称（name，唯一标识）')).toBeEnabled();
+    const extraInput = screen.getByLabelText(/extra_body/);
+    const before = screen.getByTestId('raw-json').textContent;
+    fireEvent.change(extraInput, { target: { value: 'not-json' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('extra_body 不是合法 JSON');
+    expect(screen.getByTestId('raw-json').textContent).toBe(before);
+
+    fireEvent.change(extraInput, { target: { value: '{"thinking":{"type":"disabled"}}' } });
+    const after = JSON.parse(screen.getByTestId('raw-json').textContent ?? '') as Array<
+      Record<string, unknown>
+    >;
+    expect(after[0].extra_body).toEqual({ thinking: { type: 'disabled' } });
+  });
+});

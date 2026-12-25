@@ -19,8 +19,24 @@ export interface IpcHandlers {
   [IPC_CHANNELS.backendRestart]: () => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.backendOpenLog]: () => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.authGetStatus]: () => Promise<IpcResult<unknown>>;
-  [IPC_CHANNELS.authSetup]: (password: string) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authSetup]: (
+    password: string,
+    recoveryQuestion: string,
+    recoveryAnswer: string,
+  ) => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.authVerify]: (password: string) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authAutoLogin]: () => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authRememberDevice]: (token: string) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authForgetDevice]: (token: string) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authRecover]: (
+    answer: string,
+    newPassword: string,
+  ) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.authSetRecovery]: (
+    token: string,
+    recoveryQuestion: string,
+    recoveryAnswer: string,
+  ) => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.authChangePassword]: (
     token: string,
     currentPassword: string,
@@ -35,6 +51,12 @@ export interface IpcHandlers {
   [IPC_CHANNELS.configTestQq]: (
     token: string,
     request?: TestQqRequest,
+  ) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.configSetAdapterField]: (
+    token: string,
+    instanceId: string,
+    fieldKey: string,
+    value: string,
   ) => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.xianyuOpenLogin]: () => Promise<IpcResult<unknown>>;
 }
@@ -57,13 +79,52 @@ async function dispatch(
     case IPC_CHANNELS.backendRestart:
     case IPC_CHANNELS.backendOpenLog:
     case IPC_CHANNELS.authGetStatus:
+    case IPC_CHANNELS.authAutoLogin:
     case IPC_CHANNELS.xianyuOpenLogin:
       if (args.length !== 0) return { ok: false, code: 'invalid_args' };
       return handlers[channel]();
 
     case IPC_CHANNELS.authSetup:
+      if (
+        args.length !== 3 ||
+        !isString(args[0], 256) ||
+        !isString(args[1], 256) ||
+        !isString(args[2], 256)
+      ) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      return handlers[channel](args[0], args[1], args[2]);
+
     case IPC_CHANNELS.authVerify:
       if (args.length !== 1 || !isString(args[0], 256)) return { ok: false, code: 'invalid_args' };
+      return handlers[channel](args[0]);
+
+    case IPC_CHANNELS.authRecover:
+      if (
+        args.length !== 2 ||
+        !isString(args[0], 256) ||
+        !isString(args[1], 256)
+      ) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      return handlers[channel](args[0], args[1]);
+
+    case IPC_CHANNELS.authSetRecovery:
+      if (
+        args.length !== 3 ||
+        !isString(args[0], 256) ||
+        !isString(args[1], 256) ||
+        !isString(args[2], 256)
+      ) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      return handlers[channel](args[0], args[1], args[2]);
+
+    case IPC_CHANNELS.authRememberDevice:
+    case IPC_CHANNELS.authForgetDevice:
+      if (args.length !== 1 || !isString(args[0], 256)) {
+        return { ok: false, code: 'invalid_args' };
+      }
       return handlers[channel](args[0]);
 
     case IPC_CHANNELS.authChangePassword:
@@ -103,6 +164,18 @@ async function dispatch(
       }
       return handlers[channel](args[0], args[1] as TestQqRequest | undefined);
     }
+
+    case IPC_CHANNELS.configSetAdapterField:
+      if (
+        args.length !== 4 ||
+        !isString(args[0], 256) ||
+        !isString(args[1], 128) ||
+        !isString(args[2], 128) ||
+        !isString(args[3], 4096)
+      ) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      return handlers[channel](args[0], args[1], args[2], args[3]);
   }
 }
 

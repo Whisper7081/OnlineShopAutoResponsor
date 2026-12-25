@@ -10,6 +10,7 @@ import type {
 } from '../shared/config';
 import {
   IPC_CHANNELS,
+  type AdapterFieldSaveResult,
   type BackendStatus,
   type DesktopAPI,
   type IpcResult,
@@ -36,10 +37,32 @@ const desktopAPI: DesktopAPI = {
   auth: {
     getStatus: () =>
       ipcRenderer.invoke(IPC_CHANNELS.authGetStatus) as Promise<IpcResult<AuthStatus>>,
-    setup: (password: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.authSetup, password) as Promise<IpcResult<AuthSession>>,
+    setup: (password: string, recoveryQuestion: string, recoveryAnswer: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.authSetup,
+        password,
+        recoveryQuestion,
+        recoveryAnswer,
+      ) as Promise<IpcResult<AuthSession>>,
     verify: (password: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.authVerify, password) as Promise<IpcResult<AuthSession>>,
+    autoLogin: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.authAutoLogin) as Promise<IpcResult<AuthSession>>,
+    rememberDevice: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authRememberDevice, token) as Promise<IpcResult<null>>,
+    forgetDevice: (token: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authForgetDevice, token) as Promise<IpcResult<null>>,
+    recover: (answer: string, newPassword: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.authRecover, answer, newPassword) as Promise<
+        IpcResult<AuthSession>
+      >,
+    setRecovery: (token: string, recoveryQuestion: string, recoveryAnswer: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.authSetRecovery,
+        token,
+        recoveryQuestion,
+        recoveryAnswer,
+      ) as Promise<IpcResult<null>>,
     changePassword: (token: string, currentPassword: string, newPassword: string) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.authChangePassword,
@@ -61,6 +84,14 @@ const desktopAPI: DesktopAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.configTestQq, token, request) as Promise<
         IpcResult<TestQqResult>
       >,
+    setAdapterField: (token: string, instanceId: string, fieldKey: string, value: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.configSetAdapterField,
+        token,
+        instanceId,
+        fieldKey,
+        value,
+      ) as Promise<IpcResult<AdapterFieldSaveResult>>,
   },
   xianyu: {
     openLogin: () =>

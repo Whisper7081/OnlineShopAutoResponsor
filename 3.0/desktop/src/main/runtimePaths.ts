@@ -62,6 +62,7 @@ export function ensurePackagedDataPaths(options: {
   return {
     REPLY_RULES_PATH: userRulesPath,
     AUDIT_LOG_PATH: path.join(dataDir, 'audit.jsonl'),
+    TRACE_LOG_PATH: path.join(dataDir, 'traces.jsonl'),
     LEARNING_DATA_DIR: learningDir,
     ITEMS_DATA_DIR: itemsDir,
   };
