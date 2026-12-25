@@ -10,13 +10,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, cast
 
@@ -24,21 +24,32 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from adapter_wiring import (
+    BackgroundTaskSlot,
+    make_qq_send,
+    make_wechat_send,
+    make_wecom_send,
+)
+from agent.builtin_tools import build_builtin_tools
 from agent.chat import GroupChatResponder
 from agent.context import ItemTracker, SessionContextProvider
+from agent.guard import check_reply
 from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
+from agent.llm_tool_model import LLMClientToolModel, SingleTurnAgentRunner
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
 from agent.ratelimit import SlidingWindowLimiter
-from agent.rules import ReplyRules, load_reply_rules
+from agent.rules import ReplyRules, build_system_prompt, load_reply_rules
+from agent.tooling import ControlledToolAgent
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
 from core.adapters import AdapterManager, AdapterNotConfiguredError, AdapterNotFoundError
-from core.agent import InMemoryTraceStore, TraceStore
+from core.agent import JsonlTraceStore, TraceStore
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
 from core.channel_adapters import build_default_adapter_manager
 from core.notify import CompositeNotifier, Notifier, ReplyReporter
 from core.reply_report import ReplyReportAggregator
+from core.unified_pipeline import ChannelDispatchResult, UnifiedPipeline, UnifiedStatus
 from items_kb import (
     ItemImageRecord,
     ItemKnowledgeError,
@@ -689,6 +700,17 @@ def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClie
     return build
 
 
+async def _dispatch_wecom_command(
+    dispatcher: Any, event: Any
+) -> ChannelDispatchResult:
+    outcome = await dispatcher.handle(event)
+    return ChannelDispatchResult(
+        handled=outcome.handled,
+        reply=outcome.reply,
+        reason=outcome.reason,
+    )
+
+
 def _registry(request: Request) -> ProviderRegistry | None:
     return cast(ProviderRegistry | None, getattr(request.app.state, "llm_registry", None))
 
@@ -884,18 +906,27 @@ def create_app(
         app.state.qq = qq_runtime
         app.state.wecom = wecom_runtime
         app.state.wechat = wechat_runtime
-        wechat_inbound_task: asyncio.Task[None] | None = None
+        wechat_slot: BackgroundTaskSlot | None = None
         if wechat_runtime is not None and wechat_runtime.inbound is not None:
+            inbound_pump = wechat_runtime.inbound
+
             async def _handle_wechat_inbound(event: WechatInboundEvent) -> None:
                 await handle_wechat_event(
-                    runtime=wechat_runtime, audit=audit, payload=event
+                    runtime=wechat_runtime,
+                    audit=audit,
+                    payload=event,
+                    pipeline=cast(
+                        UnifiedPipeline | None,
+                        getattr(app.state, "unified_pipeline", None),
+                    ),
                 )
 
-            wechat_runtime.inbound.bind(_handle_wechat_inbound)
-            wechat_inbound_task = asyncio.create_task(
-                wechat_runtime.inbound.run(), name="wechat-pc-inbound"
+            inbound_pump.bind(_handle_wechat_inbound)
+            wechat_slot = BackgroundTaskSlot(
+                lambda: (inbound_pump.run(), None),
+                name="wechat-pc-inbound",
             )
-        app.state.wechat_inbound_task = wechat_inbound_task
+        app.state.wechat_slot = wechat_slot
         app.state.monitor = monitor_service
         app.state.learning_store = learning_store
         app.state.playbook = playbook
@@ -906,8 +937,31 @@ def create_app(
         rate_limiter = SlidingWindowLimiter(
             resolved.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
-        trace_store = InMemoryTraceStore()
+        trace_store = JsonlTraceStore(resolved.trace_log_path)
         app.state.trace_store = trace_store
+        tool_agent: ControlledToolAgent | None = None
+        if resolved.agent_tool_calling_enabled:
+            buyer_ctx_provider = SessionContextProvider(
+                store=session_store,
+                tracker=item_tracker,
+                item_lookup=chat_channel.get_item_info,
+            )
+            builtin_tools = build_builtin_tools(
+                get_rules=lambda: cast(ReplyRules, app.state.rules),
+                machine=machine,
+                items_kb=items_kb,
+                buyer_context=buyer_ctx_provider,
+                learning_store=learning_store,
+                notifier=combined_notifier,
+            )
+            tool_agent = ControlledToolAgent(
+                model=LLMClientToolModel(llm_client),
+                base_system_prompt=build_system_prompt(rules),
+                tools=builtin_tools,
+                audit=audit,
+                max_steps=max(1, resolved.agent_tool_max_steps),
+            )
+        app.state.tool_agent = tool_agent
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -925,38 +979,53 @@ def create_app(
             monitor=monitor_service,
             rate_limiter=rate_limiter,
             trace_store=trace_store,
+            tool_agent=tool_agent,
         )
-        # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
-        app.state.worker_task = InboundWorker(
-            channel=chat_channel, agent=app.state.agent, audit=audit
-        ).start()
+        # 入站消息流 -> 管线；统一由 AdapterManager 启停（单条失败不影响后续）
+        xianyu_slot = BackgroundTaskSlot(
+            lambda: (
+                InboundWorker(
+                    channel=chat_channel, agent=app.state.agent, audit=audit
+                ).run(),
+                None,
+            ),
+            name="xianyu-inbound-worker",
+        )
+        app.state.xianyu_slot = xianyu_slot
         # 每日总结任务：睡到下一个 DAILY_SUMMARY_AT 再跑；关闭学习开关则不启动
         if summary_job is not None:
             summary_job.start()
         # WebSocket 事件接入（无公网回调地址时使用）；不开启则只用 webhook 路由
-        qq_ws_task: asyncio.Task[None] | None = None
-        qq_ws_worker: QQWebSocketWorker | None = None
+        qq_slot: BackgroundTaskSlot | None = None
         if resolved.qq_ws_enabled:
             if qq_runtime is None:
                 raise ConfigError(
                     "QQ_WS_ENABLED=true 但 QQ Bot 未配置"
                     "（需要 QQ_BOT_APPID / QQ_BOT_SECRET / QQ_TARGET_GROUP_OPENID）"
                 )
-            qq_ws_worker = QQWebSocketWorker(
-                gateway=QQGateway(
-                    token_provider=qq_runtime.token_manager,
-                    url=resolved.qq_ws_url,
-                    intents=resolved.qq_ws_intents,
+            qq_rt = qq_runtime
+
+            def _make_qq_ws_worker() -> tuple[Any, Callable[[], None]]:
+                worker = QQWebSocketWorker(
+                    gateway=QQGateway(
+                        token_provider=qq_rt.token_manager,
+                        url=resolved.qq_ws_url,
+                        intents=resolved.qq_ws_intents,
+                        audit=audit,
+                    ),
+                    runtime=qq_rt,
                     audit=audit,
-                ),
-                runtime=qq_runtime,
-                audit=audit,
-            )
-            # 暴露连接状态给 /api/qq/status（只读观测字段）
-            qq_runtime.gateway = qq_ws_worker.gateway
-            qq_ws_task = qq_ws_worker.start()
-        if wecom_runtime is not None:
-            await wecom_runtime.start()
+                    pipeline=cast(
+                        UnifiedPipeline | None,
+                        getattr(app.state, "unified_pipeline", None),
+                    ),
+                )
+                # 暴露连接状态给 /api/qq/status（只读观测字段）
+                qq_rt.gateway = worker.gateway
+                return worker.run(), worker.stop
+
+            qq_slot = BackgroundTaskSlot(_make_qq_ws_worker, name="qq-ws-worker")
+        app.state.qq_slot = qq_slot
 
         async def _xianyu_send(target_id: str, text: str, _target_type: str) -> None:
             await chat_channel.send_to(target_id, text)
@@ -965,9 +1034,36 @@ def create_app(
             audit=audit,
             xianyu_backend=resolved.xianyu_backend,
             xianyu_send=_xianyu_send,
+            xianyu_start=xianyu_slot.start,
+            xianyu_stop=xianyu_slot.stop,
             qq_configured=qq_runtime is not None,
+            qq_send=(
+                make_qq_send(qq_runtime.client, qq_runtime.group_openid)
+                if qq_runtime is not None
+                else None
+            ),
+            qq_start=qq_slot.start if qq_slot is not None else None,
+            qq_stop=qq_slot.stop if qq_slot is not None else None,
             wecom_configured=wecom_runtime is not None,
+            wecom_send=(
+                make_wecom_send(
+                    wecom_runtime.client,
+                    wecom_runtime.target_chat_id,
+                    resolved.wecom_admin_ids,
+                )
+                if wecom_runtime is not None
+                else None
+            ),
+            wecom_start=wecom_runtime.start if wecom_runtime is not None else None,
+            wecom_stop=wecom_runtime.stop_inbound if wecom_runtime is not None else None,
             wechat_configured=wechat_runtime is not None,
+            wechat_send=(
+                make_wechat_send(wechat_runtime.client, wechat_runtime.targets)
+                if wechat_runtime is not None
+                else None
+            ),
+            wechat_start=wechat_slot.start if wechat_slot is not None else None,
+            wechat_stop=wechat_slot.stop if wechat_slot is not None else None,
         )
         await adapter_manager.start_adapter("xianyu_default", record_audit=False)
         if qq_runtime is not None:
@@ -977,31 +1073,37 @@ def create_app(
         if wechat_runtime is not None:
             await adapter_manager.start_adapter("wechat_default", record_audit=False)
         app.state.adapter_manager = adapter_manager
+        pipeline_agent: ControlledToolAgent | SingleTurnAgentRunner = (
+            tool_agent
+            if tool_agent is not None
+            else SingleTurnAgentRunner(
+                llm=llm_client,
+                base_system_prompt=build_system_prompt(rules),
+            )
+        )
+        unified_pipeline = UnifiedPipeline(
+            adapters=adapter_manager,
+            agent=pipeline_agent,
+            guard_check=lambda text: check_reply(text, max_chars=resolved.max_reply_chars),
+            audit=audit,
+            traces=trace_store,
+        )
+        app.state.pipeline_agent = pipeline_agent
+        app.state.unified_pipeline = unified_pipeline
+        if wecom_runtime is not None and wecom_runtime.worker is not None:
+            wecom_runtime.worker.set_pipeline(unified_pipeline)
         try:
             yield
         finally:
-            worker_task = getattr(app.state, "worker_task", None)
-            if isinstance(worker_task, asyncio.Task):
-                await InboundWorker.stop(worker_task)
-            wechat_task = getattr(app.state, "wechat_inbound_task", None)
-            if isinstance(wechat_task, asyncio.Task):
-                wechat_task.cancel()
-                try:
-                    await wechat_task
-                except asyncio.CancelledError:
-                    pass
+            await adapter_manager.stop_all(record_audit=False)
             job = getattr(app.state, "summary_job", None)
             if isinstance(job, DailySummaryJob):
                 await job.stop()
             await chat_channel.close()
-            if qq_ws_worker is not None and qq_ws_task is not None:
-                qq_ws_worker.stop()
-                await QQWebSocketWorker.stop_task(qq_ws_task)
             if qq_runtime is not None:
                 await qq_runtime.aclose()
             if wecom_runtime is not None:
                 await wecom_runtime.aclose()
-            await adapter_manager.stop_all(record_audit=False)
             if wechat_runtime is not None:
                 await wechat_runtime.aclose()
             if isinstance(reply_reporter, ReplyReportAggregator):
@@ -1279,15 +1381,28 @@ def create_app(
         )
         if event is None:
             return {"errcode": 0, "errmsg": "ok"}
-        outcome = await runtime.dispatcher.handle(event)
-        if outcome.reply:
+        dispatcher = runtime.dispatcher
+        pipeline = cast(
+            UnifiedPipeline | None, getattr(request.app.state, "unified_pipeline", None)
+        )
+        if pipeline is not None:
+            unified = await pipeline.dispatch_channel(
+                replace(event, instance_id="wecom_default"),
+                handler=lambda ev: _dispatch_wecom_command(dispatcher, ev),
+            )
+            if unified.status is UnifiedStatus.ADAPTER_STOPPED:
+                return {"errcode": 0, "errmsg": "ok"}
+            reply_text = unified.reply
+        else:
+            reply_text = (await dispatcher.handle(event)).reply
+        if reply_text:
             reply_payload = json.dumps(
                 {
                     "msgtype": "stream",
                     "stream": {
                         "id": event.event_id,
                         "finish": True,
-                        "content": outcome.reply,
+                        "content": reply_text,
                     },
                 },
                 ensure_ascii=False,
@@ -1360,7 +1475,14 @@ def create_app(
             )
             raise HTTPException(status_code=401, detail="webhook 签名校验失败")
 
-        return await handle_event(runtime=runtime, audit=audit, payload=payload)
+        return await handle_event(
+            runtime=runtime,
+            audit=audit,
+            payload=payload,
+            pipeline=cast(
+                UnifiedPipeline | None, getattr(request.app.state, "unified_pipeline", None)
+            ),
+        )
 
     @app.get("/api/alerts")
     async def read_alerts(
@@ -1705,6 +1827,14 @@ def create_app(
         rules: ReplyRules = load_reply_rules(resolved.reply_rules_path)
         request.app.state.rules = rules
         _agent(request).replace_rules(rules)
+        active_tool_agent = getattr(request.app.state, "tool_agent", None)
+        if isinstance(active_tool_agent, ControlledToolAgent):
+            active_tool_agent.replace_base_system_prompt(build_system_prompt(rules))
+        active_pipeline_agent = getattr(request.app.state, "pipeline_agent", None)
+        if active_pipeline_agent is not None and active_pipeline_agent is not active_tool_agent:
+            replace_prompt = getattr(active_pipeline_agent, "replace_base_system_prompt", None)
+            if callable(replace_prompt):
+                replace_prompt(build_system_prompt(rules))
         logger.info("回复规则已重载 sha=%s", rules.sha256)
         return RulesReloadResponse(
             sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)

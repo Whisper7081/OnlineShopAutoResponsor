@@ -34,6 +34,10 @@
 | **阶段 1** | 后端最小闭环 | `core/` 补 `umo`、`AdapterManager`、`UnifiedPipeline`、`AgentTool` / `AgentTrace` 协议；`agent/tooling.py` 落地受控 Tool-Calling 循环（白名单 + 最大步数 + 写工具审计），已通过 `mock` 离线测试。 | 已完成 |
 | **阶段 2** | 多平台收拢 | `core/channel_adapters.py` 将 `xianyu` / `qq` / `wecom` / `wechat` 挂入 `AdapterManager`，并在 `main.py` 暴露 `/api/adapters/schemas`、`/api/adapters`、`/api/adapters/{id}/toggle`、`/api/sessions/{umo}/traces`。 | 已完成 |
 | **阶段 3** | 桌面端对接 | 已同步 `shared/api.ts` 与 `api/adapters.ts`，新增 Schema 驱动 `AdapterSchemaPanel`（接入设置页「通用接入」Tab）与会话内 `AgentTracePanel`（接入 `SessionDetail`），通过 `tsc`、`eslint` 与单测。 | 已完成 |
+| **P0-1** | AdapterManager 真实接线（出站白名单 + 入站启停） | 新增 `adapter_wiring.py`（`make_qq_send` / `make_wecom_send` / `make_wechat_send` 白名单出站与 `BackgroundTaskSlot`）；`WecomGateway.reopen()` 与 `WecomRuntime.stop_inbound()` 支持启停重开；`main.py` 将 4 个渠道的入站任务与出站发送统一接入 `AdapterManager`。局限：个人微信仅按配置原文匹配（ID 或群名），不做别名解析（Webhook 启停门禁已在 P0-2 补齐）。 | 已完成 |
+| **P0-2** | UnifiedPipeline 真实接入与 Webhook 停止门禁 | `AdapterManager.is_running()` 与 `UnifiedPipeline._check_adapter_running()` / `dispatch_channel()` 落地 Step 0 适配器停止门禁（不污染去重窗口、写 `pipeline.adapter_stopped` 审计）；新增 `SingleTurnAgentRunner` 供未开 Tool-Calling 时装配；QQ（WS + Webhook）、企微（WS + HTTP 回调）与个人微信入站全部接入 `app.state.unified_pipeline`，停止后 webhook/回调均被门禁拦截（QQ `op=13` 校验不受影响）。 | 已完成 |
+| **P0-3** | 原生 OpenAI `tools`/`tool_calls` 与并行只读工具 | `agent/llm.py` 新增 `LLMToolsUnsupportedError`、`RawToolCall`、`ToolCompletion`、`ToolCapableLLMClient` 与 `HttpLLMClient.complete_with_tools()`；`agent/providers.py` 新增多供应商 `complete_with_tools` 故障转移；`core/agent.py` 新增 `ToolCall.call_id`；`agent/tooling.py` 支持多工具并发只读执行（`asyncio.gather`）与写入工具串行短路审计；`agent/llm_tool_model.py` 新增 `tool_spec_to_openai()`，优先原生 FC 并在不支持时自动回退 Prompt JSON。 | 已完成 |
+| **P0-4** | `TraceStore` 持久化落盘（P0 收口） | `core/agent.py` 新增 `JsonlTraceStore`（按行追加 JSON、懒加载恢复、容错损坏行、按 `umo` 容量裁剪）；`config.py` 新增 `trace_log_path`（默认 `service/data/traces.jsonl`，空串自动回退默认值）；`main.py` lifespan 已切换为 `JsonlTraceStore`；测试基座隔离至 `tmp_path`。 | 已完成 |
 
 ## 3. 待验证 / 遗留事项
 

@@ -128,6 +128,9 @@ class AdapterManager:
     def list_ids(self) -> list[str]:
         return list(self._adapters.keys())
 
+    def is_running(self, instance_id: str) -> bool:
+        return instance_id in self._running
+
     async def start_adapter(self, instance_id: str, *, record_audit: bool = True) -> None:
         adapter = self._require(instance_id)
         if instance_id in self._running:

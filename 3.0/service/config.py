@@ -161,6 +161,7 @@ class Settings(BaseSettings):
     # ---- 本地路径 ----
     reply_rules_path: Path = PROJECT_ROOT / "agent" / "reply-rules.md"
     audit_log_path: Path = SERVICE_DIR / "data" / "audit.jsonl"
+    trace_log_path: Path = SERVICE_DIR / "data" / "traces.jsonl"
     items_data_dir: Path = SERVICE_DIR / "data" / "items"
 
     # ---- 学习 / 每日总结 ----
@@ -177,6 +178,11 @@ class Settings(BaseSettings):
     max_reply_chars: int = 200
     # 自动回复频率上限（条/分钟）；0 = 不限制。超过上限时暂停该会话并转人工接管
     auto_reply_rate_limit_per_minute: int = 0
+
+    # ---- 受控 Tool-Calling Agent（AstrBot 演进开关） ----
+    # 默认关闭，保持既有单轮生成链路；开启后由 ControlledToolAgent + 6 个白名单工具驱动
+    agent_tool_calling_enabled: bool = False
+    agent_tool_max_steps: int = 4
 
     # ---- 拟人化节奏 ----
     # 发送前按字符数模拟“打字时间”，避免秒回被识别为机器人；关闭即不等待。
@@ -197,7 +203,12 @@ class Settings(BaseSettings):
     dashboard_headless: bool = True
 
     @field_validator(
-        "reply_rules_path", "audit_log_path", "learning_data_dir", "items_data_dir", mode="before"
+        "reply_rules_path",
+        "audit_log_path",
+        "trace_log_path",
+        "learning_data_dir",
+        "items_data_dir",
+        mode="before",
     )
     @classmethod
     def _blank_path_uses_default(cls, value: object, info: ValidationInfo) -> object:

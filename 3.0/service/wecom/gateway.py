@@ -72,6 +72,9 @@ class WecomGateway:
     def stop(self) -> None:
         self._stopped = True
 
+    def reopen(self) -> None:
+        self._stopped = False
+
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         while not self._stopped:
             item = await self._events.get()

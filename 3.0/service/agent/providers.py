@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import SecretStr
 
-from agent.llm import ChatTurn, LLMClient, LLMError
+from agent.llm import ChatTurn, LLMClient, LLMError, LLMToolsUnsupportedError, ToolCompletion
 from config import ConfigError, Settings
 from core.audit import AuditEntry, AuditSink
 
@@ -248,6 +248,68 @@ class ProviderRegistry:
                         )
                     )
         raise LLMError("; ".join(failures)[:_MAX_COMPLETE_ERROR_CHARS])
+
+    async def complete_with_tools(
+        self,
+        *,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+    ) -> ToolCompletion:
+        """按尝试顺序逐个供应商发起原生 `tools` 推理；全部不支持则抛 `LLMToolsUnsupportedError`。"""
+        order = self.names()
+        failures: list[str] = []
+        unsupported_count = 0
+        for index, name in enumerate(order):
+            try:
+                client = await self._client_for(name)
+                fn = getattr(client, "complete_with_tools", None)
+                if not callable(fn):
+                    raise LLMToolsUnsupportedError(f"供应商 {name} 未实现原生 tools 协议")
+                result: ToolCompletion = await fn(
+                    system=system, messages=messages, tools=tools
+                )
+                self._last_error[name] = None
+                return result
+            except asyncio.CancelledError:
+                raise
+            except LLMToolsUnsupportedError as exc:
+                unsupported_count += 1
+                summary = _summarize_error(exc, self._specs[name].api_key)
+                self._failures[name] += 1
+                self._last_error[name] = summary
+                failures.append(f"{name}: {summary}")
+                next_name = order[index + 1] if index + 1 < len(order) else None
+                if next_name is not None:
+                    self._audit.write(
+                        AuditEntry(
+                            event="llm.failover",
+                            actor="llm",
+                            summary=f"{name} -> {next_name}",
+                            result="failed",
+                            extra={"from": name, "to": next_name, "error": summary},
+                        )
+                    )
+            except Exception as exc:
+                summary = _summarize_error(exc, self._specs[name].api_key)
+                self._failures[name] += 1
+                self._last_error[name] = summary
+                failures.append(f"{name}: {summary}")
+                next_name = order[index + 1] if index + 1 < len(order) else None
+                if next_name is not None:
+                    self._audit.write(
+                        AuditEntry(
+                            event="llm.failover",
+                            actor="llm",
+                            summary=f"{name} -> {next_name}",
+                            result="failed",
+                            extra={"from": name, "to": next_name, "error": summary},
+                        )
+                    )
+        detail = "; ".join(failures)[:_MAX_COMPLETE_ERROR_CHARS]
+        if unsupported_count == len(order):
+            raise LLMToolsUnsupportedError(detail)
+        raise LLMError(detail)
 
     async def aclose(self) -> None:
         """关闭已创建的客户端；关连接失败只告警，不影响服务退出。"""

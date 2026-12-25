@@ -38,19 +38,30 @@ class WecomRuntime:
 
     async def start(self) -> None:
         if self.gateway is not None and self.worker is not None:
+            if self.worker_task is not None and not self.worker_task.done():
+                return
+            reopen = getattr(self.gateway, "reopen", None)
+            if callable(reopen):
+                reopen()
             self.gateway_task = asyncio.create_task(self.gateway.run(), name="wecom-gateway")
             self.worker_task = asyncio.create_task(self.worker.run(), name="wecom-worker")
 
-    async def aclose(self) -> None:
+    async def stop_inbound(self) -> None:
         if self.gateway is not None:
             self.gateway.stop()
-        for task in (self.worker_task, self.gateway_task):
+        tasks = (self.worker_task, self.gateway_task)
+        self.worker_task = None
+        self.gateway_task = None
+        for task in tasks:
             if task is not None:
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
+
+    async def aclose(self) -> None:
+        await self.stop_inbound()
         if self.http is not None:
             await self.http.aclose()
         close = getattr(self.notifier, "aclose", None)

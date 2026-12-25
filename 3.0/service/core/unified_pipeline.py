@@ -21,10 +21,12 @@ from typing import Protocol
 from core.adapters import AdapterManager
 from core.agent import AgentRunner, AgentTrace, TraceStore
 from core.audit import AuditEntry, AuditSink
-from core.channel import ChannelEvent
+from core.channel import ChannelEvent, parse_umo
 from core.commands import Command, CommandKind, parse_command
 
 __all__ = [
+    "ChannelDispatchResult",
+    "ChannelHandler",
     "GuardCheckResult",
     "UnifiedOutcome",
     "UnifiedPipeline",
@@ -38,6 +40,8 @@ _DEDUPE_WINDOW = 512
 class UnifiedStatus(StrEnum):
     REPLIED = "replied"
     COMMAND_HANDLED = "command_handled"
+    IGNORED = "ignored"
+    ADAPTER_STOPPED = "adapter_stopped"
     ESCALATED = "escalated"
     GUARD_BLOCKED = "guard_blocked"
     DUPLICATE = "duplicate"
@@ -45,6 +49,16 @@ class UnifiedStatus(StrEnum):
     RATE_LIMITED = "rate_limited"
     PAUSED_SKIPPED = "paused_skipped"
     CLOSED_SKIPPED = "closed_skipped"
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelDispatchResult:
+    handled: bool
+    reply: str | None = None
+    reason: str = ""
+
+
+ChannelHandler = Callable[[ChannelEvent], Awaitable[ChannelDispatchResult]]
 
 
 class GuardCheckResult(Protocol):
@@ -105,6 +119,44 @@ class UnifiedPipeline:
         self._seen: deque[str] = deque(maxlen=max(1, dedupe_window))
         self._seen_set: set[str] = set()
 
+    async def dispatch_channel(
+        self,
+        event: ChannelEvent,
+        *,
+        handler: ChannelHandler,
+    ) -> UnifiedOutcome:
+        """跨渠道统一分发入口（含适配器停止门禁）。"""
+        stopped = self._check_adapter_running(event)
+        if stopped is not None:
+            return stopped
+        res = await handler(event)
+        status = UnifiedStatus.COMMAND_HANDLED if res.handled else UnifiedStatus.IGNORED
+        return UnifiedOutcome(
+            status=status,
+            umo=event.umo,
+            reply=res.reply,
+            reason=res.reason,
+        )
+
+    def _check_adapter_running(self, event: ChannelEvent) -> UnifiedOutcome | None:
+        instance_id, _target_type, _target_id = parse_umo(event.umo)
+        if self._adapters.get(instance_id) is not None and not self._adapters.is_running(
+            instance_id
+        ):
+            self._write_audit(
+                event="pipeline.adapter_stopped",
+                umo=event.umo,
+                event_id=event.event_id,
+                summary=f"适配器 {instance_id} 已停止，忽略入站事件",
+                result="skipped",
+            )
+            return UnifiedOutcome(
+                status=UnifiedStatus.ADAPTER_STOPPED,
+                umo=event.umo,
+                reason="adapter_stopped",
+            )
+        return None
+
     async def handle(
         self,
         event: ChannelEvent,
@@ -112,6 +164,10 @@ class UnifiedPipeline:
         history: tuple[tuple[str, str], ...] = (),
         item_context: str = "",
     ) -> UnifiedOutcome:
+        stopped = self._check_adapter_running(event)
+        if stopped is not None:
+            return stopped
+
         umo = event.umo
 
         # 1a. 幂等去重

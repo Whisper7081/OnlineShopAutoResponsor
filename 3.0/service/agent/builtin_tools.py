@@ -1,0 +1,356 @@
+"""受控 Tool-Calling Agent 的 6 个内置白名单工具装配。
+
+只读工具（3 个）：
+- `get_item_knowledge(item_id)`
+- `get_buyer_context(buyer_id)`
+- `search_reply_rules(query)`
+
+写入 / 协作工具（3 个，由 ControlledToolAgent 强制写审计）：
+- `save_customer_note(text)`
+- `extract_order_draft(item_id, specs, quantity, note)`
+- `request_human_takeover(reason)`
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from agent.context import redact
+from agent.rules import ReplyRules, _split_sections
+from agent.tooling import FunctionTool, make_takeover_tool
+from core.agent import AgentTool, ToolAccess, ToolResult, ToolSpec
+from core.context import BuyerContextProvider
+from core.notify import EscalationNotice, Notifier
+from items_kb import ItemKnowledgeStore
+from learning.models import BuyerOrderRecord, BuyerProfile
+from learning.store import LearningStore
+from session.machine import SessionMachine
+
+__all__ = ["build_builtin_tools"]
+
+OrderDraftSink = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _build_item_knowledge_tool(items_kb: ItemKnowledgeStore | None) -> FunctionTool:
+    async def _run(args: Mapping[str, Any], _umo: str, _buyer_id: str) -> ToolResult:
+        if items_kb is None:
+            return ToolResult(ok=False, output="商品资料库未启用", summary="知识库未启用")
+        item_id = str(args.get("item_id") or "").strip()
+        if not item_id:
+            items = items_kb.list_items()[:10]
+            if not items:
+                return ToolResult(ok=True, output="当前商品资料库为空", summary="知识库为空")
+            lines = [
+                f"- {it.item_id}: {it.title or '未提供'} (价格: {it.price or '未提供'})"
+                for it in items
+            ]
+            return ToolResult(
+                ok=True,
+                output="商品目录（前 10 条）：\n" + "\n".join(lines),
+                summary=f"列出 {len(items)} 个商品目录",
+            )
+        rec = items_kb.get_item(item_id)
+        if rec is None:
+            return ToolResult(
+                ok=True,
+                output=f"未找到商品 {item_id} 的本地资料，禁止编造商品属性或价格。",
+                summary=f"未找到商品 {item_id}",
+            )
+        parts = [
+            f"商品ID: {rec.item_id}",
+            f"标题: {rec.title or '未提供'}",
+            f"价格: {rec.price or '未提供'}",
+            f"成色: {rec.condition or '未提供'}",
+            f"描述: {rec.description or '未提供'}",
+            f"补充说明: {rec.notes or '未提供'}",
+        ]
+        if rec.attributes:
+            attrs = "；".join(f"{k}={v}" for k, v in rec.attributes.items())
+            parts.append(f"属性: {attrs}")
+        return ToolResult(
+            ok=True,
+            output="\n".join(parts),
+            summary=f"命中商品 {rec.item_id}",
+        )
+
+    return FunctionTool(
+        spec=ToolSpec(
+            name="get_item_knowledge",
+            description="只读查询本地商品知识库（标题、价格、属性、说明）；留空返回目录",
+            access=ToolAccess.READ,
+            parameters={"item_id": {"type": "string", "description": "商品 ID，可留空"}},
+        ),
+        handler=_run,
+    )
+
+
+def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> FunctionTool:
+    async def _run(args: Mapping[str, Any], _umo: str, buyer_id: str) -> ToolResult:
+        if provider is None:
+            return ToolResult(ok=False, output="买家上下文提供者未启用", summary="上下文未启用")
+        target = str(args.get("buyer_id") or buyer_id).strip()
+        if not target:
+            return ToolResult(ok=False, output="缺少 buyer_id", summary="缺少 buyer_id")
+        ctx = await provider.load(target)
+        if ctx is None:
+            return ToolResult(
+                ok=True,
+                output=f"未找到买家 {target} 的历史会话",
+                summary="无历史会话",
+            )
+        lines = [
+            f"buyer_id: {ctx.buyer_id}",
+            f"会话状态: {ctx.state}",
+            f"暂停原因: {ctx.pause_reason or '无'}",
+            f"关联商品: {ctx.item_id or '未提供'} / {ctx.item_title or '未提供'}",
+            f"最近真人口径: {ctx.last_human_reply or '无'}",
+        ]
+        if ctx.recent_messages:
+            lines.append("最近消息:")
+            for role, text in ctx.recent_messages:
+                lines.append(f"  - [{role}] {text}")
+        return ToolResult(
+            ok=True,
+            output="\n".join(lines),
+            summary=f"读取买家上下文 (state={ctx.state})",
+        )
+
+    return FunctionTool(
+        spec=ToolSpec(
+            name="get_buyer_context",
+            description="只读查询买家历史会话状态、最近脱敏消息与最近真人口径",
+            access=ToolAccess.READ,
+            parameters={"buyer_id": {"type": "string", "description": "买家 ID，默认当前买家"}},
+        ),
+        handler=_run,
+    )
+
+
+def _build_search_rules_tool(get_rules: Callable[[], ReplyRules]) -> FunctionTool:
+    async def _run(args: Mapping[str, Any], _umo: str, _buyer_id: str) -> ToolResult:
+        query = str(args.get("query") or "").strip().lower()
+        rules = get_rules()
+        sections = _split_sections(rules.text)
+        if not query:
+            titles = [title for title, _ in sections]
+            return ToolResult(
+                ok=True,
+                output="规则章节目录：" + "、".join(titles),
+                summary=f"返回 {len(titles)} 个规则章节",
+            )
+        tokens = [t for t in query.split() if t]
+        matched: list[tuple[str, str]] = []
+        for title, body in sections:
+            haystack = f"{title}\n{body}".lower()
+            if all(tok in haystack for tok in tokens) or query in haystack:
+                matched.append((title, body))
+        if not matched:
+            return ToolResult(
+                ok=True,
+                output=f"未在回复规则中检索到与 {query!r} 相关的条款。",
+                summary="未命中规则条款",
+            )
+        rendered = "\n\n".join(f"## {title}\n{body}" for title, body in matched[:3])
+        return ToolResult(
+            ok=True,
+            output=rendered,
+            summary=f"命中 {len(matched)} 条规则 ({matched[0][0]})",
+        )
+
+    return FunctionTool(
+        spec=ToolSpec(
+            name="search_reply_rules",
+            description="只读检索 agent/reply-rules.md 中的相关客服条款",
+            access=ToolAccess.READ,
+            parameters={"query": {"type": "string", "description": "关键词，留空返回全部章节目录"}},
+        ),
+        handler=_run,
+    )
+
+
+def _build_save_customer_note_tool(learning_store: LearningStore | None) -> FunctionTool:
+    async def _run(args: Mapping[str, Any], _umo: str, buyer_id: str) -> ToolResult:
+        raw_note = str(args.get("text") or "").strip()
+        if not raw_note:
+            return ToolResult(ok=False, output="备注内容不能为空", summary="备注为空")
+        safe_note = redact(" ".join(raw_note.split()))[:160]
+        if learning_store is None:
+            return ToolResult(
+                ok=False,
+                output="本地学习档案未启用，未能持久化备注",
+                summary="档案未启用",
+            )
+        profiles = learning_store.load_profiles()
+        existing = profiles.get(buyer_id)
+        now = _now_iso()
+        if existing is None:
+            updated = BuyerProfile(
+                buyer_id=buyer_id,
+                key_points=(safe_note,),
+                first_seen=now,
+                last_seen=now,
+            )
+        else:
+            points = list(existing.key_points)
+            if safe_note not in points:
+                points.append(safe_note)
+            updated = BuyerProfile(
+                buyer_id=existing.buyer_id,
+                nick=existing.nick,
+                message_count=existing.message_count,
+                customizations=existing.customizations,
+                human_replies=existing.human_replies,
+                key_points=tuple(points[-20:]),
+                first_seen=existing.first_seen,
+                last_seen=now,
+                received_at=existing.received_at,
+                item_ids=existing.item_ids,
+                orders=existing.orders,
+                images=existing.images,
+            )
+        profiles[buyer_id] = updated
+        learning_store.save_profiles(profiles)
+        return ToolResult(
+            ok=True,
+            output=f"已脱敏保存客户备注：{safe_note}",
+            summary=f"保存备注: {safe_note}",
+        )
+
+    return FunctionTool(
+        spec=ToolSpec(
+            name="save_customer_note",
+            description="将脱敏后的业务要点写入本地买家档案（写审计）",
+            access=ToolAccess.WRITE,
+            parameters={"text": {"type": "string", "description": "业务备注（禁止含敏感隐私）"}},
+        ),
+        handler=_run,
+    )
+
+
+def _build_extract_order_draft_tool(
+    learning_store: LearningStore | None,
+    on_draft: OrderDraftSink | None = None,
+) -> FunctionTool:
+    async def _run(args: Mapping[str, Any], umo: str, buyer_id: str) -> ToolResult:
+        item_id = str(args.get("item_id") or "").strip() or None
+        specs = redact(str(args.get("specs") or "").strip()) or "未提供"
+        quantity = str(args.get("quantity") or "").strip() or "未提供"
+        note = redact(str(args.get("note") or "").strip()) or "未提供"
+        stamp = _now_iso()
+        draft: dict[str, Any] = {
+            "umo": umo,
+            "buyer_id": buyer_id,
+            "item_id": item_id or "未提供",
+            "specs": specs,
+            "quantity": quantity,
+            "note": note,
+            "ts": stamp,
+        }
+        summary = f"草稿 item={draft['item_id']} 规格={specs} 数量={quantity}"
+        if learning_store is not None:
+            profiles = learning_store.load_profiles()
+            existing = profiles.get(buyer_id)
+            record = BuyerOrderRecord(
+                order_id=f"draft-{stamp}",
+                ts=stamp,
+                kind="order_draft",
+                item_id=item_id,
+                summary=summary[:160],
+                status="draft",
+            )
+            if existing is None:
+                updated = BuyerProfile(
+                    buyer_id=buyer_id,
+                    first_seen=stamp,
+                    last_seen=stamp,
+                    item_ids=(item_id,) if item_id else (),
+                    orders=(record,),
+                )
+            else:
+                orders = (*existing.orders[-19:], record)
+                item_ids = existing.item_ids
+                if item_id and item_id not in item_ids:
+                    item_ids = (*item_ids, item_id)
+                updated = BuyerProfile(
+                    buyer_id=existing.buyer_id,
+                    nick=existing.nick,
+                    message_count=existing.message_count,
+                    customizations=existing.customizations,
+                    human_replies=existing.human_replies,
+                    key_points=existing.key_points,
+                    first_seen=existing.first_seen,
+                    last_seen=stamp,
+                    received_at=existing.received_at,
+                    item_ids=item_ids,
+                    orders=orders,
+                    images=existing.images,
+                )
+            profiles[buyer_id] = updated
+            learning_store.save_profiles(profiles)
+        if on_draft is not None:
+            await on_draft(draft)
+        return ToolResult(
+            ok=True,
+            output=f"已记录订单草稿（缺失项标明未提供）：{summary}",
+            summary=summary,
+        )
+
+    return FunctionTool(
+        spec=ToolSpec(
+            name="extract_order_draft",
+            description="抽取结构化订单草稿写入档案（缺失字段标明未提供，禁止编造价格/交期；写审计）",
+            access=ToolAccess.WRITE,
+            parameters={
+                "item_id": {"type": "string", "description": "商品 ID"},
+                "specs": {"type": "string", "description": "款式/尺寸/颜色等规格"},
+                "quantity": {"type": "string", "description": "数量"},
+                "note": {"type": "string", "description": "其他需求备注"},
+            },
+        ),
+        handler=_run,
+    )
+
+
+def build_builtin_tools(
+    *,
+    get_rules: Callable[[], ReplyRules],
+    machine: SessionMachine,
+    items_kb: ItemKnowledgeStore | None = None,
+    buyer_context: BuyerContextProvider | None = None,
+    learning_store: LearningStore | None = None,
+    notifier: Notifier | None = None,
+    on_order_draft: OrderDraftSink | None = None,
+) -> tuple[AgentTool, ...]:
+    """构建标准 6 个白名单工具（3 只读 + 3 写入/协作）。"""
+
+    async def _on_takeover(umo: str, buyer_id: str, reason: str) -> None:
+        await machine.pause(buyer_id, reason=f"tool_takeover:{reason}", actor="agent")
+        if notifier is not None:
+            try:
+                await notifier.send_escalation(
+                    EscalationNotice(
+                        buyer_id=buyer_id,
+                        buyer_nick=buyer_id,
+                        reason=f"agent_tool:{reason}",
+                        last_message=f"[{umo}] {reason}",
+                        msg_id="tool-takeover",
+                    )
+                )
+            except Exception:
+                # 捞人通知失败不得阻断会话 pause
+                pass
+
+    return (
+        _build_item_knowledge_tool(items_kb),
+        _build_buyer_context_tool(buyer_context),
+        _build_search_rules_tool(get_rules),
+        _build_save_customer_note_tool(learning_store),
+        _build_extract_order_draft_tool(learning_store, on_draft=on_order_draft),
+        make_takeover_tool(_on_takeover),
+    )

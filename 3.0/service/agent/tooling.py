@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -57,11 +59,20 @@ WRITE_TOOL_NAMES: tuple[str, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class ModelStepDecision:
-    """单步模型决策：要么返回最终文本回复，要么请求调用一个白名单工具。"""
+    """单步模型决策：要么返回最终文本回复，要么请求调用一个或多个白名单工具。"""
 
     reply: str | None = None
     tool_call: ToolCall | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
     matched_rules: tuple[str, ...] = ()
+
+    @property
+    def effective_tool_calls(self) -> tuple[ToolCall, ...]:
+        if self.tool_calls:
+            return self.tool_calls
+        if self.tool_call is not None:
+            return (self.tool_call,)
+        return ()
 
 
 class ToolAgentModel(Protocol):
@@ -71,7 +82,7 @@ class ToolAgentModel(Protocol):
         self,
         *,
         system: str,
-        messages: Sequence[dict[str, str]],
+        messages: Sequence[Mapping[str, Any]],
         tools: Sequence[ToolSpec],
         step: int,
     ) -> ModelStepDecision: ...
@@ -157,6 +168,12 @@ class ControlledToolAgent:
     def whitelist_names(self) -> tuple[str, ...]:
         return tuple(self._tools.keys())
 
+    def replace_base_system_prompt(self, base_system_prompt: str) -> None:
+        """热重载 reply-rules.md 时同步更新底座 system prompt。"""
+        if not base_system_prompt.strip():
+            raise ValueError("base_system_prompt 不能为空")
+        self._base_system_prompt = base_system_prompt
+
     async def run(
         self,
         *,
@@ -170,7 +187,7 @@ class ControlledToolAgent:
         started = time.perf_counter()
         trace = AgentTrace(umo=umo, event_id=event_id)
         system = self._compose_system_prompt(item_context)
-        messages: list[dict[str, str]] = [
+        messages: list[dict[str, Any]] = [
             {"role": role, "content": content} for role, content in history
         ]
         messages.append({"role": "user", "content": user_text})
@@ -205,7 +222,8 @@ class ControlledToolAgent:
                 if rule and rule not in trace.matched_rules:
                     trace.matched_rules.append(rule)
 
-            if decision.tool_call is None:
+            calls = decision.effective_tool_calls
+            if not calls:
                 reply = (decision.reply or "").strip()
                 if not reply:
                     trace.steps.append(
@@ -230,96 +248,193 @@ class ControlledToolAgent:
                 trace.total_ms = _elapsed_ms(started)
                 return AgentResult(reply=reply, trace=trace)
 
-            call = decision.tool_call
-            tool = self._tools.get(call.name)
-            if tool is None:
-                trace.steps.append(
-                    TraceStep(
-                        step=step,
-                        kind="tool_rejected",
-                        tool_name=call.name,
-                        summary=f"拒绝未在白名单的工具: {call.name}",
-                        ok=False,
-                        duration_ms=_elapsed_ms(step_t0),
+            normalized_calls = [
+                (
+                    call.call_id or f"call_{step}_{idx}",
+                    call,
+                )
+                for idx, call in enumerate(calls, start=1)
+            ]
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": cid,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(
+                                    dict(call.arguments), ensure_ascii=False
+                                ),
+                            },
+                        }
+                        for cid, call in normalized_calls
+                    ],
+                }
+            )
+
+            allowed_items: list[tuple[str, ToolCall, AgentTool]] = []
+            for cid, call in normalized_calls:
+                tool = self._tools.get(call.name)
+                if tool is None:
+                    trace.steps.append(
+                        TraceStep(
+                            step=step,
+                            kind="tool_rejected",
+                            tool_name=call.name,
+                            summary=f"拒绝未在白名单的工具: {call.name}",
+                            ok=False,
+                            duration_ms=_elapsed_ms(step_t0),
+                        )
                     )
-                )
-                self._write_tool_audit(
-                    event="agent.tool.rejected",
-                    umo=umo,
-                    event_id=event_id,
-                    tool_name=call.name,
-                    summary="未在白名单，已拦截",
-                    result="blocked",
-                )
-                messages.append(
-                    {
-                        "role": "tool",
-                        "content": (
-                            f"[TOOL_REJECTED:{call.name}] 该工具不在白名单中，"
-                            "请换用合法工具或转人工。"
-                        ),
-                    }
-                )
+                    self._write_tool_audit(
+                        event="agent.tool.rejected",
+                        umo=umo,
+                        event_id=event_id,
+                        tool_name=call.name,
+                        summary="未在白名单，已拦截",
+                        result="blocked",
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "name": call.name,
+                            "content": (
+                                f"[TOOL_REJECTED:{call.name}] 该工具不在白名单中，"
+                                "请换用合法工具或转人工。"
+                            ),
+                        }
+                    )
+                else:
+                    allowed_items.append((cid, call, tool))
+
+            if not allowed_items:
                 continue
 
-            try:
-                result = await tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
-            except Exception as exc:
+            can_parallel = len(allowed_items) > 1 and all(
+                tool.spec.access is ToolAccess.READ for _cid, _call, tool in allowed_items
+            )
+            if can_parallel:
+                outcomes = await asyncio.gather(
+                    *(
+                        tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
+                        for _cid, call, tool in allowed_items
+                    ),
+                    return_exceptions=True,
+                )
+                for (cid, call, tool), outcome in zip(allowed_items, outcomes, strict=True):
+                    if isinstance(outcome, BaseException):
+                        trace.steps.append(
+                            TraceStep(
+                                step=step,
+                                kind="tool_call",
+                                tool_name=call.name,
+                                access=tool.spec.access.value,
+                                summary=f"工具异常: {outcome.__class__.__name__}",
+                                ok=False,
+                                duration_ms=_elapsed_ms(step_t0),
+                            )
+                        )
+                        return self._escalate(
+                            trace,
+                            reason=f"tool_error:{call.name}",
+                            started=started,
+                        )
+                    trace.steps.append(
+                        TraceStep(
+                            step=step,
+                            kind="tool_call",
+                            tool_name=call.name,
+                            access=tool.spec.access.value,
+                            summary=_sanitize_summary(outcome.summary or outcome.output),
+                            ok=outcome.ok,
+                            duration_ms=_elapsed_ms(step_t0),
+                        )
+                    )
+                    if outcome.escalate:
+                        return self._escalate(
+                            trace,
+                            reason=outcome.escalation_reason or f"tool_escalate:{call.name}",
+                            started=started,
+                        )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "name": call.name,
+                            "content": f"[TOOL:{call.name}] {outcome.output}",
+                        }
+                    )
+                continue
+
+            for cid, call, tool in allowed_items:
+                call_t0 = time.perf_counter()
+                try:
+                    result = await tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
+                except Exception as exc:
+                    trace.steps.append(
+                        TraceStep(
+                            step=step,
+                            kind="tool_call",
+                            tool_name=call.name,
+                            access=tool.spec.access.value,
+                            summary=f"工具异常: {exc.__class__.__name__}",
+                            ok=False,
+                            duration_ms=_elapsed_ms(call_t0),
+                        )
+                    )
+                    if tool.spec.access is ToolAccess.WRITE:
+                        self._write_tool_audit(
+                            event="agent.tool.error",
+                            umo=umo,
+                            event_id=event_id,
+                            tool_name=call.name,
+                            summary=f"写入工具异常: {exc.__class__.__name__}",
+                            result="error",
+                        )
+                    return self._escalate(
+                        trace,
+                        reason=f"tool_error:{call.name}",
+                        started=started,
+                    )
+
                 trace.steps.append(
                     TraceStep(
                         step=step,
                         kind="tool_call",
                         tool_name=call.name,
                         access=tool.spec.access.value,
-                        summary=f"工具异常: {exc.__class__.__name__}",
-                        ok=False,
-                        duration_ms=_elapsed_ms(step_t0),
+                        summary=_sanitize_summary(result.summary or result.output),
+                        ok=result.ok,
+                        duration_ms=_elapsed_ms(call_t0),
                     )
                 )
                 if tool.spec.access is ToolAccess.WRITE:
                     self._write_tool_audit(
-                        event="agent.tool.error",
+                        event="agent.tool.write",
                         umo=umo,
                         event_id=event_id,
                         tool_name=call.name,
-                        summary=f"写入工具异常: {exc.__class__.__name__}",
-                        result="error",
+                        summary=_sanitize_summary(result.summary or f"执行写入工具 {call.name}"),
+                        result="ok" if result.ok else "error",
                     )
-                return self._escalate(
-                    trace,
-                    reason=f"tool_error:{call.name}",
-                    started=started,
+                if result.escalate:
+                    return self._escalate(
+                        trace,
+                        reason=result.escalation_reason or f"tool_escalate:{call.name}",
+                        started=started,
+                    )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": cid,
+                        "name": call.name,
+                        "content": f"[TOOL:{call.name}] {result.output}",
+                    }
                 )
-
-            trace.steps.append(
-                TraceStep(
-                    step=step,
-                    kind="tool_call",
-                    tool_name=call.name,
-                    access=tool.spec.access.value,
-                    summary=_sanitize_summary(result.summary or result.output),
-                    ok=result.ok,
-                    duration_ms=_elapsed_ms(step_t0),
-                )
-            )
-            if tool.spec.access is ToolAccess.WRITE:
-                self._write_tool_audit(
-                    event="agent.tool.write",
-                    umo=umo,
-                    event_id=event_id,
-                    tool_name=call.name,
-                    summary=_sanitize_summary(result.summary or f"执行写入工具 {call.name}"),
-                    result="ok" if result.ok else "error",
-                )
-            if result.escalate:
-                return self._escalate(
-                    trace,
-                    reason=result.escalation_reason or f"tool_escalate:{call.name}",
-                    started=started,
-                )
-            messages.append(
-                {"role": "tool", "content": f"[TOOL:{call.name}] {result.output}"}
-            )
 
         trace.steps.append(
             TraceStep(

@@ -92,6 +92,7 @@ def settings_factory(tmp_path: Path) -> Callable[..., Settings]:
             "llm_model": "test-model",
             "reply_rules_path": write_rules(tmp_path / "reply-rules.md"),
             "audit_log_path": tmp_path / "audit.jsonl",
+            "trace_log_path": tmp_path / "traces.jsonl",
             "session_backend": "memory",
             "max_reply_chars": 200,
             # 测试默认不等待“打字时间”，避免整套用例变慢；需要验证延迟的用例显式打开

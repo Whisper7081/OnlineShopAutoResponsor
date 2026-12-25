@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Protocol
 
 __all__ = [
@@ -17,6 +20,7 @@ __all__ = [
     "AgentTool",
     "AgentTrace",
     "InMemoryTraceStore",
+    "JsonlTraceStore",
     "ToolAccess",
     "ToolCall",
     "ToolResult",
@@ -51,6 +55,7 @@ class ToolCall:
 
     name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    call_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +162,105 @@ class InMemoryTraceStore:
     def list_by_umo(self, umo: str, *, limit: int = 50) -> list[AgentTrace]:
         bucket = self._data.get(umo, [])
         return list(bucket[-max(1, limit) :])
+
+
+def _step_from_dict(raw: Mapping[str, Any]) -> TraceStep:
+    return TraceStep(
+        step=int(raw.get("step", 0) or 0),
+        kind=str(raw.get("kind", "")),
+        tool_name=str(raw.get("tool_name", "")),
+        access=str(raw.get("access", "")),
+        summary=str(raw.get("summary", "")),
+        ok=bool(raw.get("ok", True)),
+        duration_ms=int(raw.get("duration_ms", 0) or 0),
+    )
+
+
+def _trace_from_dict(raw: Mapping[str, Any]) -> AgentTrace:
+    raw_steps = raw.get("steps")
+    steps = (
+        [_step_from_dict(s) for s in raw_steps if isinstance(s, Mapping)]
+        if isinstance(raw_steps, list)
+        else []
+    )
+    raw_rules = raw.get("matched_rules")
+    matched_rules = (
+        [str(r) for r in raw_rules] if isinstance(raw_rules, list) else []
+    )
+    raw_guard = raw.get("guard_reasons")
+    guard_reasons = (
+        [str(r) for r in raw_guard] if isinstance(raw_guard, list) else []
+    )
+    return AgentTrace(
+        umo=str(raw.get("umo", "")),
+        event_id=str(raw.get("event_id", "")),
+        matched_rules=matched_rules,
+        steps=steps,
+        guard_blocked=bool(raw.get("guard_blocked", False)),
+        guard_reasons=guard_reasons,
+        escalated=bool(raw.get("escalated", False)),
+        escalation_reason=str(raw.get("escalation_reason", "")),
+        total_ms=int(raw.get("total_ms", 0) or 0),
+        ts=str(raw.get("ts") or _now_iso()),
+    )
+
+
+class JsonlTraceStore:
+    """按行追加 JSON 的 Agent 运行轨迹存储，支持进程重启后按 `umo` 恢复。"""
+
+    def __init__(self, path: Path, *, max_per_umo: int = 200) -> None:
+        self._path = path
+        self._max_per_umo = max(1, max_per_umo)
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._data: dict[str, list[AgentTrace]] = {}
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _ensure_loaded_locked(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if not self._path.exists():
+            return
+        with self._path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    raw = json.loads(stripped)
+                except ValueError:
+                    continue
+                if not isinstance(raw, Mapping):
+                    continue
+                trace = _trace_from_dict(raw)
+                if not trace.umo:
+                    continue
+                bucket = self._data.setdefault(trace.umo, [])
+                bucket.append(trace)
+                if len(bucket) > self._max_per_umo:
+                    del bucket[: len(bucket) - self._max_per_umo]
+
+    def record(self, trace: AgentTrace) -> None:
+        line = json.dumps(trace.to_dict(), ensure_ascii=False)
+        with self._lock:
+            self._ensure_loaded_locked()
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(line + "\n")
+            bucket = self._data.setdefault(trace.umo, [])
+            bucket.append(trace)
+            if len(bucket) > self._max_per_umo:
+                del bucket[: len(bucket) - self._max_per_umo]
+
+    def list_by_umo(self, umo: str, *, limit: int = 50) -> list[AgentTrace]:
+        with self._lock:
+            self._ensure_loaded_locked()
+            bucket = self._data.get(umo, [])
+            return list(bucket[-max(1, limit) :])
 
 
 @dataclass(frozen=True, slots=True)

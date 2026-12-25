@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from core.agent import AgentTrace, InMemoryTraceStore, TraceStep
+from core.agent import AgentTrace, TraceStep, TraceStore
 from core.audit import InMemoryAuditLog
 from core.channel_adapters import build_default_adapter_manager
 from main import create_app
@@ -106,7 +106,7 @@ def test_fastapi_adapter_and_trace_contracts(settings_factory) -> None:
         assert res_409.status_code == 409
 
         # 4. Traces（手动记录 + URL 编码查询）
-        store: InMemoryTraceStore = app.state.trace_store
+        store: TraceStore = app.state.trace_store
         store.record(
             AgentTrace(
                 umo="xianyu_default:buyer:b-9",

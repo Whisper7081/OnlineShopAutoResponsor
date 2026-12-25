@@ -26,7 +26,7 @@ from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
-from core.agent import AgentTrace, TraceStep, TraceStore
+from core.agent import AgentRunner, AgentTrace, TraceStep, TraceStore
 from core.audit import AuditEntry, AuditSink
 from core.channel import format_umo
 from core.learning import JournalSink
@@ -161,6 +161,7 @@ class SupportAgent:
         monitor: MonitorService | None = None,
         rate_limiter: SlidingWindowLimiter | None = None,
         trace_store: TraceStore | None = None,
+        tool_agent: AgentRunner | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -181,6 +182,7 @@ class SupportAgent:
             settings.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
         self._trace_store = trace_store
+        self._tool_agent = tool_agent
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -267,6 +269,11 @@ class SupportAgent:
             await self._notify_customization(inbound)
             return outcome
 
+        if self._tool_agent is not None:
+            return await self._handle_with_tool_agent(
+                inbound, session, resolved_item_id=resolved_item_id
+            )
+
         try:
             raw_reply, gen_item_id = await self._generate(inbound, session)
         except LLMError as exc:
@@ -328,6 +335,72 @@ class SupportAgent:
         )
         if requested_images and final_item_id:
             await self._send_item_images(inbound, final_item_id, requested_images)
+        return outcome
+
+    async def _handle_with_tool_agent(
+        self,
+        inbound: InboundMessage,
+        session: BuyerSession,
+        *,
+        resolved_item_id: str | None,
+    ) -> PipelineOutcome:
+        """受控 Tool-Calling Agent 生成路径：仍强制经过 check_reply 后置护栏与限流。"""
+        assert self._tool_agent is not None
+        umo = format_umo("xianyu_default", "buyer", inbound.buyer_id)
+        history = tuple(
+            ("user" if msg.role is ChatRole.BUYER else "assistant", _format_message(msg))
+            for msg in session.recent(self._settings.session_history_limit)
+        )
+        item_ctx = ""
+        if resolved_item_id:
+            item = await self._channel.get_item_info(resolved_item_id)
+            if item is not None:
+                if self._items_kb is not None:
+                    self._items_kb.upsert_snapshot(item)
+                item_ctx = _format_item(item)
+        result = await self._tool_agent.run(
+            umo=umo,
+            event_id=inbound.msg_id,
+            buyer_id=inbound.buyer_id,
+            user_text=inbound.text,
+            history=history,
+            item_context=item_ctx,
+        )
+        trace = result.trace
+        if result.escalated:
+            if self._trace_store is not None:
+                self._trace_store.record(trace)
+            # 若由 request_human_takeover 工具已触发过捞人通知，避免重复刷群
+            already_notified = any(
+                s.tool_name == "request_human_takeover" and s.ok for s in trace.steps
+            )
+            return await self._escalate(
+                inbound,
+                reason=result.escalation_reason or "tool_agent_escalated",
+                notify=not already_notified,
+            )
+
+        reply, requested_images = extract_image_directives(result.reply)
+        guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
+        if not guard.ok:
+            reason = "guard:" + ",".join(v.value for v in guard.violations)
+            trace.guard_blocked = True
+            trace.guard_reasons.extend(guard.reasons)
+            trace.escalated = True
+            trace.escalation_reason = reason
+            if self._trace_store is not None:
+                self._trace_store.record(trace)
+            return await self._escalate(inbound, reason=reason)
+
+        if not self._allow_auto_reply():
+            return self._rate_limited(inbound)
+        outcome = await self._send(
+            inbound, reply, OutcomeStatus.REPLIED, item_id=resolved_item_id
+        )
+        if self._trace_store is not None:
+            self._trace_store.record(trace)
+        if requested_images and resolved_item_id:
+            await self._send_item_images(inbound, resolved_item_id, requested_images)
         return outcome
 
     def _record_trace(
@@ -581,7 +654,9 @@ class SupportAgent:
         bounded = min(max(raw_ms, cfg.humanlike_min_delay_ms), cfg.humanlike_max_delay_ms)
         return max(bounded, 0) / 1000.0
 
-    async def _escalate(self, inbound: InboundMessage, *, reason: str) -> PipelineOutcome:
+    async def _escalate(
+        self, inbound: InboundMessage, *, reason: str, notify: bool = True
+    ) -> PipelineOutcome:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
         await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
         remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
@@ -601,7 +676,8 @@ class SupportAgent:
             summary=reason,
             extra={"reply": ESCALATION_REPLY, "remote_msg_id": remote_id},
         )
-        await self._notify_escalation(inbound, reason=reason)
+        if notify:
+            await self._notify_escalation(inbound, reason=reason)
         return PipelineOutcome(OutcomeStatus.ESCALATED, reply=ESCALATION_REPLY, reason=reason)
 
     # ------------------------------------------------------------------ 通知

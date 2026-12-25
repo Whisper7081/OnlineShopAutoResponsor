@@ -196,14 +196,44 @@ def build_default_adapter_manager(
     audit: AuditSink | None = None,
     xianyu_backend: str = "mock",
     xianyu_send: SendFn | None = None,
+    xianyu_start: LifecycleFn | None = None,
+    xianyu_stop: LifecycleFn | None = None,
     qq_configured: bool = False,
     qq_send: SendFn | None = None,
+    qq_start: LifecycleFn | None = None,
+    qq_stop: LifecycleFn | None = None,
     wecom_configured: bool = False,
     wecom_send: SendFn | None = None,
+    wecom_start: LifecycleFn | None = None,
+    wecom_stop: LifecycleFn | None = None,
     wechat_configured: bool = False,
     wechat_send: SendFn | None = None,
+    wechat_start: LifecycleFn | None = None,
+    wechat_stop: LifecycleFn | None = None,
 ) -> AdapterManager:
-    """将 4 个标准平台实例统一挂入 `AdapterManager`。"""
+    """将 4 个标准平台实例统一挂入 `AdapterManager`。
+
+    QQ webhook 与企业微信 HTTP 回调路由已通过 `UnifiedPipeline` 门禁受启停控制；
+    未绑定 `*_start` 时 health detail 标注 `inbound=webhook`，表示入站为 HTTP 回调。
+    """
+
+    def _webhook_health(
+        instance_id: str, channel: str, configured: bool, has_start: bool
+    ) -> HealthFn | None:
+        if not configured or has_start:
+            return None
+
+        def _health(running: bool) -> AdapterHealth:
+            return AdapterHealth(
+                instance_id=instance_id,
+                channel=channel,
+                running=running,
+                healthy=running,
+                detail="inbound=webhook" if running else "stopped",
+            )
+
+        return _health
+
     mgr = AdapterManager(audit=audit)
     mgr.register(
         ManagedChannelAdapter(
@@ -212,6 +242,8 @@ def build_default_adapter_manager(
             schema=XIANYU_CONFIG_SCHEMA,
             configured=True,
             send_fn=xianyu_send,
+            start_fn=xianyu_start,
+            stop_fn=xianyu_stop,
             health_fn=lambda running: AdapterHealth(
                 instance_id="xianyu_default",
                 channel="xianyu",
@@ -228,6 +260,9 @@ def build_default_adapter_manager(
             schema=QQ_CONFIG_SCHEMA,
             configured=qq_configured,
             send_fn=qq_send,
+            start_fn=qq_start,
+            stop_fn=qq_stop,
+            health_fn=_webhook_health("qq_default", "qq", qq_configured, qq_start is not None),
         )
     )
     mgr.register(
@@ -237,6 +272,11 @@ def build_default_adapter_manager(
             schema=WECOM_CONFIG_SCHEMA,
             configured=wecom_configured,
             send_fn=wecom_send,
+            start_fn=wecom_start,
+            stop_fn=wecom_stop,
+            health_fn=_webhook_health(
+                "wecom_default", "wecom", wecom_configured, wecom_start is not None
+            ),
         )
     )
     mgr.register(
@@ -246,6 +286,8 @@ def build_default_adapter_manager(
             schema=WECHAT_CONFIG_SCHEMA,
             configured=wechat_configured,
             send_fn=wechat_send,
+            start_fn=wechat_start,
+            stop_fn=wechat_stop,
         )
     )
     return mgr
