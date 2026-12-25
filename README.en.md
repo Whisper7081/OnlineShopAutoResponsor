@@ -52,14 +52,14 @@ This is **not a fully unattended bot**. Safety comes first: `paused` sessions ne
 ## Download
 
 - Releases: [GitHub Releases](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases)
-- Current installer: [Xianyu Customer Service Assistant 3.0 · Windows x64 desktop installer · Preview 2](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.2)
+- Current installer: [Xianyu Customer Service Assistant 3.0 · Windows x64 desktop installer · Preview 3](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.3)
 - File: `xianyu-custom-agent-setup-0.1.0-x64.exe` (about 138 MB)
 - Platform: Windows 10 / 11 x64
 
 SHA-256:
 
 ```text
-cb3f075c1c1f1c44ec226e8c435c329b232c7a9a2b7626f66231ac6af967c995
+21cfde18e4a6e16229199858ce8db382c72fddfce2c9a05bf1a57e3076fe33e5
 ```
 
 > The installer is currently unsigned, so Windows SmartScreen may show “Unknown publisher”. Verify the SHA-256 above before choosing to run it. The package bundles the Python backend, reply rules, and the desktop UI; no separate Python or Node.js installation is required.

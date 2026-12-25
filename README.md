@@ -3,7 +3,7 @@
 **中文** | [English](README.en.md)
 
 [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-2563eb)](#下载安装)
-[![Preview 2](https://img.shields.io/badge/release-3.0%20Preview%202-f59e0b)](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.2)
+[![Preview 3](https://img.shields.io/badge/release-3.0%20Preview%203-f59e0b)](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.3)
 
 面向闲鱼客服场景的本地优先 AI 客服工作台：**Electron 桌面端 + FastAPI 后端 + 受控 Agent**。它把消息接入、自动回复、人工接管、护栏审计、运营学习与多模型 Agent 能力收拢到同一个桌面应用里。
 
@@ -55,14 +55,14 @@
 ## 下载安装
 
 - 发布页：[GitHub Releases](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases)
-- 当前安装包：[闲鱼客服助手 3.0 · Windows x64 桌面端安装包 · Preview 2](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.2)
+- 当前安装包：[闲小鱼-闲鱼客服助手 3.0 · Windows x64 桌面端安装包 · Preview 3](https://github.com/Whisper7081/OnlineShopAutoResponsor/releases/tag/astrbot-windows-3.0-preview.3)
 - 安装包文件：`xianyu-custom-agent-setup-0.1.0-x64.exe`（约 138 MB）
 - 系统要求：Windows 10 / 11 x64
 
 SHA-256：
 
 ```text
-cb3f075c1c1f1c44ec226e8c435c329b232c7a9a2b7626f66231ac6af967c995
+21cfde18e4a6e16229199858ce8db382c72fddfce2c9a05bf1a57e3076fe33e5
 ```
 
 > 当前安装包未配置代码签名证书，Windows SmartScreen 可能提示“未知发布者”；请先核对 SHA-256，再选择仍要运行。发布包内置 Python 后端、规则文件与新版桌面端，无需单独安装 Python 或 Node.js。
