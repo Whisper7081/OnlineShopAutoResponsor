@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -25,7 +26,9 @@ from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, extract_section
 from config import Settings
+from core.agent import AgentTrace, TraceStep, TraceStore
 from core.audit import AuditEntry, AuditSink
+from core.channel import format_umo
 from core.learning import JournalSink
 from core.notify import (
     CustomizationNotice,
@@ -157,6 +160,7 @@ class SupportAgent:
         journal: JournalSink | None = None,
         monitor: MonitorService | None = None,
         rate_limiter: SlidingWindowLimiter | None = None,
+        trace_store: TraceStore | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
@@ -176,6 +180,7 @@ class SupportAgent:
         self._rate_limiter = rate_limiter or SlidingWindowLimiter(
             settings.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
+        self._trace_store = trace_store
         self._sleep = sleep
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
@@ -194,6 +199,7 @@ class SupportAgent:
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
+        started = time.perf_counter()
         session = await self._machine.get(inbound.buyer_id)
         # 记录“该买家最近一次说话关联的商品”，供群答疑只读上下文使用（不改会话状态机）
         if self._item_tracker is not None and inbound.item_id:
@@ -245,28 +251,116 @@ class SupportAgent:
                 OutcomeStatus.CUSTOMIZATION_FORWARDED,
                 item_id=resolved_item_id,
             )
+            self._record_trace(
+                inbound,
+                started=started,
+                matched_rules=[CUSTOMIZATION_SECTION],
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="final_reply",
+                        summary="命中定制固定话术并转发人工群",
+                        ok=True,
+                    )
+                ],
+            )
             await self._notify_customization(inbound)
             return outcome
 
         try:
             raw_reply, gen_item_id = await self._generate(inbound, session)
         except LLMError as exc:
-            return await self._escalate(inbound, reason=f"llm_error:{exc}")
+            reason = f"llm_error:{exc}"
+            self._record_trace(
+                inbound,
+                started=started,
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="error",
+                        summary=f"LLM 生成失败: {type(exc).__name__}",
+                        ok=False,
+                    )
+                ],
+                escalated=True,
+                escalation_reason=reason,
+            )
+            return await self._escalate(inbound, reason=reason)
 
         final_item_id = gen_item_id or resolved_item_id
         reply, requested_images = extract_image_directives(raw_reply)
         guard = check_reply(reply, max_chars=self._settings.max_reply_chars)
         if not guard.ok:
             reason = "guard:" + ",".join(violation.value for violation in guard.violations)
+            self._record_trace(
+                inbound,
+                started=started,
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="final_reply",
+                        summary=f"候选回复未通过护栏 ({len(guard.violations)} 项违规)",
+                        ok=False,
+                    )
+                ],
+                guard_blocked=True,
+                guard_reasons=list(guard.reasons),
+                escalated=True,
+                escalation_reason=reason,
+            )
             return await self._escalate(inbound, reason=reason)
 
         # 自动回复频率上限：护栏降级话术不占额度；超限只记录消息并审计（窗口滚动后恢复）
         if not self._allow_auto_reply():
             return self._rate_limited(inbound)
         outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED, item_id=final_item_id)
+        self._record_trace(
+            inbound,
+            started=started,
+            steps=[
+                TraceStep(
+                    step=1,
+                    kind="final_reply",
+                    summary=f"自动回复已发送 ({len(reply)} 字)",
+                    ok=True,
+                )
+            ],
+        )
         if requested_images and final_item_id:
             await self._send_item_images(inbound, final_item_id, requested_images)
         return outcome
+
+    def _record_trace(
+        self,
+        inbound: InboundMessage,
+        *,
+        started: float,
+        steps: list[TraceStep],
+        matched_rules: list[str] | None = None,
+        guard_blocked: bool = False,
+        guard_reasons: list[str] | None = None,
+        escalated: bool = False,
+        escalation_reason: str = "",
+    ) -> None:
+        if self._trace_store is None:
+            return
+        try:
+            umo = format_umo("xianyu_default", "buyer", inbound.buyer_id)
+        except ValueError:
+            return
+        self._trace_store.record(
+            AgentTrace(
+                umo=umo,
+                event_id=inbound.msg_id,
+                matched_rules=matched_rules or [],
+                steps=steps,
+                guard_blocked=guard_blocked,
+                guard_reasons=guard_reasons or [],
+                escalated=escalated,
+                escalation_reason=escalation_reason,
+                total_ms=int((time.perf_counter() - started) * 1000),
+            )
+        )
 
     def _allow_auto_reply(self) -> bool:
         """尝试占用一次自动回复额度；超过上限返回 False（由调用方走 _rate_limited）。"""

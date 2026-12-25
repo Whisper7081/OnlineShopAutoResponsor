@@ -32,8 +32,8 @@
 | 阶段 | 目标 | 关键交付 | 状态 |
 |---|---|---|---|
 | **阶段 1** | 后端最小闭环 | `core/` 补 `umo`、`AdapterManager`、`UnifiedPipeline`、`AgentTool` / `AgentTrace` 协议；`agent/tooling.py` 落地受控 Tool-Calling 循环（白名单 + 最大步数 + 写工具审计），已通过 `mock` 离线测试。 | 已完成 |
-| **阶段 2** | 多平台收拢 | 将 `xianyu` / `qq` / `wecom` / `wechat` 挂入 `AdapterManager`，按 `umo` 统一路由入站与出站。 | 待开始 |
-| **阶段 3** | 桌面端对接 | 按 FastAPI `/docs` 更新共享类型，新增 Schema 驱动通用接入配置页与会话内 Agent 运行轨迹面板。 | 待开始 |
+| **阶段 2** | 多平台收拢 | `core/channel_adapters.py` 将 `xianyu` / `qq` / `wecom` / `wechat` 挂入 `AdapterManager`，并在 `main.py` 暴露 `/api/adapters/schemas`、`/api/adapters`、`/api/adapters/{id}/toggle`、`/api/sessions/{umo}/traces`。 | 已完成 |
+| **阶段 3** | 桌面端对接 | 已同步 `shared/api.ts` 与 `api/adapters.ts`，新增 Schema 驱动 `AdapterSchemaPanel`（接入设置页「通用接入」Tab）与会话内 `AgentTracePanel`（接入 `SessionDetail`），通过 `tsc`、`eslint` 与单测。 | 已完成 |
 
 ## 3. 待验证 / 遗留事项
 

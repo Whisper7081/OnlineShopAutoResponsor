@@ -493,3 +493,78 @@ export interface MonitorOverviewResponse {
   channels: ChannelMetricsView[];
   hot_items: HotItemStatView[];
 }
+
+/* ------------------------------------------------- AstrBot 控制面契约（阶段 3） */
+
+export type AdapterFieldType =
+  | 'string'
+  | 'integer'
+  | 'number'
+  | 'boolean'
+  | 'select'
+  | 'string_list';
+
+export interface AdapterFieldSchema {
+  key: string;
+  label: string;
+  field_type: AdapterFieldType;
+  default: unknown;
+  required: boolean;
+  is_secret: boolean;
+  description: string;
+  options: string[];
+}
+
+export interface AdapterHealthView {
+  instance_id: string;
+  channel: string;
+  running: boolean;
+  healthy: boolean;
+  detail: string;
+}
+
+/** GET /api/adapters */
+export interface AdaptersListResponse {
+  count: number;
+  adapters: AdapterHealthView[];
+}
+
+/** GET /api/adapters/schemas */
+export interface AdapterSchemasResponse {
+  schemas: Record<string, AdapterFieldSchema[]>;
+}
+
+/** POST /api/adapters/{instance_id}/toggle */
+export interface AdapterToggleRequest {
+  enabled: boolean;
+}
+
+export interface TraceStepView {
+  step: number;
+  kind: string;
+  tool_name: string;
+  access: string;
+  summary: string;
+  ok: boolean;
+  duration_ms: number;
+}
+
+export interface AgentTraceView {
+  ts: string;
+  umo: string;
+  event_id: string;
+  matched_rules: string[];
+  steps: TraceStepView[];
+  guard_blocked: boolean;
+  guard_reasons: string[];
+  escalated: boolean;
+  escalation_reason: string;
+  total_ms: number;
+}
+
+/** GET /api/sessions/{umo}/traces */
+export interface TracesResponse {
+  umo: string;
+  count: number;
+  traces: AgentTraceView[];
+}

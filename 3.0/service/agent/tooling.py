@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -296,7 +297,7 @@ class ControlledToolAgent:
                     kind="tool_call",
                     tool_name=call.name,
                     access=tool.spec.access.value,
-                    summary=result.summary or result.output[:60],
+                    summary=_sanitize_summary(result.summary or result.output),
                     ok=result.ok,
                     duration_ms=_elapsed_ms(step_t0),
                 )
@@ -307,7 +308,7 @@ class ControlledToolAgent:
                     umo=umo,
                     event_id=event_id,
                     tool_name=call.name,
-                    summary=result.summary or f"执行写入工具 {call.name}",
+                    summary=_sanitize_summary(result.summary or f"执行写入工具 {call.name}"),
                     result="ok" if result.ok else "error",
                 )
             if result.escalate:
@@ -370,6 +371,19 @@ class ControlledToolAgent:
                 extra={"tool": tool_name},
             )
         )
+
+
+_LONG_DIGITS_RE = re.compile(r"\b\d{11,}\b")
+_SUMMARY_MAX_CHARS = 80
+
+
+def _sanitize_summary(text: str) -> str:
+    """压平换行、截断长度，并对手机号/长数字串做掩码脱敏，防止隐私进审计与轨迹。"""
+    flat = " ".join(text.split())
+    masked = _LONG_DIGITS_RE.sub(lambda m: m.group(0)[:3] + "****" + m.group(0)[-2:], flat)
+    if len(masked) <= _SUMMARY_MAX_CHARS:
+        return masked
+    return masked[:_SUMMARY_MAX_CHARS] + "…"
 
 
 def _elapsed_ms(start: float) -> int:

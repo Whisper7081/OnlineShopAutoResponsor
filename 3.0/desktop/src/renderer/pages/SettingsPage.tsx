@@ -22,6 +22,7 @@ import {
   getWecomStatus,
   switchLlmProvider,
 } from '../api/settings';
+import AdapterSchemaPanel from '../components/AdapterSchemaPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PasswordGate from '../components/PasswordGate';
 import WechatSettingsForm, { type WechatSecretInputs } from '../components/WechatSettingsForm';
@@ -32,7 +33,7 @@ import PageHeader from '../components/ui/PageHeader';
 import { toast } from '../stores/toastStore';
 import { cn } from '../utils/format';
 
-type SettingsTab = 'llm' | 'qq' | 'wecom' | 'wechat' | 'general' | 'security';
+type SettingsTab = 'llm' | 'qq' | 'wecom' | 'wechat' | 'adapters' | 'general' | 'security';
 type SaveMode = 'save' | 'save-and-restart' | null;
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -40,6 +41,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'qq', label: 'QQ Bot 配置' },
   { id: 'wecom', label: '企业微信 Bot 配置' },
   { id: 'wechat', label: '个人微信配置' },
+  { id: 'adapters', label: '通用接入' },
   { id: 'general', label: '通用配置' },
   { id: 'security', label: '安全' },
 ];
@@ -49,6 +51,7 @@ const TAB_ICONS: Record<SettingsTab, IconName> = {
   qq: 'qq',
   wecom: 'wecom',
   wechat: 'wechat',
+  adapters: 'database',
   general: 'sliders',
   security: 'shieldLock',
 };
@@ -58,6 +61,7 @@ const TAB_ICON_COLORS: Record<SettingsTab, { idle: string; active: string }> = {
   qq: { idle: 'text-sky-500', active: 'text-sky-600' },
   wecom: { idle: 'text-blue-500', active: 'text-blue-600' },
   wechat: { idle: 'text-emerald-500', active: 'text-emerald-600' },
+  adapters: { idle: 'text-teal-500', active: 'text-teal-600' },
   general: { idle: 'text-amber-500', active: 'text-amber-600' },
   security: { idle: 'text-rose-500', active: 'text-rose-600' },
 };
@@ -908,7 +912,13 @@ export default function SettingsPage() {
             />
           )}
 
-          {activeTab === 'general' && (
+          {activeTab === 'adapters' && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
+          <AdapterSchemaPanel />
+        </section>
+      )}
+
+      {activeTab === 'general' && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <label className="block text-xs text-slate-600">

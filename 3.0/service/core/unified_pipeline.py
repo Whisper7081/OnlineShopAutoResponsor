@@ -206,10 +206,24 @@ class UnifiedPipeline:
 
         if status in (UnifiedStatus.ESCALATED, UnifiedStatus.GUARD_BLOCKED):
             if self._on_escalate is not None:
-                await self._on_escalate(event, reason or "escalated")
+                try:
+                    await self._on_escalate(event, reason or "escalated")
+                except Exception as exc:
+                    self._write_audit(
+                        event="pipeline.escalate_error",
+                        umo=umo,
+                        event_id=event.event_id,
+                        summary=f"捞人通知异常（不阻断兜底回复）: {exc.__class__.__name__}",
+                        result="error",
+                    )
 
-        # 5. 发送 + 审计 + 轨迹落盘
-        await self._adapters.send_by_umo(umo, outbound)
+        # 5. 发送 + 审计 + 轨迹落盘（先落轨迹或异常时也落轨迹，便于排障）
+        try:
+            await self._adapters.send_by_umo(umo, outbound)
+        except Exception:
+            if self._traces is not None:
+                self._traces.record(trace)
+            raise
         if self._traces is not None:
             self._traces.record(trace)
         self._write_audit(

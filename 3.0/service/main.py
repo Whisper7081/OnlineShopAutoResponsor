@@ -33,7 +33,10 @@ from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, load_reply_rules
 from alerts import AlertItem, AlertKind, build_alerts
 from config import ConfigError, Settings, get_settings
+from core.adapters import AdapterManager, AdapterNotConfiguredError, AdapterNotFoundError
+from core.agent import InMemoryTraceStore, TraceStore
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from core.channel_adapters import build_default_adapter_manager
 from core.notify import CompositeNotifier, Notifier, ReplyReporter
 from core.reply_report import ReplyReportAggregator
 from items_kb import (
@@ -124,6 +127,33 @@ class HealthResponse(BaseModel):
     wecom_configured: bool = False
     wechat_configured: bool = False
     learning_enabled: bool = False
+
+
+class AdapterHealthView(BaseModel):
+    instance_id: str
+    channel: str
+    running: bool
+    healthy: bool
+    detail: str = ""
+
+
+class AdaptersListResponse(BaseModel):
+    count: int
+    adapters: list[AdapterHealthView] = Field(default_factory=list)
+
+
+class AdapterSchemasResponse(BaseModel):
+    schemas: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+
+
+class AdapterToggleRequest(BaseModel):
+    enabled: bool
+
+
+class TracesResponse(BaseModel):
+    umo: str
+    count: int
+    traces: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChannelStatus(BaseModel):
@@ -876,6 +906,8 @@ def create_app(
         rate_limiter = SlidingWindowLimiter(
             resolved.auto_reply_rate_limit_per_minute, window_seconds=60.0
         )
+        trace_store = InMemoryTraceStore()
+        app.state.trace_store = trace_store
         app.state.agent = SupportAgent(
             settings=resolved,
             channel=chat_channel,
@@ -892,6 +924,7 @@ def create_app(
             journal=recorder,
             monitor=monitor_service,
             rate_limiter=rate_limiter,
+            trace_store=trace_store,
         )
         # 入站消息流 -> 管线；worker 在后台常驻，单条失败不影响后续
         app.state.worker_task = InboundWorker(
@@ -924,6 +957,26 @@ def create_app(
             qq_ws_task = qq_ws_worker.start()
         if wecom_runtime is not None:
             await wecom_runtime.start()
+
+        async def _xianyu_send(target_id: str, text: str, _target_type: str) -> None:
+            await chat_channel.send_to(target_id, text)
+
+        adapter_manager = build_default_adapter_manager(
+            audit=audit,
+            xianyu_backend=resolved.xianyu_backend,
+            xianyu_send=_xianyu_send,
+            qq_configured=qq_runtime is not None,
+            wecom_configured=wecom_runtime is not None,
+            wechat_configured=wechat_runtime is not None,
+        )
+        await adapter_manager.start_adapter("xianyu_default", record_audit=False)
+        if qq_runtime is not None:
+            await adapter_manager.start_adapter("qq_default", record_audit=False)
+        if wecom_runtime is not None:
+            await adapter_manager.start_adapter("wecom_default", record_audit=False)
+        if wechat_runtime is not None:
+            await adapter_manager.start_adapter("wechat_default", record_audit=False)
+        app.state.adapter_manager = adapter_manager
         try:
             yield
         finally:
@@ -948,6 +1001,7 @@ def create_app(
                 await qq_runtime.aclose()
             if wecom_runtime is not None:
                 await wecom_runtime.aclose()
+            await adapter_manager.stop_all(record_audit=False)
             if wechat_runtime is not None:
                 await wechat_runtime.aclose()
             if isinstance(reply_reporter, ReplyReportAggregator):
@@ -2124,6 +2178,68 @@ def create_app(
                 )
                 for item in entries
             ],
+        )
+
+    # ------------------------------------------------- AstrBot 控制面契约（阶段 2）
+    def _adapter_manager(request: Request) -> AdapterManager:
+        mgr = getattr(request.app.state, "adapter_manager", None)
+        if not isinstance(mgr, AdapterManager):
+            raise HTTPException(status_code=503, detail="AdapterManager 未初始化")
+        return mgr
+
+    def _trace_store(request: Request) -> TraceStore:
+        store = getattr(request.app.state, "trace_store", None)
+        if store is None:
+            raise HTTPException(status_code=503, detail="TraceStore 未初始化")
+        return cast(TraceStore, store)
+
+    @app.get("/api/adapters/schemas")
+    async def list_adapter_schemas(request: Request) -> AdapterSchemasResponse:
+        mgr = _adapter_manager(request)
+        return AdapterSchemasResponse(schemas=mgr.config_schemas())
+
+    @app.get("/api/adapters")
+    async def list_adapters(request: Request) -> AdaptersListResponse:
+        mgr = _adapter_manager(request)
+        report = mgr.health_report()
+        return AdaptersListResponse(
+            count=len(report),
+            adapters=[AdapterHealthView(**item.to_dict()) for item in report],
+        )
+
+    @app.post("/api/adapters/{instance_id}/toggle")
+    async def toggle_adapter(
+        instance_id: str,
+        body: AdapterToggleRequest,
+        request: Request,
+    ) -> AdapterHealthView:
+        mgr = _adapter_manager(request)
+        try:
+            if body.enabled:
+                await mgr.start_adapter(instance_id)
+            else:
+                await mgr.stop_adapter(instance_id)
+        except AdapterNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AdapterNotConfiguredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        adapter = mgr.get(instance_id)
+        assert adapter is not None
+        return AdapterHealthView(**adapter.health().to_dict())
+
+    @app.get("/api/sessions/{umo}/traces")
+    async def get_session_traces(
+        umo: str,
+        request: Request,
+        limit: int = 50,
+    ) -> TracesResponse:
+        store = _trace_store(request)
+        clamped = max(1, min(limit, 200))
+        items = store.list_by_umo(umo, limit=clamped)
+        return TracesResponse(
+            umo=umo,
+            count=len(items),
+            traces=[item.to_dict() for item in items],
         )
 
     return app

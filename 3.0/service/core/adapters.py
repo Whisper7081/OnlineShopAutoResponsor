@@ -14,6 +14,7 @@ from core.channel import parse_umo
 __all__ = [
     "AdapterHealth",
     "AdapterManager",
+    "AdapterNotConfiguredError",
     "AdapterNotFoundError",
     "AdapterSendError",
     "ChannelAdapter",
@@ -29,6 +30,10 @@ class AdapterNotFoundError(KeyError):
 
 class AdapterSendError(RuntimeError):
     """适配器实例未运行或发送失败。"""
+
+
+class AdapterNotConfiguredError(AdapterSendError):
+    """适配器尚未完成必要凭据/目标配置，禁止启动。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,37 +128,39 @@ class AdapterManager:
     def list_ids(self) -> list[str]:
         return list(self._adapters.keys())
 
-    async def start_adapter(self, instance_id: str) -> None:
+    async def start_adapter(self, instance_id: str, *, record_audit: bool = True) -> None:
         adapter = self._require(instance_id)
         if instance_id in self._running:
             return
         await adapter.start()
         self._running.add(instance_id)
-        self._write_audit(
-            event="adapter.start",
-            target=instance_id,
-            summary=f"启动实例 {instance_id} ({adapter.channel})",
-        )
+        if record_audit:
+            self._write_audit(
+                event="adapter.start",
+                target=instance_id,
+                summary=f"启动实例 {instance_id} ({adapter.channel})",
+            )
 
-    async def stop_adapter(self, instance_id: str) -> None:
+    async def stop_adapter(self, instance_id: str, *, record_audit: bool = True) -> None:
         adapter = self._require(instance_id)
         if instance_id not in self._running:
             return
         await adapter.stop()
         self._running.discard(instance_id)
-        self._write_audit(
-            event="adapter.stop",
-            target=instance_id,
-            summary=f"停止实例 {instance_id} ({adapter.channel})",
-        )
+        if record_audit:
+            self._write_audit(
+                event="adapter.stop",
+                target=instance_id,
+                summary=f"停止实例 {instance_id} ({adapter.channel})",
+            )
 
-    async def start_all(self) -> None:
+    async def start_all(self, *, record_audit: bool = True) -> None:
         for inst in list(self._adapters.keys()):
-            await self.start_adapter(inst)
+            await self.start_adapter(inst, record_audit=record_audit)
 
-    async def stop_all(self) -> None:
+    async def stop_all(self, *, record_audit: bool = True) -> None:
         for inst in list(self._running):
-            await self.stop_adapter(inst)
+            await self.stop_adapter(inst, record_audit=record_audit)
 
     def health_report(self) -> list[AdapterHealth]:
         return [adapter.health() for adapter in self._adapters.values()]

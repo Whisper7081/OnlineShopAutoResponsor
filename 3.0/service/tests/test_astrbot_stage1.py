@@ -360,3 +360,67 @@ async def test_unified_pipeline_enforces_order_and_guard() -> None:
     # 4. 重复 event_id 幂等丢弃
     out_dup = await pipeline.handle(buyer_ev)
     assert out_dup.status is UnifiedStatus.DUPLICATE
+
+
+@pytest.mark.asyncio
+async def test_tool_summary_redacts_phone_and_escalate_error_is_isolated() -> None:
+    audit = InMemoryAuditLog()
+    traces = InMemoryTraceStore()
+    mgr = AdapterManager(audit=audit)
+    adapter = MockAdapter("xianyu_shop1", "xianyu")
+    mgr.register(adapter)
+    await mgr.start_adapter("xianyu_shop1")
+
+    async def _note(_args: Mapping[str, Any], _umo: str, _buyer: str) -> ToolResult:
+        return ToolResult(ok=True, output="买家电话 13812345678\n要求加急")
+
+    write_tool = FunctionTool(
+        ToolSpec(name="save_customer_note", description="记备注", access=ToolAccess.WRITE),
+        _note,
+    )
+    model = FakeToolModel(
+        [
+            ModelStepDecision(tool_call=ToolCall(name="save_customer_note", arguments={})),
+            ModelStepDecision(reply="给您最低价包邮！"),
+        ]
+    )
+    agent = ControlledToolAgent(
+        model=model,
+        base_system_prompt="[客服规则]",
+        tools=(write_tool,),
+        audit=audit,
+    )
+
+    async def _broken_escalate(_ev: ChannelEvent, _reason: str) -> None:
+        raise RuntimeError("notify down")
+
+    pipeline = UnifiedPipeline(
+        adapters=mgr,
+        agent=agent,
+        guard_check=check_reply,
+        audit=audit,
+        traces=traces,
+        on_escalate=_broken_escalate,
+    )
+    ev = ChannelEvent(
+        channel="xianyu",
+        event_id="e-redact-1",
+        conversation_id="b-redact",
+        sender_id="b-redact",
+        text="联系我",
+        is_group=False,
+        instance_id="xianyu_shop1",
+    )
+    out = await pipeline.handle(ev)
+    # 即使捞人通知异常，兜底话术仍必须成功发回并落轨迹 + 写错误审计
+    assert out.status is UnifiedStatus.GUARD_BLOCKED
+    assert adapter.sent == [("buyer", "b-redact", "稍等，我帮您确认一下")]
+    assert "pipeline.escalate_error" in audit.events()
+
+    recorded = traces.list_by_umo("xianyu_shop1:buyer:b-redact")
+    assert len(recorded) == 1
+    tool_step = recorded[0].steps[0]
+    assert "13812345678" not in tool_step.summary
+    assert "138****78" in tool_step.summary
+    for entry in audit.read_all():
+        assert "13812345678" not in entry.summary
