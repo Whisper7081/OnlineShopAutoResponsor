@@ -55,6 +55,7 @@ function createAPI(statusValue: AuthStatus): DesktopAPI {
       read: vi.fn(),
       save: vi.fn(),
       testQq: vi.fn(),
+      fetchProviderModels: vi.fn(),
       setAdapterField: vi.fn(),
     },
     xianyu: { openLogin: vi.fn() },

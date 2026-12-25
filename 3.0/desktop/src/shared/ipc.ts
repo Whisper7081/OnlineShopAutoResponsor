@@ -4,6 +4,8 @@ import type {
   AuthStatus,
   ConfigSavePayload,
   ConfigSnapshot,
+  FetchProviderModelsRequest,
+  ProviderModelsResult,
   TestQqRequest,
   TestQqResult,
 } from './config';
@@ -34,6 +36,7 @@ export const IPC_CHANNELS = {
   configRead: 'config:read',
   configSave: 'config:save',
   configTestQq: 'config:test-qq',
+  configFetchProviderModels: 'config:fetch-provider-models',
   configSetAdapterField: 'config:set-adapter-field',
   // 闲鱼内置扫码窗口自动抓取 Cookie（Cookie 不经过渲染进程）
   xianyuOpenLogin: 'xianyu:open-login',
@@ -57,6 +60,7 @@ export const INVOKE_CHANNELS = [
   IPC_CHANNELS.configRead,
   IPC_CHANNELS.configSave,
   IPC_CHANNELS.configTestQq,
+  IPC_CHANNELS.configFetchProviderModels,
   IPC_CHANNELS.configSetAdapterField,
   IPC_CHANNELS.xianyuOpenLogin,
 ] as const;
@@ -152,6 +156,11 @@ export interface DesktopAPI {
     read(token: string): Promise<IpcResult<ConfigSnapshot>>;
     save(token: string, payload: ConfigSavePayload): Promise<IpcResult<ConfigSnapshot>>;
     testQq(token: string, request?: TestQqRequest): Promise<IpcResult<TestQqResult>>;
+    /** 使用草稿 Key 或主进程 safeStorage 中已保存的 Key 请求供应商 /models，只返回模型名 */
+    fetchProviderModels(
+      token: string,
+      request: FetchProviderModelsRequest,
+    ): Promise<IpcResult<ProviderModelsResult>>;
     setAdapterField(
       token: string,
       instanceId: string,

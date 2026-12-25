@@ -78,6 +78,7 @@ function createDesktopAPI(
       read,
       save: vi.fn(),
       testQq: vi.fn(),
+      fetchProviderModels: vi.fn(),
       setAdapterField: saveField,
     },
     xianyu: { openLogin: vi.fn() },

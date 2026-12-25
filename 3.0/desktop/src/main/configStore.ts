@@ -311,6 +311,20 @@ export class ConfigStore {
   }
 
   /**
+   * 仅主进程内部使用（代取供应商 /models 列表）：
+   * 优先返回该 api_key_env 的独立密钥，否则回退单供应商 LLM_API_KEY；绝不返回给渲染进程。
+   */
+  getProviderApiKey(envName: string): string {
+    const secrets = this.readSecretsSafe();
+    const name = envName.trim();
+    if (name) {
+      const providerKey = secrets.llmProviderKeys?.[name]?.trim();
+      if (providerKey) return providerKey;
+    }
+    return secrets.llmApiKey?.trim() ?? '';
+  }
+
+  /**
    * 构造注入给 Python 子进程的环境变量（AGENTS.md §12）：
    * 只在内存中传递，不写 `.env`；空路径不覆盖打包态默认路径。
    */

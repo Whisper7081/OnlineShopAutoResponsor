@@ -445,4 +445,23 @@ describe('ConfigStore', () => {
       answerHash: 'salt:new-answer-hash',
     });
   });
+
+  it('获取供应商模型时优先使用对应独立 API Key，否则回退单供应商 LLM_API_KEY', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const providersJson = JSON.stringify([
+      { name: 'deepseek', base_url: 'https://a.test/v1', model: 'm1', api_key_env: 'DS_KEY' },
+    ]);
+    store.save({
+      config: { llmProvidersJson: providersJson },
+      secrets: {
+        llmApiKey: 'single-fallback-key',
+        llmProviderKeys: { DS_KEY: 'provider-specific-key' },
+      },
+    });
+
+    expect(store.getProviderApiKey('DS_KEY')).toBe('provider-specific-key');
+    expect(store.getProviderApiKey('OTHER_KEY')).toBe('single-fallback-key');
+    expect(store.getProviderApiKey('')).toBe('single-fallback-key');
+    expect(store.getProviderApiKey('  DS_KEY  ')).toBe('provider-specific-key');
+  });
 });

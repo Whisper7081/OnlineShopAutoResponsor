@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  FetchProviderModelsRequest,
+  ProviderModelsResult,
+} from '../../shared/config';
 import LlmProvidersEditor from './LlmProvidersEditor';
 
 const INITIAL = JSON.stringify([
@@ -17,7 +21,13 @@ const INITIAL = JSON.stringify([
   },
 ]);
 
-function Harness({ initial = INITIAL }: { initial?: string }) {
+function Harness({
+  initial = INITIAL,
+  onFetchModels,
+}: {
+  initial?: string;
+  onFetchModels?: (request: FetchProviderModelsRequest) => Promise<ProviderModelsResult>;
+}) {
   const [value, setValue] = useState(initial);
   const [keys, setKeys] = useState<Record<string, string>>({});
   return (
@@ -30,6 +40,7 @@ function Harness({ initial = INITIAL }: { initial?: string }) {
           setKeys((prev) => ({ ...prev, [envName]: next }))
         }
         configuredKeys={{ DS_KEY: true }}
+        onFetchModels={onFetchModels}
       />
       <output data-testid="raw-json">{value}</output>
       <output data-testid="key-draft">{keys.DS_KEY ?? ''}</output>
@@ -139,5 +150,59 @@ describe('LlmProvidersEditor', () => {
       Record<string, unknown>
     >;
     expect(after[0].extra_body).toEqual({ thinking: { type: 'disabled' } });
+  });
+
+  it('点击获取模型会请求供应商 /models，并从返回列表选择模型回填配置', async () => {
+    const onFetchModels = vi.fn<
+      (request: FetchProviderModelsRequest) => Promise<ProviderModelsResult>
+    >(async () => ({
+      ok: true,
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      message: '已获取 2 个模型',
+    }));
+    const user = userEvent.setup();
+    render(<Harness onFetchModels={onFetchModels} />);
+
+    const card = screen.getByRole('region', { name: '供应商 deepseek' });
+    await user.type(within(card).getByLabelText(/DS_KEY 独立 API Key/), 'sk-draft');
+    await user.click(within(card).getByRole('button', { name: '获取模型' }));
+
+    expect(onFetchModels).toHaveBeenCalledWith({
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKeyEnv: 'DS_KEY',
+      apiKey: 'sk-draft',
+    });
+    expect(await within(card).findByText(/已获取 2 个模型/)).toBeInTheDocument();
+    const select = within(card).getByLabelText('选择 deepseek 的模型');
+    expect(select).toHaveValue('');
+    expect(within(select).getByRole('option', { name: 'deepseek-reasoner' })).toBeInTheDocument();
+
+    await user.selectOptions(select, 'deepseek-reasoner');
+    const edited = JSON.parse(screen.getByTestId('raw-json').textContent ?? '') as Array<
+      Record<string, unknown>
+    >;
+    expect(edited[0].model).toBe('deepseek-reasoner');
+    expect(screen.getByTestId('raw-json')).not.toHaveTextContent('sk-draft');
+    expect(screen.getByTestId('key-draft')).toHaveTextContent('sk-draft');
+  });
+
+  it('新增供应商后未填 API 地址时提示先填写，不发起模型获取请求', async () => {
+    const onFetchModels = vi.fn<
+      (request: FetchProviderModelsRequest) => Promise<ProviderModelsResult>
+    >();
+    const user = userEvent.setup();
+    render(<Harness initial="" onFetchModels={onFetchModels} />);
+
+    await user.click(screen.getByRole('button', { name: '新增供应商' }));
+    const card = await screen.findByRole('region', { name: '供应商 provider-1' });
+    await user.click(within(card).getByRole('button', { name: '获取模型' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent('请先填写 API 地址');
+    expect(onFetchModels).not.toHaveBeenCalled();
+  });
+
+  it('未提供获取模型回调时按钮禁用，不回退到渲染层直连', () => {
+    render(<Harness />);
+    const card = screen.getByRole('region', { name: '供应商 deepseek' });
+    expect(within(card).getByRole('button', { name: '获取模型' })).toBeDisabled();
   });
 });

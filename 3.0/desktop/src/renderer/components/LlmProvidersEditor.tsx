@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import type {
+  FetchProviderModelsRequest,
+  ProviderModelsResult,
+} from '../../shared/config';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
@@ -42,6 +46,15 @@ interface LlmProvidersEditorProps {
   providerKeysInput: Record<string, string>;
   onProviderKeyChange?: (envName: string, value: string) => void;
   configuredKeys?: Record<string, boolean>;
+  /** 通过主进程向供应商请求 /models；未提供时“获取模型”按钮禁用 */
+  onFetchModels?: (request: FetchProviderModelsRequest) => Promise<ProviderModelsResult>;
+}
+
+interface ModelLookupState {
+  loading: boolean;
+  models: string[];
+  message: string | null;
+  error: string | null;
 }
 
 function parseProviderDrafts(raw: string): ParseResult {
@@ -168,12 +181,14 @@ export default function LlmProvidersEditor({
   providerKeysInput,
   onProviderKeyChange,
   configuredKeys,
+  onFetchModels,
 }: LlmProvidersEditorProps) {
   const initial = parseProviderDrafts(value);
   const [cards, setCards] = useState<ProviderDraft[]>(initial.drafts);
   const [rawDraft, setRawDraft] = useState(value);
   const [rawError, setRawError] = useState<string | null>(initial.error);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [modelLookups, setModelLookups] = useState<Record<number, ModelLookupState>>({});
   const lastEmitted = useRef(value);
 
   useEffect(() => {
@@ -183,6 +198,7 @@ export default function LlmProvidersEditor({
     const parsed = parseProviderDrafts(value);
     if (parsed.ok) {
       setCards(parsed.drafts);
+      setModelLookups({});
       setRawError(null);
       setCardError(null);
     } else {
@@ -208,6 +224,72 @@ export default function LlmProvidersEditor({
     emitCards(cards.map((card, i) => (i === index ? { ...card, ...patch } : card)));
   };
 
+  const setLookup = (index: number, next: ModelLookupState | null): void => {
+    setModelLookups((prev) => {
+      if (next === null) {
+        const copy = { ...prev };
+        delete copy[index];
+        return copy;
+      }
+      return { ...prev, [index]: next };
+    });
+  };
+
+  const handleFetchModels = async (index: number): Promise<void> => {
+    const card = cards[index];
+    if (!card || !onFetchModels) return;
+    const baseUrl = card.base_url.trim();
+    const envName = card.api_key_env.trim();
+    if (!baseUrl) {
+      setLookup(index, {
+        loading: false,
+        models: [],
+        message: null,
+        error: '请先填写 API 地址（base_url）',
+      });
+      return;
+    }
+    if (envName && !ENV_NAME.test(envName)) {
+      setLookup(index, {
+        loading: false,
+        models: [],
+        message: null,
+        error: '请先填写合法的 api_key_env（大写字母开头），或清空后使用已保存的默认 API Key',
+      });
+      return;
+    }
+    const draftKey = envName ? (providerKeysInput[envName] ?? '').trim() : '';
+    const request: FetchProviderModelsRequest = { baseUrl };
+    if (envName) request.apiKeyEnv = envName;
+    if (draftKey) request.apiKey = draftKey;
+    setLookup(index, { loading: true, models: [], message: null, error: null });
+    try {
+      const result = await onFetchModels(request);
+      if (!result.ok) {
+        setLookup(index, {
+          loading: false,
+          models: [],
+          message: null,
+          error: result.message ?? '获取模型失败，请检查 API 地址或密钥',
+        });
+        return;
+      }
+      setLookup(index, {
+        loading: false,
+        models: result.models,
+        message: `已获取 ${result.models.length} 个模型，可在下方列表选择`,
+        error: null,
+      });
+    } catch {
+      setLookup(index, {
+        loading: false,
+        models: [],
+        message: null,
+        error: '获取模型失败，请稍后重试',
+      });
+    }
+  };
+
   const handleRawChange = (next: string): void => {
     setRawDraft(next);
     lastEmitted.current = next;
@@ -215,6 +297,7 @@ export default function LlmProvidersEditor({
     const parsed = parseProviderDrafts(next);
     if (parsed.ok) {
       setCards(parsed.drafts);
+      setModelLookups({});
       setRawError(null);
       setCardError(null);
     } else {
@@ -226,6 +309,7 @@ export default function LlmProvidersEditor({
     const used = new Set(cards.map((card) => card.name.trim()));
     let suffix = cards.length + 1;
     while (used.has(`provider-${suffix}`)) suffix += 1;
+    setModelLookups({});
     emitCards([
       ...cards,
       {
@@ -243,6 +327,7 @@ export default function LlmProvidersEditor({
   };
 
   const removeProvider = (index: number): void => {
+    setModelLookups({});
     emitCards(cards.filter((_, i) => i !== index));
   };
 
@@ -295,6 +380,9 @@ export default function LlmProvidersEditor({
         {cards.map((card, index) => {
           const envName = card.api_key_env.trim();
           const envValid = ENV_NAME.test(envName);
+          const lookup = modelLookups[index];
+          const availableModels = lookup?.models ?? [];
+          const modelInList = availableModels.includes(card.model);
           return (
             <section
               key={index}
@@ -342,14 +430,71 @@ export default function LlmProvidersEditor({
                     onChange={(event) => updateCard(index, { base_url: event.target.value })}
                   />
                 </label>
-                <label className="block text-xs text-slate-600">
-                  模型（model）
-                  <input
-                    className="input input-sm mt-1"
-                    value={card.model}
-                    onChange={(event) => updateCard(index, { model: event.target.value })}
-                  />
-                </label>
+                <div className="min-w-0">
+                  <div className="flex items-end gap-2">
+                    <label className="block min-w-0 flex-1 text-xs text-slate-600">
+                      模型（model）
+                      <input
+                        className="input input-sm mt-1 w-full"
+                        value={card.model}
+                        onChange={(event) => updateCard(index, { model: event.target.value })}
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="shrink-0"
+                      loading={Boolean(lookup?.loading)}
+                      disabled={!onFetchModels}
+                      title={
+                        onFetchModels
+                          ? '通过供应商的 /models 接口自动获取可用模型'
+                          : '当前环境不支持自动获取模型'
+                      }
+                      onClick={() => void handleFetchModels(index)}
+                    >
+                      {lookup?.loading ? '获取中…' : '获取模型'}
+                    </Button>
+                  </div>
+                  {availableModels.length > 0 && (
+                    <div className="mt-1.5">
+                      <select
+                        aria-label={`选择 ${card.name || `供应商 ${index + 1}`} 的模型`}
+                        className="input input-sm bg-white"
+                        value={modelInList ? card.model : ''}
+                        onChange={(event) => {
+                          if (event.target.value) {
+                            updateCard(index, { model: event.target.value });
+                          }
+                        }}
+                      >
+                        <option value="" disabled>
+                          {modelInList ? `当前模型：${card.model}` : '请选择模型'}
+                        </option>
+                        {availableModels.map((model) => (
+                          <option key={model} value={model}>
+                            {model}
+                          </option>
+                        ))}
+                      </select>
+                      {!modelInList && card.model.trim() && (
+                        <p className="mt-1 text-[11px] leading-relaxed text-amber-700">
+                          当前填写的模型不在返回列表中，可继续手动填写或从列表选择。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {lookup?.message && (
+                    <p className="mt-1 text-[11px] leading-relaxed text-emerald-700">
+                      {lookup.message}
+                    </p>
+                  )}
+                  {lookup?.error && (
+                    <p role="alert" className="mt-1 text-[11px] leading-relaxed text-rose-700">
+                      {lookup.error}
+                    </p>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block text-xs text-slate-600">
                     优先级（priority）

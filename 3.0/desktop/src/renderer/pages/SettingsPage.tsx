@@ -7,6 +7,8 @@ import type {
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
+  type FetchProviderModelsRequest,
+  type ProviderModelsResult,
   type SecretStatus,
   type SessionBackendOption,
   type XianyuBackendOption,
@@ -173,6 +175,22 @@ export default function SettingsPage() {
       void lock();
     }
   }, [api, session, lock]);
+
+  const handleFetchProviderModels = useCallback(
+    async (request: FetchProviderModelsRequest): Promise<ProviderModelsResult> => {
+      if (!api || !session) {
+        return { ok: false, models: [], message: '登录会话不可用，请重新验证身份' };
+      }
+      const result = await api.config.fetchProviderModels(session.token, request);
+      if (result.ok) return result.data;
+      if (result.code === 'unauthorized') {
+        void lock();
+        return { ok: false, models: [], message: '登录已失效，请重新验证身份' };
+      }
+      return { ok: false, models: [], message: ipcErrorMessage(result.code) };
+    },
+    [api, session, lock],
+  );
 
   // 解锁后加载配置与后端状态
   useEffect(() => {
@@ -508,6 +526,7 @@ export default function SettingsPage() {
                     setLlmProviderKeysInput((prev) => ({ ...prev, [envName]: value }))
                   }
                   configuredKeys={secrets.llmProviderKeysConfigured}
+                  onFetchModels={handleFetchProviderModels}
                 />
               </div>
 

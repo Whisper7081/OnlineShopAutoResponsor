@@ -100,6 +100,7 @@ describe('AgentWorkbenchPage', () => {
         })),
         save: vi.fn(),
         testQq: vi.fn(),
+        fetchProviderModels: vi.fn(),
         setAdapterField: vi.fn(),
       },
       backend: { restart: vi.fn(), getStatus: vi.fn(), openLog: vi.fn(), onStatusChange: vi.fn() },

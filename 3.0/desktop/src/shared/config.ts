@@ -271,3 +271,17 @@ export interface TestQqResult {
   connected: boolean;
   message: string;
 }
+
+/** 主进程代为请求供应商 /models 的输入；apiKey 仅用于本次请求，不落盘 */
+export interface FetchProviderModelsRequest {
+  baseUrl: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+}
+
+/** 自动获取供应商模型列表的结果；错误信息不含 API Key */
+export interface ProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  message?: string;
+}

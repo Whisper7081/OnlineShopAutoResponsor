@@ -98,6 +98,10 @@ function createDesktopMock(): DesktopAPI {
         ok: true as const,
         data: { connected: true, message: '连接正常' },
       })),
+      fetchProviderModels: vi.fn(async () => ({
+        ok: true as const,
+        data: { ok: false, models: [], message: '未配置' },
+      })),
       setAdapterField: vi.fn(async () => ({
         ok: true as const,
         data: { ok: true, message: '已保存，重启后端后生效', restartRequired: true },
@@ -376,6 +380,61 @@ describe('SettingsPage & PasswordGate', () => {
       '我最喜欢的城市？',
       '杭州',
     );
+  });
+
+  it('LLM 供应商卡片可经主进程获取模型并用返回列表回填', async () => {
+    vi.mocked(api.config.read).mockResolvedValue({
+      ok: true as const,
+      data: {
+        config: {
+          ...DEFAULT_APP_CONFIG,
+          llmProvidersJson: JSON.stringify([
+            {
+              name: 'deepseek',
+              base_url: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+              priority: 1,
+              api_key_env: 'DS_KEY',
+            },
+          ]),
+        },
+        secrets: {
+          llmApiKeyConfigured: false,
+          qqBotSecretConfigured: false,
+          wecomBotSecretConfigured: false,
+          wecomWebhookUrlConfigured: false,
+          wecomCallbackTokenConfigured: false,
+          wecomCallbackEncodingAesKeyConfigured: false,
+          wechatNotifyTargetsConfigured: false,
+          wechatAdminUserIdsConfigured: false,
+          embeddingApiKeyConfigured: false,
+          llmProviderKeysConfigured: { DS_KEY: true },
+        },
+      },
+    });
+    vi.mocked(api.config.fetchProviderModels).mockResolvedValue({
+      ok: true as const,
+      data: {
+        ok: true,
+        models: ['deepseek-chat', 'deepseek-reasoner'],
+        message: '已获取 2 个模型',
+      },
+    });
+
+    renderSettings();
+    await userEvent.type(await screen.findByLabelText('管理密码'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: '进入' }));
+    await screen.findByText('系统设置');
+
+    const card = await screen.findByRole('region', { name: '供应商 deepseek' });
+    await userEvent.click(within(card).getByRole('button', { name: '获取模型' }));
+    expect(api.config.fetchProviderModels).toHaveBeenCalledWith('tok-verify', {
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKeyEnv: 'DS_KEY',
+    });
+    const select = await within(card).findByLabelText('选择 deepseek 的模型');
+    await userEvent.selectOptions(select, 'deepseek-reasoner');
+    expect(select).toHaveValue('deepseek-reasoner');
   });
 
   it('Agent 与扩展页提交能力开关、Embedding 密钥及 MCP 鉴权头，保存后清空密钥输入', async () => {

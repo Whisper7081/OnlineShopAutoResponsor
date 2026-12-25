@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import type { XianyuLoginResponse } from '../shared/api';
+import type { FetchProviderModelsRequest } from '../shared/config';
 import { IPC_CHANNELS, type BackendStatus, type IpcResult } from '../shared/ipc';
 import { saveAdapterField } from './adapterFieldSave';
 import { AuthManager } from './auth';
@@ -12,6 +13,7 @@ import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
 import { createNodeBackendDeps } from './nodeProcess';
 import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
 import { testQqConnection } from './qqTest';
+import { fetchProviderModels } from './providerModels';
 import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
 import { extractXianyuCookieString } from './xianyuCookies';
 
@@ -235,6 +237,23 @@ async function bootstrap(): Promise<void> {
       { authorized: auth.validateToken(token), instanceId, fieldKey, value },
     );
 
+  const fetchModelsForProvider = async (
+    token: string,
+    request: FetchProviderModelsRequest,
+  ) => {
+    if (!auth.validateToken(token)) {
+      return { ok: false as const, code: 'unauthorized' as const };
+    }
+    const draftKey = request.apiKey?.trim() ?? '';
+    const apiKey = draftKey || configStore.getProviderApiKey(request.apiKeyEnv ?? '');
+    const result = await fetchProviderModels({
+      baseUrl: request.baseUrl,
+      apiKey,
+      apiKeyEnv: request.apiKeyEnv,
+    });
+    return { ok: true as const, data: result };
+  };
+
   registerIpcHandlers(
     ipcMain,
     {
@@ -257,6 +276,8 @@ async function bootstrap(): Promise<void> {
         auth.setRecovery(token, recoveryQuestion, recoveryAnswer),
       [IPC_CHANNELS.configSetAdapterField]: async (token, instanceId, fieldKey, value) =>
         setAdapterField(token, instanceId, fieldKey, value),
+      [IPC_CHANNELS.configFetchProviderModels]: async (token, request) =>
+        fetchModelsForProvider(token, request),
       [IPC_CHANNELS.authChangePassword]: async (token, currentPassword, newPassword) =>
         auth.changePassword(token, currentPassword, newPassword),
       [IPC_CHANNELS.authLogout]: async (token) => {

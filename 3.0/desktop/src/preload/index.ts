@@ -5,6 +5,8 @@ import type {
   AuthStatus,
   ConfigSavePayload,
   ConfigSnapshot,
+  FetchProviderModelsRequest,
+  ProviderModelsResult,
   TestQqRequest,
   TestQqResult,
 } from '../shared/config';
@@ -84,6 +86,12 @@ const desktopAPI: DesktopAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.configTestQq, token, request) as Promise<
         IpcResult<TestQqResult>
       >,
+    fetchProviderModels: (token: string, request: FetchProviderModelsRequest) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.configFetchProviderModels,
+        token,
+        request,
+      ) as Promise<IpcResult<ProviderModelsResult>>,
     setAdapterField: (token: string, instanceId: string, fieldKey: string, value: string) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.configSetAdapterField,

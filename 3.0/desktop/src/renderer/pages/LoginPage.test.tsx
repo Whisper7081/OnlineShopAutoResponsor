@@ -148,6 +148,7 @@ describe('LoginPage', () => {
         read: vi.fn(),
         save: vi.fn(),
         testQq: vi.fn(),
+        fetchProviderModels: vi.fn(),
         setAdapterField: vi.fn(),
       },
       xianyu: { openLogin },

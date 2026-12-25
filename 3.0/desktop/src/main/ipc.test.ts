@@ -38,6 +38,10 @@ function makeHandlers(overrides: Partial<IpcHandlers> = {}): IpcHandlers {
     [IPC_CHANNELS.configRead]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configSave]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.configTestQq]: vi.fn(async () => ({ ok: true as const, data: {} })),
+    [IPC_CHANNELS.configFetchProviderModels]: vi.fn(async () => ({
+      ok: true as const,
+      data: {},
+    })),
     [IPC_CHANNELS.configSetAdapterField]: vi.fn(async () => ({ ok: true as const, data: {} })),
     [IPC_CHANNELS.xianyuOpenLogin]: vi.fn(async () => ({ ok: true as const, data: {} })),
     ...overrides,
@@ -141,6 +145,40 @@ describe('registerIpcHandlers', () => {
       'XIANYU_BACKEND',
       'pyxianyu',
     );
+  });
+
+  it('校验获取供应商模型列表的入参并拒绝超长或类型错误的字段', async () => {
+    const { ipc, registered } = createFakeIpc();
+    const handlers = makeHandlers();
+    registerIpcHandlers(ipc, handlers, makeTrustedSenderCheck(undefined));
+    const event = { senderFrame: { url: 'app://desktop/index.html' } };
+    const listener = registered.get(IPC_CHANNELS.configFetchProviderModels)!;
+
+    expect(await listener(event, 'tok')).toEqual({ ok: false, code: 'invalid_args' });
+    expect(await listener(event, 'tok', { baseUrl: 123 })).toEqual({
+      ok: false,
+      code: 'invalid_args',
+    });
+    expect(
+      await listener(event, 'tok', { baseUrl: 'https://api.example.com/v1', apiKey: 123 }),
+    ).toEqual({ ok: false, code: 'invalid_args' });
+    expect(
+      await listener(event, 'tok', { baseUrl: 'x'.repeat(2049) }),
+    ).toEqual({ ok: false, code: 'invalid_args' });
+    expect(handlers[IPC_CHANNELS.configFetchProviderModels]).not.toHaveBeenCalled();
+
+    expect(
+      await listener(event, 'tok', {
+        baseUrl: 'https://api.example.com/v1',
+        apiKeyEnv: 'DS_KEY',
+        apiKey: 'sk-draft',
+      }),
+    ).toEqual({ ok: true, data: {} });
+    expect(handlers[IPC_CHANNELS.configFetchProviderModels]).toHaveBeenCalledWith('tok', {
+      baseUrl: 'https://api.example.com/v1',
+      apiKeyEnv: 'DS_KEY',
+      apiKey: 'sk-draft',
+    });
   });
 });
 

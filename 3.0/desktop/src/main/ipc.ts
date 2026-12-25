@@ -1,4 +1,8 @@
-import type { ConfigSavePayload, TestQqRequest } from '../shared/config';
+import type {
+  ConfigSavePayload,
+  FetchProviderModelsRequest,
+  TestQqRequest,
+} from '../shared/config';
 import { INVOKE_CHANNELS, IPC_CHANNELS, type InvokeChannel, type IpcResult } from '../shared/ipc';
 import { ConfigValidationError, StorageUnavailableError } from './configStore';
 
@@ -51,6 +55,10 @@ export interface IpcHandlers {
   [IPC_CHANNELS.configTestQq]: (
     token: string,
     request?: TestQqRequest,
+  ) => Promise<IpcResult<unknown>>;
+  [IPC_CHANNELS.configFetchProviderModels]: (
+    token: string,
+    request: FetchProviderModelsRequest,
   ) => Promise<IpcResult<unknown>>;
   [IPC_CHANNELS.configSetAdapterField]: (
     token: string,
@@ -163,6 +171,21 @@ async function dispatch(
         return { ok: false, code: 'invalid_args' };
       }
       return handlers[channel](args[0], args[1] as TestQqRequest | undefined);
+    }
+
+    case IPC_CHANNELS.configFetchProviderModels: {
+      if (args.length !== 2 || !isString(args[0], 256) || !isPlainObject(args[1])) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      const raw = args[1];
+      if (
+        !isString(raw.baseUrl, 2048) ||
+        (raw.apiKeyEnv !== undefined && !isString(raw.apiKeyEnv, 256)) ||
+        (raw.apiKey !== undefined && !isString(raw.apiKey, 4096))
+      ) {
+        return { ok: false, code: 'invalid_args' };
+      }
+      return handlers[channel](args[0], raw as unknown as FetchProviderModelsRequest);
     }
 
     case IPC_CHANNELS.configSetAdapterField:
