@@ -47,11 +47,16 @@ class InboundMessage:
     received_at: datetime = field(default_factory=_now)
 
     @property
+    def has_customization_keyword(self) -> bool:
+        """文本是否显式提及“定制”关键词。"""
+        return any(keyword in self.text for keyword in CUSTOMIZATION_KEYWORDS)
+
+    @property
     def wants_customization(self) -> bool:
         """发送图片（或其它附件）或提及“定制”即视为定制意图。"""
         if self.image_urls or self.has_attachment:
             return True
-        return any(keyword in self.text for keyword in CUSTOMIZATION_KEYWORDS)
+        return self.has_customization_keyword
 
 
 class MessageKind(StrEnum):

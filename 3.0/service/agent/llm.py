@@ -29,6 +29,7 @@ __all__ = [
     "RawToolCall",
     "ToolCapableLLMClient",
     "ToolCompletion",
+    "format_turn_message",
 ]
 
 _MAX_ATTEMPTS = 3
@@ -55,6 +56,20 @@ class ChatTurn:
 
     role: Literal["user", "assistant"]
     content: str
+    image_urls: tuple[str, ...] = ()
+
+
+def format_turn_message(turn: ChatTurn) -> dict[str, Any]:
+    """将 `ChatTurn` 转为 OpenAI Chat Completions 消息；带图时自动输出 Vision content 块。"""
+    urls = tuple(u.strip() for u in turn.image_urls if u.strip())
+    if not urls:
+        return {"role": turn.role, "content": turn.content}
+    blocks: list[dict[str, Any]] = [
+        {"type": "text", "text": turn.content or "请查看买家发送的图片。"}
+    ]
+    for url in urls:
+        blocks.append({"type": "image_url", "image_url": {"url": url}})
+    return {"role": turn.role, "content": blocks}
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,8 +146,8 @@ class HttpLLMClient:
         if not system.strip():
             raise LLMError("system prompt 不能为空")
 
-        messages: list[dict[str, str]] = [{"role": "system", "content": system}]
-        messages.extend({"role": turn.role, "content": turn.content} for turn in turns)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        messages.extend(format_turn_message(turn) for turn in turns)
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,

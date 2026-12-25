@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agent.context import redact
+from agent.rag import HybridRetriever, RagDocument
 from agent.rules import ReplyRules, _split_sections
 from agent.tooling import FunctionTool, make_takeover_tool
 from core.agent import AgentTool, ToolAccess, ToolResult, ToolSpec
@@ -37,12 +38,33 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _build_item_knowledge_tool(items_kb: ItemKnowledgeStore | None) -> FunctionTool:
+def _format_item_record(rec: Any) -> str:
+    parts = [
+        f"商品ID: {rec.item_id}",
+        f"标题: {rec.title or '未提供'}",
+        f"价格: {rec.price or '未提供'}",
+        f"成色: {rec.condition or '未提供'}",
+        f"描述: {rec.description or '未提供'}",
+        f"补充说明: {rec.notes or '未提供'}",
+    ]
+    if rec.attributes:
+        attrs = "；".join(f"{k}={v}" for k, v in rec.attributes.items())
+        parts.append(f"属性: {attrs}")
+    return "\n".join(parts)
+
+
+def _build_item_knowledge_tool(
+    items_kb: ItemKnowledgeStore | None,
+    retriever: HybridRetriever | None = None,
+) -> FunctionTool:
+    active_retriever = retriever or HybridRetriever()
+
     async def _run(args: Mapping[str, Any], _umo: str, _buyer_id: str) -> ToolResult:
         if items_kb is None:
             return ToolResult(ok=False, output="商品资料库未启用", summary="知识库未启用")
         item_id = str(args.get("item_id") or "").strip()
-        if not item_id:
+        query = str(args.get("query") or "").strip()
+        if not item_id and not query:
             items = items_kb.list_items()[:10]
             if not items:
                 return ToolResult(ok=True, output="当前商品资料库为空", summary="知识库为空")
@@ -55,36 +77,66 @@ def _build_item_knowledge_tool(items_kb: ItemKnowledgeStore | None) -> FunctionT
                 output="商品目录（前 10 条）：\n" + "\n".join(lines),
                 summary=f"列出 {len(items)} 个商品目录",
             )
-        rec = items_kb.get_item(item_id)
-        if rec is None:
+        if item_id:
+            rec = items_kb.get_item(item_id)
+            if rec is None:
+                return ToolResult(
+                    ok=True,
+                    output=f"未找到商品 {item_id} 的本地资料，禁止编造商品属性或价格。",
+                    summary=f"未找到商品 {item_id}",
+                )
             return ToolResult(
                 ok=True,
-                output=f"未找到商品 {item_id} 的本地资料，禁止编造商品属性或价格。",
-                summary=f"未找到商品 {item_id}",
+                output=_format_item_record(rec),
+                summary=f"命中商品 {rec.item_id}",
             )
-        parts = [
-            f"商品ID: {rec.item_id}",
-            f"标题: {rec.title or '未提供'}",
-            f"价格: {rec.price or '未提供'}",
-            f"成色: {rec.condition or '未提供'}",
-            f"描述: {rec.description or '未提供'}",
-            f"补充说明: {rec.notes or '未提供'}",
+        all_items = items_kb.list_items()
+        if not all_items:
+            return ToolResult(ok=True, output="当前商品资料库为空", summary="知识库为空")
+        by_id = {it.item_id: it for it in all_items}
+        docs = [
+            RagDocument(
+                doc_id=it.item_id,
+                title=it.title or it.item_id,
+                content="\n".join(
+                    [
+                        " ".join(it.aliases),
+                        it.description,
+                        it.notes,
+                        "；".join(f"{k}={v}" for k, v in it.attributes.items()),
+                    ]
+                ),
+            )
+            for it in all_items
         ]
-        if rec.attributes:
-            attrs = "；".join(f"{k}={v}" for k, v in rec.attributes.items())
-            parts.append(f"属性: {attrs}")
+        hits = await active_retriever.search(query, docs, top_k=3)
+        if not hits:
+            return ToolResult(
+                ok=True,
+                output=f"未检索到与 {query!r} 相关的商品资料，禁止编造商品属性或价格。",
+                summary="未命中商品",
+            )
+        rendered = "\n\n".join(
+            _format_item_record(by_id[h.doc.doc_id]) for h in hits
+        )
         return ToolResult(
             ok=True,
-            output="\n".join(parts),
-            summary=f"命中商品 {rec.item_id}",
+            output=rendered,
+            summary=f"RAG 命中 {len(hits)} 个商品 ({hits[0].doc.doc_id})",
         )
 
     return FunctionTool(
         spec=ToolSpec(
             name="get_item_knowledge",
-            description="只读查询本地商品知识库（标题、价格、属性、说明）；留空返回目录",
+            description=(
+                "只读查询本地商品知识库（支持按 item_id 精确查询或 query 模糊检索；"
+                "留空返回目录）"
+            ),
             access=ToolAccess.READ,
-            parameters={"item_id": {"type": "string", "description": "商品 ID，可留空"}},
+            parameters={
+                "item_id": {"type": "string", "description": "商品 ID，可留空"},
+                "query": {"type": "string", "description": "按标题/别名/补充说明检索关键词"},
+            },
         ),
         handler=_run,
     )
@@ -132,9 +184,14 @@ def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> Function
     )
 
 
-def _build_search_rules_tool(get_rules: Callable[[], ReplyRules]) -> FunctionTool:
+def _build_search_rules_tool(
+    get_rules: Callable[[], ReplyRules],
+    retriever: HybridRetriever | None = None,
+) -> FunctionTool:
+    active_retriever = retriever or HybridRetriever()
+
     async def _run(args: Mapping[str, Any], _umo: str, _buyer_id: str) -> ToolResult:
-        query = str(args.get("query") or "").strip().lower()
+        query = str(args.get("query") or "").strip()
         rules = get_rules()
         sections = _split_sections(rules.text)
         if not query:
@@ -144,31 +201,32 @@ def _build_search_rules_tool(get_rules: Callable[[], ReplyRules]) -> FunctionToo
                 output="规则章节目录：" + "、".join(titles),
                 summary=f"返回 {len(titles)} 个规则章节",
             )
-        tokens = [t for t in query.split() if t]
-        matched: list[tuple[str, str]] = []
-        for title, body in sections:
-            haystack = f"{title}\n{body}".lower()
-            if all(tok in haystack for tok in tokens) or query in haystack:
-                matched.append((title, body))
-        if not matched:
+        docs = [
+            RagDocument(doc_id=f"rule-{idx}", title=title, content=body)
+            for idx, (title, body) in enumerate(sections)
+        ]
+        hits = await active_retriever.search(query, docs, top_k=3)
+        if not hits:
             return ToolResult(
                 ok=True,
                 output=f"未在回复规则中检索到与 {query!r} 相关的条款。",
                 summary="未命中规则条款",
             )
-        rendered = "\n\n".join(f"## {title}\n{body}" for title, body in matched[:3])
+        rendered = "\n\n".join(f"## {h.doc.title}\n{h.doc.content}" for h in hits)
         return ToolResult(
             ok=True,
             output=rendered,
-            summary=f"命中 {len(matched)} 条规则 ({matched[0][0]})",
+            summary=f"命中 {len(hits)} 条规则 ({hits[0].doc.title})",
         )
 
     return FunctionTool(
         spec=ToolSpec(
             name="search_reply_rules",
-            description="只读检索 agent/reply-rules.md 中的相关客服条款",
+            description="只读检索 agent/reply-rules.md 中的相关客服条款（BM25/混合 RAG）",
             access=ToolAccess.READ,
-            parameters={"query": {"type": "string", "description": "关键词，留空返回全部章节目录"}},
+            parameters={
+                "query": {"type": "string", "description": "关键词或口语问法，留空返回章节目录"}
+            },
         ),
         handler=_run,
     )
@@ -326,8 +384,11 @@ def build_builtin_tools(
     learning_store: LearningStore | None = None,
     notifier: Notifier | None = None,
     on_order_draft: OrderDraftSink | None = None,
+    retriever: HybridRetriever | None = None,
 ) -> tuple[AgentTool, ...]:
     """构建标准 6 个白名单工具（3 只读 + 3 写入/协作）。"""
+
+    active_retriever = retriever or HybridRetriever()
 
     async def _on_takeover(umo: str, buyer_id: str, reason: str) -> None:
         await machine.pause(buyer_id, reason=f"tool_takeover:{reason}", actor="agent")
@@ -347,9 +408,9 @@ def build_builtin_tools(
                 pass
 
     return (
-        _build_item_knowledge_tool(items_kb),
+        _build_item_knowledge_tool(items_kb, retriever=active_retriever),
         _build_buyer_context_tool(buyer_context),
-        _build_search_rules_tool(get_rules),
+        _build_search_rules_tool(get_rules, retriever=active_retriever),
         _build_save_customer_note_tool(learning_store),
         _build_extract_order_draft_tool(learning_store, on_draft=on_order_draft),
         make_takeover_tool(_on_takeover),

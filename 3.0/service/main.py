@@ -37,7 +37,10 @@ from agent.guard import check_reply
 from agent.intent import LLMIntentParser
 from agent.llm import HttpLLMClient, LLMClient
 from agent.llm_tool_model import LLMClientToolModel, SingleTurnAgentRunner
+from agent.mcp_client import McpToolRegistry, load_mcp_server_specs
+from agent.persona import PersonaRegistry, load_persona_specs
 from agent.providers import ProviderRegistry, ProviderSpec, load_provider_specs
+from agent.rag import HttpEmbeddingClient, HybridRetriever
 from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, load_reply_rules
 from agent.tooling import ControlledToolAgent
@@ -165,6 +168,40 @@ class TracesResponse(BaseModel):
     umo: str
     count: int
     traces: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class McpToolView(BaseModel):
+    name: str
+    raw_name: str
+    access: str
+    description: str = ""
+
+
+class McpServerStatusView(BaseModel):
+    name: str
+    transport: str
+    connected: bool
+    tool_count: int
+    tools: list[McpToolView] = Field(default_factory=list)
+    last_error: str | None = None
+
+
+class McpToolsResponse(BaseModel):
+    server_count: int
+    tool_count: int
+    servers: list[McpServerStatusView] = Field(default_factory=list)
+
+
+class PersonaView(BaseModel):
+    persona_id: str
+    name: str
+    umo_prefixes: list[str] = Field(default_factory=list)
+    has_appendix: bool = False
+
+
+class PersonasResponse(BaseModel):
+    count: int
+    personas: list[PersonaView] = Field(default_factory=list)
 
 
 class ChannelStatus(BaseModel):
@@ -414,6 +451,7 @@ class ProviderStatusView(BaseModel):
     active: bool
     failures: int
     last_error: str | None = None
+    roles: list[str] = Field(default_factory=list)
 
 
 class ProvidersResponse(BaseModel):
@@ -738,6 +776,7 @@ def _providers_view(registry: ProviderRegistry) -> ProvidersResponse:
                 active=status.active,
                 failures=status.failures,
                 last_error=status.last_error,
+                roles=list(status.roles),
             )
             for status in registry.status()
         ],
@@ -784,9 +823,19 @@ def create_app(
             )
             llm_client = registry
 
+        fast_llm: LLMClient = (
+            registry.for_role("chat_fast") if registry is not None else llm_client
+        )
+        agent_llm: LLMClient = (
+            registry.for_role("chat_agent") if registry is not None else llm_client
+        )
+        vision_llm: LLMClient | None = (
+            registry.for_role("vision") if registry is not None else None
+        )
+
         # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
         intent_parser = (
-            LLMIntentParser(llm_client)
+            LLMIntentParser(fast_llm)
             if resolved.qq_nl_enabled or resolved.wecom_nl_enabled
             else None
         )
@@ -804,7 +853,7 @@ def create_app(
         # 群内 LLM 问答（仅 QQ_CHAT_ENABLED=true 时构造；只回答，不碰买家会话）
         chat_responder = (
             GroupChatResponder(
-                llm=llm_client,
+                llm=fast_llm,
                 rules=rules,
                 max_chars=resolved.qq_chat_max_chars,
                 context_provider=context_provider,
@@ -823,7 +872,7 @@ def create_app(
         )
         recorder = LearningRecorder(learning_store)
         summarizer = DailySummarizer(
-            llm=llm_client,
+            llm=fast_llm,
             store=learning_store,
             playbook=playbook,
             audit=audit,
@@ -939,6 +988,30 @@ def create_app(
         )
         trace_store = JsonlTraceStore(resolved.trace_log_path)
         app.state.trace_store = trace_store
+        mcp_specs = load_mcp_server_specs(resolved.mcp_servers_json)
+        mcp_registry = McpToolRegistry(mcp_specs, audit=audit)
+        if mcp_specs:
+            await mcp_registry.connect_all()
+        app.state.mcp_registry = mcp_registry
+        persona_registry = PersonaRegistry(
+            load_persona_specs(resolved.agent_personas_json)
+        )
+        app.state.persona_registry = persona_registry
+        embed_client: HttpEmbeddingClient | None = None
+        if resolved.embedding_model.strip():
+            embed_key = (
+                resolved.embedding_api_key
+                if resolved.embedding_api_key.get_secret_value().strip()
+                else resolved.llm_api_key
+            )
+            embed_base = resolved.embedding_base_url.strip() or resolved.llm_base_url
+            embed_client = HttpEmbeddingClient(
+                api_key=embed_key,
+                base_url=embed_base,
+                model=resolved.embedding_model,
+            )
+        rag_retriever = HybridRetriever(embedder=embed_client)
+        app.state.rag_retriever = rag_retriever
         tool_agent: ControlledToolAgent | None = None
         if resolved.agent_tool_calling_enabled:
             buyer_ctx_provider = SessionContextProvider(
@@ -953,13 +1026,15 @@ def create_app(
                 buyer_context=buyer_ctx_provider,
                 learning_store=learning_store,
                 notifier=combined_notifier,
+                retriever=rag_retriever,
             )
             tool_agent = ControlledToolAgent(
-                model=LLMClientToolModel(llm_client),
+                model=LLMClientToolModel(agent_llm),
                 base_system_prompt=build_system_prompt(rules),
-                tools=builtin_tools,
+                tools=(*builtin_tools, *mcp_registry.tools()),
                 audit=audit,
                 max_steps=max(1, resolved.agent_tool_max_steps),
+                persona_registry=persona_registry,
             )
         app.state.tool_agent = tool_agent
         app.state.agent = SupportAgent(
@@ -968,7 +1043,7 @@ def create_app(
             store=session_store,
             machine=machine,
             rules=rules,
-            llm=llm_client,
+            llm=fast_llm,
             audit=audit,
             notifier=combined_notifier,
             reporter=reply_reporter,
@@ -980,6 +1055,8 @@ def create_app(
             rate_limiter=rate_limiter,
             trace_store=trace_store,
             tool_agent=tool_agent,
+            persona_registry=persona_registry,
+            vision_llm=vision_llm,
         )
         # 入站消息流 -> 管线；统一由 AdapterManager 启停（单条失败不影响后续）
         xianyu_slot = BackgroundTaskSlot(
@@ -1079,6 +1156,7 @@ def create_app(
             else SingleTurnAgentRunner(
                 llm=llm_client,
                 base_system_prompt=build_system_prompt(rules),
+                persona_registry=persona_registry,
             )
         )
         unified_pipeline = UnifiedPipeline(
@@ -1108,6 +1186,9 @@ def create_app(
                 await wechat_runtime.aclose()
             if isinstance(reply_reporter, ReplyReportAggregator):
                 await reply_reporter.aclose()
+            await mcp_registry.aclose()
+            if embed_client is not None:
+                await embed_client.aclose()
             aclose = getattr(llm_client, "aclose", None)
             if callable(aclose):
                 await aclose()
@@ -2370,6 +2451,44 @@ def create_app(
             umo=umo,
             count=len(items),
             traces=[item.to_dict() for item in items],
+        )
+
+    @app.get("/api/mcp/tools")
+    async def list_mcp_tools(request: Request) -> McpToolsResponse:
+        registry = cast(
+            McpToolRegistry | None, getattr(request.app.state, "mcp_registry", None)
+        )
+        if registry is None:
+            return McpToolsResponse(server_count=0, tool_count=0, servers=[])
+        statuses = registry.status()
+        servers = [
+            McpServerStatusView(
+                name=str(item["name"]),
+                transport=str(item["transport"]),
+                connected=bool(item["connected"]),
+                tool_count=int(item["tool_count"]),
+                tools=[McpToolView(**t) for t in item["tools"]],
+                last_error=item["last_error"],
+            )
+            for item in statuses
+        ]
+        return McpToolsResponse(
+            server_count=len(servers),
+            tool_count=sum(s.tool_count for s in servers),
+            servers=servers,
+        )
+
+    @app.get("/api/personas")
+    async def list_personas(request: Request) -> PersonasResponse:
+        registry = cast(
+            PersonaRegistry | None, getattr(request.app.state, "persona_registry", None)
+        )
+        if registry is None:
+            return PersonasResponse(count=0, personas=[])
+        items = registry.list_personas()
+        return PersonasResponse(
+            count=len(items),
+            personas=[PersonaView(**item) for item in items],
         )
 
     return app

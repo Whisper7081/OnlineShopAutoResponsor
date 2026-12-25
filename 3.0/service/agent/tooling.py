@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from agent.persona import PersonaRegistry
 from core.agent import (
     AgentResult,
     AgentTool,
@@ -152,6 +153,7 @@ class ControlledToolAgent:
         audit: AuditSink | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
         escalation_reply: str = DEFAULT_ESCALATION_REPLY,
+        persona_registry: PersonaRegistry | None = None,
     ) -> None:
         if not base_system_prompt.strip():
             raise ValueError("base_system_prompt 不能为空（必须注入 reply-rules.md 底座）")
@@ -163,6 +165,7 @@ class ControlledToolAgent:
         self._audit = audit
         self._max_steps = max_steps
         self._escalation_reply = escalation_reply
+        self._persona_registry = persona_registry
 
     @property
     def whitelist_names(self) -> tuple[str, ...]:
@@ -183,14 +186,24 @@ class ControlledToolAgent:
         user_text: str,
         history: tuple[tuple[str, str], ...] = (),
         item_context: str = "",
+        image_urls: tuple[str, ...] = (),
     ) -> AgentResult:
         started = time.perf_counter()
         trace = AgentTrace(umo=umo, event_id=event_id)
-        system = self._compose_system_prompt(item_context)
+        system = self._compose_system_prompt(item_context, umo=umo)
         messages: list[dict[str, Any]] = [
             {"role": role, "content": content} for role, content in history
         ]
-        messages.append({"role": "user", "content": user_text})
+        clean_urls = tuple(u.strip() for u in image_urls if u.strip())
+        if clean_urls:
+            blocks: list[dict[str, Any]] = [
+                {"type": "text", "text": user_text or "请查看买家发送的图片。"}
+            ]
+            for url in clean_urls:
+                blocks.append({"type": "image_url", "image_url": {"url": url}})
+            messages.append({"role": "user", "content": blocks})
+        else:
+            messages.append({"role": "user", "content": user_text})
         tool_specs = tuple(tool.spec for tool in self._tools.values())
 
         for step in range(1, self._max_steps + 1):
@@ -446,11 +459,14 @@ class ControlledToolAgent:
         )
         return self._escalate(trace, reason="max_steps_exceeded", started=started)
 
-    def _compose_system_prompt(self, item_context: str) -> str:
+    def _compose_system_prompt(self, item_context: str, *, umo: str = "") -> str:
+        base = self._base_system_prompt
+        if self._persona_registry is not None and umo:
+            base = self._persona_registry.compose_system_prompt(base, umo=umo)
         ctx = item_context.strip()
         if not ctx:
-            return self._base_system_prompt
-        return f"{self._base_system_prompt}\n\n{ctx}"
+            return base
+        return f"{base}\n\n{ctx}"
 
     def _escalate(self, trace: AgentTrace, *, reason: str, started: float) -> AgentResult:
         trace.escalated = True

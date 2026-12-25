@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from agent.llm import ChatTurn, LLMClient, LLMError, LLMToolsUnsupportedError
+from agent.persona import PersonaRegistry
 from agent.tooling import DEFAULT_ESCALATION_REPLY, ModelStepDecision
 from core.agent import AgentResult, AgentTrace, ToolCall, ToolSpec, TraceStep
 
@@ -74,7 +75,26 @@ def _to_chat_turns(messages: Sequence[Mapping[str, Any]]) -> list[ChatTurn]:
     for msg in messages:
         role = str(msg.get("role", "user"))
         raw_content = msg.get("content")
-        content = "" if raw_content is None else str(raw_content)
+        image_urls: list[str] = []
+        if isinstance(raw_content, list):
+            text_parts: list[str] = []
+            for block in raw_content:
+                if not isinstance(block, Mapping):
+                    continue
+                btype = block.get("type")
+                if btype == "text":
+                    txt = str(block.get("text") or "").strip()
+                    if txt:
+                        text_parts.append(txt)
+                elif btype == "image_url":
+                    img_obj = block.get("image_url")
+                    if isinstance(img_obj, Mapping):
+                        url = str(img_obj.get("url") or "").strip()
+                        if url:
+                            image_urls.append(url)
+            content = "\n".join(text_parts)
+        else:
+            content = "" if raw_content is None else str(raw_content)
         if role == "assistant":
             tool_calls = msg.get("tool_calls")
             if not content and isinstance(tool_calls, list) and tool_calls:
@@ -88,7 +108,9 @@ def _to_chat_turns(messages: Sequence[Mapping[str, Any]]) -> list[ChatTurn]:
         elif role == "tool":
             turns.append(ChatTurn(role="user", content=f"[工具返回]\n{content}"))
         else:
-            turns.append(ChatTurn(role="user", content=content))
+            turns.append(
+                ChatTurn(role="user", content=content, image_urls=tuple(image_urls))
+            )
     return turns
 
 
@@ -229,12 +251,14 @@ class SingleTurnAgentRunner:
         llm: LLMClient,
         base_system_prompt: str,
         escalation_reply: str = DEFAULT_ESCALATION_REPLY,
+        persona_registry: PersonaRegistry | None = None,
     ) -> None:
         if not base_system_prompt.strip():
             raise ValueError("base_system_prompt 不能为空（必须注入 reply-rules.md 底座）")
         self._llm = llm
         self._base_system_prompt = base_system_prompt
         self._escalation_reply = escalation_reply
+        self._persona_registry = persona_registry
 
     def replace_base_system_prompt(self, base_system_prompt: str) -> None:
         """热重载 reply-rules.md 时同步更新底座 system prompt。"""
@@ -251,16 +275,20 @@ class SingleTurnAgentRunner:
         user_text: str,
         history: tuple[tuple[str, str], ...] = (),
         item_context: str = "",
+        image_urls: tuple[str, ...] = (),
     ) -> AgentResult:
         started = time.perf_counter()
         trace = AgentTrace(umo=umo, event_id=event_id)
         ctx = item_context.strip()
-        system = f"{self._base_system_prompt}\n\n{ctx}" if ctx else self._base_system_prompt
+        base = self._base_system_prompt
+        if self._persona_registry is not None and umo:
+            base = self._persona_registry.compose_system_prompt(base, umo=umo)
+        system = f"{base}\n\n{ctx}" if ctx else base
         turns = [
             ChatTurn(role="user" if r == "user" else "assistant", content=c)
             for r, c in history
         ]
-        turns.append(ChatTurn(role="user", content=user_text))
+        turns.append(ChatTurn(role="user", content=user_text, image_urls=tuple(image_urls)))
         try:
             reply = (await self._llm.complete(system=system, turns=turns)).strip()
         except Exception as exc:

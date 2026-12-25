@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 def format_umo(instance_id: str, target_type: str, target_id: str) -> str:
@@ -99,6 +99,66 @@ class ChannelEvent:
     @property
     def image_attachments(self) -> tuple[ChannelAttachment, ...]:
         return tuple(a for a in self.attachments if a.content_type.startswith("image/"))
+
+
+@dataclass(frozen=True, slots=True)
+class MessageSegment:
+    """多模态消息链中的单个片段（文本或图片）。"""
+
+    kind: Literal["text", "image"]
+    text: str = ""
+    image_id: str = ""
+    image_url: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MessageChain:
+    """轻量跨渠道多模态消息链。"""
+
+    segments: tuple[MessageSegment, ...] = ()
+
+    @classmethod
+    def from_text(cls, text: str) -> MessageChain:
+        cleaned = text.strip()
+        if not cleaned:
+            return cls(segments=())
+        return cls(segments=(MessageSegment(kind="text", text=cleaned),))
+
+    def plain_text(self) -> str:
+        return "\n".join(
+            seg.text.strip()
+            for seg in self.segments
+            if seg.kind == "text" and seg.text.strip()
+        )
+
+    def image_ids(self) -> tuple[str, ...]:
+        return tuple(
+            seg.image_id
+            for seg in self.segments
+            if seg.kind == "image" and seg.image_id
+        )
+
+    def image_urls(self) -> tuple[str, ...]:
+        return tuple(
+            seg.image_url
+            for seg in self.segments
+            if seg.kind == "image" and seg.image_url
+        )
+
+    def split_text_chunks(self, *, max_chunks: int = 3) -> tuple[str, ...]:
+        """按换行将纯文本拆分为最多 `max_chunks` 段，超出部分合并到最后一段。"""
+        text = self.plain_text()
+        if not text:
+            return ()
+        limit = max(1, max_chunks)
+        parts = [line.strip() for line in text.splitlines() if line.strip()]
+        if not parts:
+            return ()
+        if len(parts) <= limit:
+            return tuple(parts)
+        head = parts[: limit - 1]
+        tail = "\n".join(parts[limit - 1 :])
+        return (*head, tail)
 
 
 @dataclass(frozen=True, slots=True)

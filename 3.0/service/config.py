@@ -183,6 +183,14 @@ class Settings(BaseSettings):
     # 默认关闭，保持既有单轮生成链路；开启后由 ControlledToolAgent + 6 个白名单工具驱动
     agent_tool_calling_enabled: bool = False
     agent_tool_max_steps: int = 4
+    # 受控 MCP Server 列表（JSON 数组）；留空表示关闭
+    mcp_servers_json: str = ""
+    # 按 UMO 前缀绑定的场景人设列表（JSON 数组）；留空使用内置默认人设
+    agent_personas_json: str = ""
+    # 可选 Embedding 服务（留空时 RAG 使用零依赖纯中文 BM25）
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_base_url: str = ""
+    embedding_model: str = ""
 
     # ---- 拟人化节奏 ----
     # 发送前按字符数模拟“打字时间”，避免秒回被识别为机器人；关闭即不等待。
@@ -190,6 +198,10 @@ class Settings(BaseSettings):
     humanlike_ms_per_char: int = 40
     humanlike_min_delay_ms: int = 400
     humanlike_max_delay_ms: int = 4000
+    # 拟人分段发送（开启后按换行拆分为最多 3 段依次发出）
+    humanlike_split_reply_enabled: bool = False
+    # 视觉理解灰度开关（开启后纯图片入站交由 VLM/Agent 看图决策，不再一刀切走定制固定话术）
+    vision_understanding_enabled: bool = False
 
     # ---- 闲鱼登录态 ----
     # 仅用于按保存时间估算「预计过期时间」，不是平台权威值；0 = 不估算。

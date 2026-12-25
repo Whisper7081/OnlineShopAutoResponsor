@@ -285,4 +285,5 @@ class AgentRunner(Protocol):
         user_text: str,
         history: tuple[tuple[str, str], ...] = (),
         item_context: str = "",
+        image_urls: tuple[str, ...] = (),
     ) -> AgentResult: ...
