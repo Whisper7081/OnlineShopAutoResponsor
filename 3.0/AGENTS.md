@@ -1,24 +1,32 @@
 # AGENTS.md — 3.0 协作规则
 
-3.0 是当前唯一开发工作区，由 2.0 的非 Markdown 文件建立。`1.0/` 与 `2.0/` 是只读版本，禁止编辑、删除或把其运行产物混入 3.0。
+`3.0/` 是当前唯一活跃开发工作区。`1.0/` 与 `2.0/` 为只读快照，禁止编辑、删除或混用其配置、依赖与构建产物。完整总规则见根目录 [`../AGENTS.md`](../AGENTS.md)。
 
-## 凭据与安全
+## 1. 凭据与安全红线
 
-- 禁止把 Cookie、AppSecret、AppID、API Key、token、二维码或个人信息写入代码、日志、审计、提交内容或明文配置。
-- 禁止修改 `.env`；后端只从环境变量读取配置，桌面端敏感配置使用 Electron `safeStorage`。
-- 渲染进程不得访问文件系统、系统钥匙串、环境变量或 Node API；保持 `contextIsolation: true`、`nodeIntegration: false`。
+- 禁止将 Cookie、AppSecret、AppID、API Key、token、webhook URL、二维码或个人信息写入代码、日志、审计、提交内容或明文配置。
+- 禁止修改 `.env`；后端只从环境变量读取配置，桌面端敏感字段仅走 Electron `safeStorage`。
+- 渲染进程严禁访问文件系统、系统钥匙串、环境变量或 Node API；保持 `contextIsolation: true`、`nodeIntegration: false`。
+- 不编造商品、订单、物流、销售额等业务数据。
 
-## 架构与接口
+## 2. 架构与接口约束
 
-- 适配层不得直接依赖 `service/agent/`，跨层能力走 `service/core/` 协议与依赖注入。
-- 先实现并验证 FastAPI 后端契约，再更新桌面端共享类型和调用方；不得调用未登记或伪造接口。
-- 所有消息写操作经过适配层，记录审计并处理幂等、限流、超时和重试。
-- 允许接入个人微信号与个人微信群。个人微信桥接、协议或客户端实现必须隔离在 `3.0/service/wechat/` 或独立桥接进程，不得直接依赖 `3.0/service/agent/`；账号登录态、二维码与凭据不得写入代码、日志、审计或提交内容；联系人标识可按审计需要记录。
+- **硬边界**：适配层（`service/xianyu/`、`service/qq/`、`service/wecom/`、`service/wechat/`、`service/wechat_pc/`）**不得直接依赖 `service/agent/`**；跨层能力一律经 `service/core/` 协议与依赖注入衔接。
+- **契约先行**：先实现并验证 FastAPI 后端接口（以 `/docs` 为准），再更新桌面端共享类型与调用方；禁止调用或伪造未实现接口。
+- **消息安全铁律**：
+  - `agent/reply-rules.md` 始终作为 System Prompt 底座；
+  - 会话处于 `paused` 时**绝不自动回复**；
+  - 所有对外输出强制经过 `agent/guard.py:check_reply()`；
+  - 所有写操作必须记录审计，并处理幂等、限流、超时和重试。
+- **AstrBot 演进约束**（见 [`TECH.md`](TECH.md)）：
+  - 受控 Tool-Calling Agent 必须限定白名单工具与最大步数上限；
+  - 写入/协作工具必须写审计，`request_human_takeover(reason)` 必须触发通知并自动 `pause`；
+  - 分阶段推进，不一把梭推翻现有链路。
+- **个人微信隔离**：本机微信 4.x 客户端驱动隔离在 `service/wechat_pc/` 与 `service/wechat/` 中，严禁直接依赖 `service/agent/`；登录态与聊天隐私不得写入仓库、日志或审计。
 
-## 开发流程
+## 3. 开发与交付流程
 
-1. 修改前检查工作区和相关文档，保留他人改动。
-2. 按 [`STEP.MD`](STEP.MD) 推进微信发送板块，先后端、后桌面端、再联调。
-3. 只运行与改动相关的 lint、类型检查和测试，并如实报告结果。
-4. 每次交付追加根目录 [`../日志.md`](../日志.md)，记录模型、范围、改动、验证、遗留和提交状态。
-5. 未经维护者明确授权，不执行 git commit、push 或 Issue/PR 操作。
+1. 修改前检查 `git status` 并阅读相关文档（[`KNOWLEDGE.md`](KNOWLEDGE.md)、[`TECH.md`](TECH.md)、[`PROCESS.md`](PROCESS.md)），保留他人已有改动。
+2. 只运行与改动范围相关的检查（`ruff` / `mypy` / `pytest` 或 `pnpm lint` / `tsc` / `test`），并如实报告结果。
+3. 每次交付向根目录 [`../日志.md`](../日志.md) 追加记录（日期、类型、实际使用模型、范围、改动、验证、遗留、提交状态）。
+4. 未经维护者明确授权，不得新增/删除依赖，不得修改构建配置或执行 `git commit`、`push`、Issue/PR 操作。

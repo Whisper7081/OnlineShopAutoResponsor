@@ -18,7 +18,7 @@ service/main.py ── runtime assembly / routes / lifecycle
     ├── core/         cross-layer protocols, audit and notification interfaces
     ├── qq/           implemented official QQ Bot adapter
     ├── wecom/        implemented WeCom backend adapter
-    ├── wechat/       personal WeChat direction, HTTP bridge client and inbound command adapter
+    ├── wechat/       personal WeChat targets, notifier and inbound command adapter
     ├── wechat_pc/ local WeChat 4.x client adapter (read local DB, send via UIA/OCR)
     ├── learning/     local summaries, playbook and buyer records
     └── monitor/      alerts and read-only operational analysis
@@ -46,17 +46,16 @@ service/main.py ── runtime assembly / routes / lifecycle
 | `service/core/` | Cross-module protocols and shared infrastructure | Implemented, including shared command parsing and dispatch |
 | `service/qq/` | Official QQ Bot events, commands, WebSocket, webhook and notifications | Implemented |
 | `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
-| `service/wechat/` | Personal WeChat targets, HTTP bridge client, notifier and inbound command adapter | Implemented; outbound notifications and text commands |
-| `wechat_pc/` | Local WeChat 4.x adapter: DB polling for inbound, UIA/OCR for outbound | Implemented; real-device verification pending |
+| `service/wechat/` | Personal WeChat targets, notifier and inbound command adapter | Implemented; outbound notifications and text commands |
+| `service/wechat_pc/` | Local WeChat 4.x adapter: DB polling for inbound, UIA/OCR for outbound | Implemented; real-device verification pending |
 | `service/learning/` | Local playbook, buyer records and daily summaries | Implemented |
 | `service/monitor/` | Alerts, question aggregation and optional read-only dashboard capture | Implemented, with dashboard marked experimental |
-| `service/wecom/` | Official WeCom intelligent-bot WebSocket adapter and group-robot webhook notifications | Implemented (P1 backend) |
 
 ## Dependency rules
 
 - `desktop/` communicates with the backend through FastAPI; renderer UI cannot call platform APIs directly.
 - Platform adapters (`xianyu/`, `qq/`, `wecom/`, `wechat/`) depend on `core/`, `session/` and configuration. They must not import `agent/`.
-- Personal WeChat login state, QR image and bridge token stay in the standalone `wechat-bridge/` process or runtime environment; FastAPI only calls the localhost HTTP bridge.
+- Personal WeChat login state and chat privacy stay in the user's local WeChat 4.x client (`service/wechat_pc/` + `service/wechat/`); FastAPI never stores login credentials or QR images in the repository, logs, or audit entries.
 - Cross-layer capabilities such as notification, chat, intent parsing and buyer context are expressed as `core/` protocols; implementations are injected at runtime.
 - The pipeline depends on protocols rather than platform-specific notification implementations.
 - API schemas are defined by the running FastAPI app and exposed at `/docs`; frontend shared types follow that contract.
