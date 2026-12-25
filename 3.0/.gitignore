@@ -2,13 +2,6 @@
 __pycache__/
 *.py[cod]
 .venv/
-.venv-astrbot/
-.venv-xianyu/
-/dist/astrbot_plugin_xianyu_shop.zip
-/dist/astrbot_plugin_xianyu_shop.zip.sha256
-/dist/backend/
-/dist/backend.files.json
-/dist/backend-3.0-astrbot-win-x64*.zip*
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
