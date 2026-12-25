@@ -6,6 +6,26 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+def format_umo(instance_id: str, target_type: str, target_id: str) -> str:
+    """生成统一消息寻址 UMO：`<instance>:<target_type>:<target_id>`。"""
+    inst = instance_id.strip()
+    ttype = target_type.strip()
+    tid = target_id.strip()
+    if not inst or not ttype or not tid:
+        raise ValueError("UMO 组成部分不能为空")
+    if ":" in inst or ":" in ttype:
+        raise ValueError("instance_id 与 target_type 不能包含 ':'")
+    return f"{inst}:{ttype}:{tid}"
+
+
+def parse_umo(umo: str) -> tuple[str, str, str]:
+    """解析 UMO 为 `(instance_id, target_type, target_id)`；非法格式抛 ValueError。"""
+    parts = umo.strip().split(":", 2)
+    if len(parts) != 3 or not all(p.strip() for p in parts):
+        raise ValueError(f"非法 UMO 格式: {umo!r}")
+    return parts[0].strip(), parts[1].strip(), parts[2].strip()
+
+
 @dataclass(frozen=True, slots=True)
 class ChannelAttachment:
     url: str
@@ -57,6 +77,20 @@ class ChannelEvent:
     is_group: bool = True
     reply_token: str = ""
     raw_type: str = ""
+    instance_id: str = ""
+    target_type: str = ""
+
+    @property
+    def umo(self) -> str:
+        """统一寻址标识；未显式指定 instance_id/target_type 时按 channel/is_group 推导。"""
+        inst = self.instance_id.strip() or self.channel.strip()
+        if self.target_type.strip():
+            ttype = self.target_type.strip()
+        elif self.channel == "xianyu":
+            ttype = "buyer"
+        else:
+            ttype = "group" if self.is_group else "user"
+        return format_umo(inst, ttype, self.conversation_id)
 
     @property
     def group_openid(self) -> str:
