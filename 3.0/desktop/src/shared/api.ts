@@ -107,6 +107,7 @@ export interface ProviderStatusView {
   active: boolean;
   failures: number;
   last_error: string | null;
+  roles?: string[];
 }
 
 export interface ProvidersResponse {
@@ -567,4 +568,80 @@ export interface TracesResponse {
   umo: string;
   count: number;
   traces: AgentTraceView[];
+}
+
+/** GET /api/mcp/tools */
+export interface McpToolView {
+  name: string;
+  raw_name: string;
+  access: string;
+  description: string;
+}
+
+export interface McpServerStatusView {
+  name: string;
+  transport: string;
+  connected: boolean;
+  tool_count: number;
+  tools: McpToolView[];
+  last_error: string | null;
+}
+
+export interface McpToolsResponse {
+  server_count: number;
+  tool_count: number;
+  servers: McpServerStatusView[];
+}
+
+/** GET /api/personas */
+export interface PersonaView {
+  persona_id: string;
+  name: string;
+  umo_prefixes: string[];
+  has_appendix: boolean;
+}
+
+export interface PersonasResponse {
+  count: number;
+  personas: PersonaView[];
+}
+
+/** GET /api/plugins & POST /api/plugins/{plugin_id}/toggle */
+export interface PluginView {
+  plugin_id: string;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface PluginsResponse {
+  count: number;
+  plugins: PluginView[];
+}
+
+export interface PluginToggleRequest {
+  enabled: boolean;
+}
+
+/** GET /api/scheduler/jobs & POST /api/scheduler/jobs/{job_id}/toggle */
+export interface ScheduledJobView {
+  job_id: string;
+  name: string;
+  umo: string;
+  interval_seconds: number;
+  enabled: boolean;
+  description: string;
+  run_count: number;
+  last_run_at: string | null;
+  last_error: string | null;
+}
+
+export interface SchedulerJobsResponse {
+  count: number;
+  jobs: ScheduledJobView[];
+}
+
+export interface JobToggleRequest {
+  enabled: boolean;
 }

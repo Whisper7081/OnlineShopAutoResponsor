@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getAdapterSchemas, getSessionTraces, listAdapters, toggleAdapter } from './adapters';
+import {
+  getAdapterSchemas,
+  getSessionTraces,
+  listAdapters,
+  listMcpTools,
+  listPersonas,
+  listPlugins,
+  listSchedulerJobs,
+  toggleAdapter,
+  togglePlugin,
+  toggleSchedulerJob,
+} from './adapters';
 
 describe('adapters API client', () => {
   afterEach(() => {
@@ -30,6 +41,42 @@ describe('adapters API client', () => {
     expect(fetchSpy).toHaveBeenLastCalledWith(
       '/api/sessions/xianyu_default%3Abuyer%3Ab-1/traces?limit=10',
       expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('calls MCP, persona, plugin and scheduler endpoints', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }))));
+
+    await listMcpTools();
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/mcp/tools', expect.objectContaining({ method: 'GET' }));
+
+    await listPersonas();
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/personas', expect.objectContaining({ method: 'GET' }));
+
+    await listPlugins();
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/plugins', expect.objectContaining({ method: 'GET' }));
+
+    await togglePlugin('blocker', { enabled: false });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/plugins/blocker/toggle',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: false }),
+      }),
+    );
+
+    await listSchedulerJobs();
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/scheduler/jobs', expect.objectContaining({ method: 'GET' }));
+
+    await toggleSchedulerJob('daily_check', { enabled: true });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/scheduler/jobs/daily_check/toggle',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true }),
+      }),
     );
   });
 });

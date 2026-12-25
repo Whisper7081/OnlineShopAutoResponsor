@@ -23,6 +23,7 @@ from core.agent import AgentRunner, AgentTrace, TraceStore
 from core.audit import AuditEntry, AuditSink
 from core.channel import ChannelEvent, parse_umo
 from core.commands import Command, CommandKind, parse_command
+from core.plugins import PluginRegistry
 
 __all__ = [
     "ChannelDispatchResult",
@@ -42,6 +43,7 @@ class UnifiedStatus(StrEnum):
     COMMAND_HANDLED = "command_handled"
     IGNORED = "ignored"
     ADAPTER_STOPPED = "adapter_stopped"
+    PLUGIN_BLOCKED = "plugin_blocked"
     ESCALATED = "escalated"
     GUARD_BLOCKED = "guard_blocked"
     DUPLICATE = "duplicate"
@@ -102,6 +104,7 @@ class UnifiedPipeline:
         allow_rate: RateLimiter | None = None,
         command_handler: CommandHandler | None = None,
         on_escalate: EscalationHook | None = None,
+        plugins: PluginRegistry | None = None,
         fallback_reply: str = DEFAULT_FALLBACK_REPLY,
         dedupe_window: int = _DEDUPE_WINDOW,
     ) -> None:
@@ -115,6 +118,7 @@ class UnifiedPipeline:
         self._allow_rate = allow_rate or (lambda _event: True)
         self._command_handler = command_handler
         self._on_escalate = on_escalate
+        self._plugins = plugins
         self._fallback_reply = fallback_reply
         self._seen: deque[str] = deque(maxlen=max(1, dedupe_window))
         self._seen_set: set[str] = set()
@@ -234,6 +238,24 @@ class UnifiedPipeline:
                 status=UnifiedStatus.PAUSED_SKIPPED, umo=umo, reason="session_paused"
             )
 
+        # 2b. 轻量插件 before_event（严格位于 paused/closed/限流门禁之后）
+        if self._plugins is not None:
+            hooked_event, blocked_by = await self._plugins.run_before_event(event)
+            if hooked_event is None:
+                self._write_audit(
+                    event="pipeline.plugin_blocked",
+                    umo=umo,
+                    event_id=event.event_id,
+                    summary=f"被插件 {blocked_by} 拦截",
+                    result="blocked",
+                )
+                return UnifiedOutcome(
+                    status=UnifiedStatus.PLUGIN_BLOCKED,
+                    umo=umo,
+                    reason=f"plugin_blocked:{blocked_by}",
+                )
+            event = hooked_event
+
         # 3. 未被拦截 → 交给受控 Agent 运行器
         result = await self._agent.run(
             umo=umo,
@@ -245,8 +267,12 @@ class UnifiedPipeline:
         )
         trace = result.trace
 
-        # 4. 后置硬护栏：所有对外输出必过 guard_check
+        # 3b. 轻量插件 after_reply 装饰（装饰结果仍必过下方 guard_check 后置护栏）
         outbound = result.reply
+        if self._plugins is not None and not result.escalated:
+            outbound = await self._plugins.run_after_reply(event, outbound)
+
+        # 4. 后置硬护栏：所有对外输出必过 guard_check
         status = UnifiedStatus.ESCALATED if result.escalated else UnifiedStatus.REPLIED
         reason = result.escalation_reason
 

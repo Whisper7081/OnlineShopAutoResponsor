@@ -3,6 +3,14 @@ import type {
   AdapterSchemasResponse,
   AdaptersListResponse,
   AdapterToggleRequest,
+  JobToggleRequest,
+  McpToolsResponse,
+  PersonasResponse,
+  PluginsResponse,
+  PluginToggleRequest,
+  PluginView,
+  ScheduledJobView,
+  SchedulerJobsResponse,
   TracesResponse,
 } from '../../shared/api';
 import { request } from './client';
@@ -33,5 +41,41 @@ export function getSessionTraces(
   return request<TracesResponse>(`/api/sessions/${encodeURIComponent(umo)}/traces`, {
     query: { limit },
     signal,
+  });
+}
+
+export function listMcpTools(signal?: AbortSignal): Promise<McpToolsResponse> {
+  return request<McpToolsResponse>('/api/mcp/tools', { signal });
+}
+
+export function listPersonas(signal?: AbortSignal): Promise<PersonasResponse> {
+  return request<PersonasResponse>('/api/personas', { signal });
+}
+
+export function listPlugins(signal?: AbortSignal): Promise<PluginsResponse> {
+  return request<PluginsResponse>('/api/plugins', { signal });
+}
+
+export function togglePlugin(
+  pluginId: string,
+  payload: PluginToggleRequest,
+): Promise<PluginView> {
+  return request<PluginView>(`/api/plugins/${encodeURIComponent(pluginId)}/toggle`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function listSchedulerJobs(signal?: AbortSignal): Promise<SchedulerJobsResponse> {
+  return request<SchedulerJobsResponse>('/api/scheduler/jobs', { signal });
+}
+
+export function toggleSchedulerJob(
+  jobId: string,
+  payload: JobToggleRequest,
+): Promise<ScheduledJobView> {
+  return request<ScheduledJobView>(`/api/scheduler/jobs/${encodeURIComponent(jobId)}/toggle`, {
+    method: 'POST',
+    body: payload,
   });
 }

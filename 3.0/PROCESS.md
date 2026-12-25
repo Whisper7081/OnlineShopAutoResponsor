@@ -43,6 +43,8 @@
 | **P1-3** | 按 UMO 绑定 Persona 与长对话摘要压缩 | 新增 `agent/persona.py`（`PersonaRegistry` 最长前缀路由、自定义覆盖同长度默认人设、叠加于 `reply-rules.md` 底座之上）；`session/models.py` 新增 `BuyerSession.summary` 与 `compress_messages_to_summary()`（溢出滑窗自动脱敏压缩并持久化）；`config.py` 新增 `agent_personas_json`；`main.py` 注入全部运行器并暴露只读接口 `GET /api/personas`。 | 已完成 |
 | **P1-4** | 轻量混合检索知识库（RAG） | 零依赖新增 `agent/rag.py`（中文 unigram/bigram `tokenize_zh`、Okapi `BM25Index`、可选 OpenAI 兼容 `HttpEmbeddingClient` 与 `HybridRetriever` RRF 融合；Embedding 故障静默降级纯 BM25）；升级 `builtin_tools.py` 的 `search_reply_rules` 与 `get_item_knowledge`（支持 `query` 模糊检索并保持精确 `item_id` 兼容）；`config.py` 新增可选 `embedding_*` 配置。 | 已完成 |
 | **P1-5** | 多模型按能力路由角色池（P1 收口） | 扩展 `agent/providers.py`：`ProviderSpec`/`ProviderStatus` 新增 `roles` 字段，`ProviderRegistry.for_role()` 返回共享锁与 failover 审计的 `RoleRoutedLLMClient`（支持 `chat_fast`、`chat_agent`、`vision` 等角色路由与通用项兜底）；`pipeline.py` 与 `main.py` 接线多角色路由并在 `/api/llm/providers` 暴露 `roles`。 | 已完成 |
+| **P2-1** | 轻量插件 Hook 与通用 UMO 定时任务引擎 | 新增 `core/plugins.py`（`PluginRegistry` 支持 `before_event`/`after_reply`、热启停与异常隔离；`after_reply` 后仍强制过 `guard_check`）并接入 `UnifiedPipeline`；新增 `core/scheduler.py`（`UmoScheduler` 支持防重入、热启停与 `send_by_umo` 主动推送）；`main.py` 暴露 `/api/plugins`、`/api/plugins/{id}/toggle`、`/api/scheduler/jobs`、`/api/scheduler/jobs/{id}/toggle`。 | 已完成 |
+| **P2-2** | 桌面端 AstrBot 扩展控制面对接 | 同步 `shared/api.ts` 与 `api/adapters.ts`（MCP 工具池、Persona、插件、定时任务与 `ProviderStatusView.roles`）；新增 `AgentExtensionsPanel.tsx`（接入设置页「通用接入」Tab，支持 MCP/Persona 只读展示及插件/定时任务热启停）；LLM 列表同步展示能力角色标签。 | 已完成 |
 
 ## 3. 待验证 / 遗留事项
 

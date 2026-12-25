@@ -51,7 +51,9 @@ from core.agent import JsonlTraceStore, TraceStore
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
 from core.channel_adapters import build_default_adapter_manager
 from core.notify import CompositeNotifier, Notifier, ReplyReporter
+from core.plugins import PluginRegistry
 from core.reply_report import ReplyReportAggregator
+from core.scheduler import UmoScheduler
 from core.unified_pipeline import ChannelDispatchResult, UnifiedPipeline, UnifiedStatus
 from items_kb import (
     ItemImageRecord,
@@ -202,6 +204,44 @@ class PersonaView(BaseModel):
 class PersonasResponse(BaseModel):
     count: int
     personas: list[PersonaView] = Field(default_factory=list)
+
+
+class PluginView(BaseModel):
+    plugin_id: str
+    name: str
+    version: str = "1.0.0"
+    description: str = ""
+    enabled: bool = True
+
+
+class PluginsResponse(BaseModel):
+    count: int
+    plugins: list[PluginView] = Field(default_factory=list)
+
+
+class PluginToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ScheduledJobView(BaseModel):
+    job_id: str
+    name: str
+    umo: str
+    interval_seconds: float
+    enabled: bool
+    description: str = ""
+    run_count: int = 0
+    last_run_at: str | None = None
+    last_error: str | None = None
+
+
+class SchedulerJobsResponse(BaseModel):
+    count: int
+    jobs: list[ScheduledJobView] = Field(default_factory=list)
+
+
+class JobToggleRequest(BaseModel):
+    enabled: bool
 
 
 class ChannelStatus(BaseModel):
@@ -1159,20 +1199,27 @@ def create_app(
                 persona_registry=persona_registry,
             )
         )
+        plugin_registry = PluginRegistry(audit=audit)
+        app.state.plugin_registry = plugin_registry
         unified_pipeline = UnifiedPipeline(
             adapters=adapter_manager,
             agent=pipeline_agent,
             guard_check=lambda text: check_reply(text, max_chars=resolved.max_reply_chars),
             audit=audit,
             traces=trace_store,
+            plugins=plugin_registry,
         )
         app.state.pipeline_agent = pipeline_agent
         app.state.unified_pipeline = unified_pipeline
+        scheduler = UmoScheduler(adapters=adapter_manager, audit=audit)
+        scheduler.start()
+        app.state.scheduler = scheduler
         if wecom_runtime is not None and wecom_runtime.worker is not None:
             wecom_runtime.worker.set_pipeline(unified_pipeline)
         try:
             yield
         finally:
+            await scheduler.stop()
             await adapter_manager.stop_all(record_audit=False)
             job = getattr(app.state, "summary_job", None)
             if isinstance(job, DailySummaryJob):
@@ -2490,6 +2537,70 @@ def create_app(
             count=len(items),
             personas=[PersonaView(**item) for item in items],
         )
+
+    @app.get("/api/plugins")
+    async def list_plugins(request: Request) -> PluginsResponse:
+        registry = cast(
+            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
+        )
+        if registry is None:
+            return PluginsResponse(count=0, plugins=[])
+        items = registry.list_plugins()
+        return PluginsResponse(
+            count=len(items),
+            plugins=[PluginView(**item) for item in items],
+        )
+
+    @app.post("/api/plugins/{plugin_id}/toggle")
+    async def toggle_plugin(
+        plugin_id: str,
+        body: PluginToggleRequest,
+        request: Request,
+    ) -> PluginView:
+        registry = cast(
+            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
+        )
+        if registry is None:
+            raise HTTPException(status_code=503, detail="PluginRegistry 未初始化")
+        try:
+            data = (
+                registry.enable(plugin_id)
+                if body.enabled
+                else registry.disable(plugin_id)
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return PluginView(**data)
+
+    @app.get("/api/scheduler/jobs")
+    async def list_scheduler_jobs(request: Request) -> SchedulerJobsResponse:
+        sched = cast(
+            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
+        )
+        if sched is None:
+            return SchedulerJobsResponse(count=0, jobs=[])
+        items = sched.list_jobs()
+        return SchedulerJobsResponse(
+            count=len(items),
+            jobs=[ScheduledJobView(**item) for item in items],
+        )
+
+    @app.post("/api/scheduler/jobs/{job_id}/toggle")
+    async def toggle_scheduler_job(
+        job_id: str,
+        body: JobToggleRequest,
+        request: Request,
+    ) -> ScheduledJobView:
+        sched = cast(
+            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
+        )
+        if sched is None:
+            raise HTTPException(status_code=503, detail="UmoScheduler 未初始化")
+        try:
+            data = sched.toggle(job_id, body.enabled)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ScheduledJobView(**data)
 
     return app
 

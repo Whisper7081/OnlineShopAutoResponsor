@@ -23,6 +23,7 @@ import {
   switchLlmProvider,
 } from '../api/settings';
 import AdapterSchemaPanel from '../components/AdapterSchemaPanel';
+import AgentExtensionsPanel from '../components/AgentExtensionsPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PasswordGate from '../components/PasswordGate';
 import WechatSettingsForm, { type WechatSecretInputs } from '../components/WechatSettingsForm';
@@ -584,6 +585,18 @@ export default function SettingsPage() {
                         <div>
                           <span className="font-medium">{p.name}</span>
                           <span className="ml-2 text-xs text-slate-500">{p.model}</span>
+                          {p.roles && p.roles.length > 0 && (
+                            <span className="ml-2 inline-flex flex-wrap gap-1 align-middle">
+                              {p.roles.map((role) => (
+                                <span
+                                  key={role}
+                                  className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                                >
+                                  {role}
+                                </span>
+                              ))}
+                            </span>
+                          )}
                           {p.failures > 0 && (
                             <span className="ml-2 text-xs text-rose-600">失败 {p.failures} 次</span>
                           )}
@@ -913,9 +926,14 @@ export default function SettingsPage() {
           )}
 
           {activeTab === 'adapters' && (
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
-          <AdapterSchemaPanel />
-        </section>
+        <div className="space-y-4">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
+            <AdapterSchemaPanel />
+          </section>
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
+            <AgentExtensionsPanel />
+          </section>
+        </div>
       )}
 
       {activeTab === 'general' && (
