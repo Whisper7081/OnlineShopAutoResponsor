@@ -4,7 +4,7 @@
 
 A local-first AI customer-service workspace for Xianyu sellers: **Electron desktop app + FastAPI backend + controlled Agent**. It brings message access, automatic replies, human takeover, guardrails and audit, learning and operations, and multi-model Agent capabilities into one desktop application.
 
-> **`3.0/` is the only active development version.** `1.0/` and `2.0/` are read-only snapshots; do not edit them.
+> **Version note**: Use **`3.0/`** for normal daily use and primary maintenance. **`4.0/`** is a dedicated version created by the developer for a **Hackathon competition** (copied from `3.0/` with personal WeChat removed, retaining Xianyu, QQ, and WeCom). `1.0/` and `2.0/` are read-only snapshots; do not edit them.
 
 ## Project introduction
 
@@ -311,21 +311,22 @@ Notes:
 ├── 日志.md                    shared delivery log (append-only)
 ├── 1.0/                       read-only historical snapshot
 ├── 2.0/                       read-only baseline snapshot
-└── 3.0/                       the only active development version
-    ├── AGENTS.md              security rules and architecture constraints
-    ├── PROCESS.md             implemented items and pending verification
-    ├── KNOWLEDGE.md           domain rules, glossary, and business decisions
-    ├── TECH.md                architecture and AstrBot evolution specification
-    ├── agent/                 reply rule base (reply-rules.md)
-    ├── desktop/               Electron + React + TypeScript desktop app
-    │   └── src/{main,preload,renderer,shared}/
-    ├── service/               Python / FastAPI backend
-    │   ├── agent/             LLM, guardrails, Tool Calling, RAG, Persona, MCP
-    │   ├── core/              UMO, AdapterManager, UnifiedPipeline, plugins, scheduler
-    │   ├── xianyu/ qq/ wecom/ wechat/ wechat_pc/   channel adapters
-    │   ├── session/ learning/ monitor/              sessions, learning, monitoring
-    │   └── tests/             offline unit tests
-    └── docs/                  architecture, API, configuration, channels, desktop
+├── 3.0/                       normal daily-use version (primary workspace)
+│   ├── AGENTS.md              security rules and architecture constraints
+│   ├── PROCESS.md             implemented items and pending verification
+│   ├── KNOWLEDGE.md           domain rules, glossary, and business decisions
+│   ├── TECH.md                architecture and AstrBot evolution specification
+│   ├── agent/                 reply rule base (reply-rules.md)
+│   ├── desktop/               Electron + React + TypeScript desktop app
+│   │   └── src/{main,preload,renderer,shared}/
+│   ├── service/               Python / FastAPI backend
+│   │   ├── agent/             LLM, guardrails, Tool Calling, RAG, Persona, MCP
+│   │   ├── core/              UMO, AdapterManager, UnifiedPipeline, plugins, scheduler
+│   │   ├── xianyu/ qq/ wecom/ wechat/ wechat_pc/   channel adapters
+│   │   ├── session/ learning/ monitor/              sessions, learning, monitoring
+│   │   └── tests/             offline unit tests
+│   └── docs/                  architecture, API, configuration, channels, desktop
+└── 4.0/                       developer Hackathon edition (personal WeChat removed; Xianyu / QQ / WeCom only)
 ```
 
 ## Documentation
@@ -335,6 +336,7 @@ Notes:
 | Rules and security | [AGENTS.md](AGENTS.md) · [3.0/AGENTS.md](3.0/AGENTS.md) · [SECURITY.md](SECURITY.md) |
 | Progress and delivery history | [PROCESS.md](PROCESS.md) · [3.0/PROCESS.md](3.0/PROCESS.md) · [日志.md](日志.md) |
 | 3.0 entry point and domain knowledge | [3.0/README.md](3.0/README.md) · [3.0/KNOWLEDGE.md](3.0/KNOWLEDGE.md) · [3.0/TECH.md](3.0/TECH.md) |
+| 4.0 (Hackathon edition) | [4.0/README.md](4.0/README.md) · [4.0/AGENTS.md](4.0/AGENTS.md) |
 | Architecture and API | [Architecture](3.0/docs/architecture.md) · [API contracts](3.0/docs/api-contracts.md) |
 | Configuration and desktop security | [Configuration and secrets](3.0/docs/configuration.md) · [Desktop development](3.0/docs/desktop-development.md) |
 | Models and Agent | [Multi-provider LLM](3.0/docs/llm-providers.md) · [AstrBot specification](3.0/TECH.md) |

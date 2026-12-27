@@ -7,7 +7,7 @@
 
 面向闲鱼客服场景的本地优先 AI 客服工作台：**Electron 桌面端 + FastAPI 后端 + 受控 Agent**。它把消息接入、自动回复、人工接管、护栏审计、运营学习与多模型 Agent 能力收拢到同一个桌面应用里。
 
-> 当前唯一活跃开发版本为 **`3.0/`**；`1.0/` 与 `2.0/` 仅作为只读快照保留，请勿修改。
+> **版本说明**：日常正常使用与当前主维护版本请使用 **`3.0/`**；**`4.0/`** 为开发者用于 **Hackathon 比赛**的专用版本（基于 `3.0/` 复制并移除个人微信，仅保留闲鱼、QQ 与企业微信）。`1.0/` 与 `2.0/` 仅作为只读快照保留，请勿修改。
 
 ## 项目介绍
 
@@ -314,21 +314,22 @@ pnpm package:win
 ├── 日志.md                    统一交付日志（只追加）
 ├── 1.0/                       只读历史快照
 ├── 2.0/                       只读基线快照
-└── 3.0/                       当前唯一活跃开发工作区
-    ├── AGENTS.md              3.0 安全红线与架构约束
-    ├── PROCESS.md             3.0 已实现 / 待验证事项
-    ├── KNOWLEDGE.md           领域知识、术语与业务规则
-    ├── TECH.md                技术架构与 AstrBot 演进规格
-    ├── agent/                 回复规则底座（reply-rules.md）
-    ├── desktop/               Electron + React + TypeScript 桌面端
-    │   └── src/{main,preload,renderer,shared}/
-    ├── service/               Python / FastAPI 后端
-    │   ├── agent/             LLM、护栏、Tool-Calling、RAG、Persona、MCP
-    │   ├── core/              UMO、AdapterManager、UnifiedPipeline、插件、调度
-    │   ├── xianyu/ qq/ wecom/ wechat/ wechat_pc/   渠道适配层
-    │   ├── session/ learning/ monitor/              会话、学习与监控
-    │   └── tests/             离线单元测试
-    └── docs/                  架构、接口、配置、渠道与桌面端专题文档
+├── 3.0/                       日常正常使用版本（主维护工作区）
+│   ├── AGENTS.md              3.0 安全红线与架构约束
+│   ├── PROCESS.md             3.0 已实现 / 待验证事项
+│   ├── KNOWLEDGE.md           领域知识、术语与业务规则
+│   ├── TECH.md                技术架构与 AstrBot 演进规格
+│   ├── agent/                 回复规则底座（reply-rules.md）
+│   ├── desktop/               Electron + React + TypeScript 桌面端
+│   │   └── src/{main,preload,renderer,shared}/
+│   ├── service/               Python / FastAPI 后端
+│   │   ├── agent/             LLM、护栏、Tool-Calling、RAG、Persona、MCP
+│   │   ├── core/              UMO、AdapterManager、UnifiedPipeline、插件、调度
+│   │   ├── xianyu/ qq/ wecom/ wechat/ wechat_pc/   渠道适配层
+│   │   ├── session/ learning/ monitor/              会话、学习与监控
+│   │   └── tests/             离线单元测试
+│   └── docs/                  架构、接口、配置、渠道与桌面端专题文档
+└── 4.0/                       开发者 Hackathon 比赛专用版本（移除个人微信，保留闲鱼 / QQ / 企业微信）
 ```
 
 ## 文档导航
@@ -338,6 +339,7 @@ pnpm package:win
 | 协作规则与安全红线 | [AGENTS.md](AGENTS.md) · [3.0/AGENTS.md](3.0/AGENTS.md) · [SECURITY.md](SECURITY.md) |
 | 进度与交付记录 | [PROCESS.md](PROCESS.md) · [3.0/PROCESS.md](3.0/PROCESS.md) · [日志.md](日志.md) |
 | 3.0 项目入口与领域知识 | [3.0/README.md](3.0/README.md) · [3.0/KNOWLEDGE.md](3.0/KNOWLEDGE.md) · [3.0/TECH.md](3.0/TECH.md) |
+| 4.0（Hackathon 比赛专用版本） | [4.0/README.md](4.0/README.md) · [4.0/AGENTS.md](4.0/AGENTS.md) |
 | 架构与接口 | [架构说明](3.0/docs/architecture.md) · [API 契约](3.0/docs/api-contracts.md) |
 | 配置与桌面端安全 | [配置与密钥](3.0/docs/configuration.md) · [桌面端开发约定](3.0/docs/desktop-development.md) |
 | 模型与 Agent | [多供应商 LLM](3.0/docs/llm-providers.md) · [AstrBot 技术规格](3.0/TECH.md) |
