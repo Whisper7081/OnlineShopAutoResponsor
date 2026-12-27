@@ -119,7 +119,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   qqBotAppId: '',
   qqTargetGroupOpenid: '',
   qqAdminUserIds: '',
-  qqAllowAllGroupMembers: true,
+  qqAllowAllGroupMembers: false,
   qqApiBase: 'https://api.sgroup.qq.com',
   qqTokenUrl: 'https://bots.qq.com/app/getAppAccessToken',
   qqWsEnabled: false,

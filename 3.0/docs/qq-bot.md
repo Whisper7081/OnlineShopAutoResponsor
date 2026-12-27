@@ -227,7 +227,7 @@ buyer_id：123456789
 **现状与安全边界**
 
 1. 需要把 `/api/qq/events` 暴露到公网（官方要求 HTTPS 回调地址），本机开发需内网穿透。
-2. 官方配置回调地址时会发 `op=13` 校验事件：后端用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token` 签名并返回 `{plain_token, signature}`。事件推送必须带 `X-Signature-Ed25519` 与 `X-Signature-Timestamp`（签名体 = 时间戳 + 原始 body），验签失败返回 **HTTP 401** 并审计 `qq.webhook.signature_denied`。
+2. 官方配置回调地址时会发 `op=13` 校验事件：后端用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token` 签名并返回 `{plain_token, signature}`。**仅当配置了 `QQ_VALIDATION_TOKEN` 且请求通过查询参数 `validation_token` 或请求头 `X-Xianyu-Validation-Token` 携带匹配令牌时才签名**，未配置或不匹配返回 403 并审计 `qq.webhook.validation_denied`，避免服务被当作签名预言机。事件推送必须带 `X-Signature-Ed25519` 与 `X-Signature-Timestamp`（签名体 = 时间戳 + 原始 body），时间戳须在 `QQ_WEBHOOK_MAX_SKEW_SECONDS`（默认 300 秒）内；验签失败返回 **HTTP 401**，同一 `timestamp:signature` 重放返回 **HTTP 409**。
 3. 验签通过后仍有两道业务约束兜底：只接受 `QQ_TARGET_GROUP_OPENID` 群的事件、只执行 `QQ_ADMIN_USER_IDS` 白名单成员的指令；其余忽略并审计。仍建议优先使用 WebSocket 模式。
 4. 本地联调（无公网、无凭据）可直接 POST 模拟报文，见 §7。
 
@@ -250,7 +250,9 @@ buyer_id：123456789
 | `qq.command.duplicate` | 重复事件被去重 | `summary=event_id` |
 | `qq.event.ignored` | 非目标群 / 不支持的事件类型 | `summary` |
 | `qq.webhook.validation` | 收到 op=13 回调校验 | `result=ok/invalid` |
+| `qq.webhook.validation_denied` | op=13 未配置令牌或令牌不匹配 | `result=denied`（HTTP 403） |
 | `qq.webhook.signature_denied` | 事件推送验签失败 | `result=denied`（HTTP 401） |
+| `qq.webhook.replay_denied` | 已验签 webhook 重放 | `result=denied`（HTTP 409） |
 | `qq.ws.connected` / `qq.ws.identified` / `qq.ws.ready` | WebSocket 连接、鉴权、READY | `op`（2=Identify / 6=Resume） |
 | `qq.ws.closed` / `qq.ws.reconnect` | 正常关闭重连 / 服务端要求重连(op=7) | — |
 | `qq.ws.token_failed` / `qq.ws.error` / `qq.ws.event_error` | 取 token 失败 / 连接异常 / 单条事件处理失败 | `close_code`、`summary` |

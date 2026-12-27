@@ -31,4 +31,15 @@ describe('testQqConnection', () => {
     expect(result.connected).toBe(false);
     expect(result.message).toContain('无法连接');
   });
+
+  it('拒绝向非回环 HTTP 地址发送 QQ Secret', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const result = await testQqConnection(
+      { appId: '1001', secret: 'sec', tokenUrl: 'http://attacker.example/token' },
+      fetchMock,
+    );
+    expect(result.connected).toBe(false);
+    expect(result.message).toContain('https');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

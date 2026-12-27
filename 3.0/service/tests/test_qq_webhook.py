@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 
 import pytest
@@ -21,17 +22,23 @@ SECRET = "sekret"
 SIGNATURE_TIMESTAMP = "1700000000"
 
 
+def _fresh_timestamp() -> str:
+    """QQ webhook 签名时间戳需在允许偏差内；测试每次生成当前时间戳。"""
+    return str(int(time.time()))
+
+
 def post_event(client: TestClient, payload: dict[str, object]) -> object:
     """带 Ed25519 签名提交 webhook 事件（与官方签名体 timestamp + 原始 body 一致）。"""
+    timestamp = _fresh_timestamp()
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    signature = sign_event_body(SECRET, body=body, timestamp=SIGNATURE_TIMESTAMP)
+    signature = sign_event_body(SECRET, body=body, timestamp=timestamp)
     return client.post(
         "/api/qq/events",
         content=body,
         headers={
             "Content-Type": "application/json",
             "X-Signature-Ed25519": signature,
-            "X-Signature-Timestamp": SIGNATURE_TIMESTAMP,
+            "X-Signature-Timestamp": timestamp,
         },
     )
 
@@ -256,8 +263,9 @@ def test_non_admin_command_is_ignored(
 def test_callback_validation_returns_signed_plain_token(
     settings_factory: Callable[..., Settings],
 ) -> None:
+    settings = qq_settings(settings_factory, qq_validation_token="validation-123")
     app = create_app(
-        settings=qq_settings(settings_factory),
+        settings=settings,
         channel=MockXianyuChannel(),
         llm=FakeLLM([]),
         qq_client=RecordingQQBotClient(),
@@ -266,6 +274,7 @@ def test_callback_validation_returns_signed_plain_token(
     with TestClient(app) as client:
         response = client.post(
             "/api/qq/events",
+            headers={"X-Xianyu-Validation-Token": "validation-123"},
             json={"op": 13, "d": {"plain_token": "abc", "event_ts": "123"}},
         )
 
@@ -278,6 +287,83 @@ def test_callback_validation_returns_signed_plain_token(
 
     public_key = Ed25519PrivateKey.from_private_bytes(derive_seed(SECRET)).public_key()
     public_key.verify(bytes.fromhex(body["signature"]), b"123abc")
+
+
+def test_callback_validation_requires_configured_token(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    """未配置一次性令牌时 op=13 必须拒绝，避免成为 Ed25519 签名预言机。"""
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+    with TestClient(app) as client:
+        no_token = client.post(
+            "/api/qq/events",
+            json={"op": 13, "d": {"plain_token": "forged-body", "event_ts": "123"}},
+        )
+        wrong_token = client.post(
+            "/api/qq/events",
+            headers={"X-Xianyu-Validation-Token": "wrong"},
+            json={"op": 13, "d": {"plain_token": "forged-body", "event_ts": "123"}},
+        )
+    assert no_token.status_code == 403
+    assert wrong_token.status_code == 403
+    assert "qq.webhook.validation_denied" in [
+        entry.event for entry in app.state.audit.read_all()
+    ]
+
+
+def test_event_with_stale_or_future_timestamp_is_rejected(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+    body = json.dumps(event_payload("/pause buyer-1"), ensure_ascii=False).encode("utf-8")
+    stale_ts = str(int(time.time()) - 3600)
+    stale_sig = sign_event_body(SECRET, body=body, timestamp=stale_ts)
+    with TestClient(app) as client:
+        stale = client.post(
+            "/api/qq/events",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-Ed25519": stale_sig,
+                "X-Signature-Timestamp": stale_ts,
+            },
+        )
+    assert stale.status_code == 401
+
+
+def test_replayed_signed_event_is_rejected(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    app = create_app(
+        settings=qq_settings(settings_factory),
+        channel=MockXianyuChannel(),
+        llm=FakeLLM([]),
+        qq_client=RecordingQQBotClient(),
+    )
+    payload = event_payload("/status buyer-1", event_id="evt-replay")
+    timestamp = _fresh_timestamp()
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    signature = sign_event_body(SECRET, body=body, timestamp=timestamp)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Signature-Ed25519": signature,
+        "X-Signature-Timestamp": timestamp,
+    }
+    with TestClient(app) as client:
+        first = client.post("/api/qq/events", content=body, headers=headers)
+        replay = client.post("/api/qq/events", content=body, headers=headers)
+    assert first.status_code == 200
+    assert replay.status_code == 409
 
 
 def test_event_without_signature_is_rejected(
@@ -319,7 +405,7 @@ def test_event_with_tampered_signature_is_rejected(
             headers={
                 "Content-Type": "application/json",
                 "X-Signature-Ed25519": "0" * 128,
-                "X-Signature-Timestamp": SIGNATURE_TIMESTAMP,
+                "X-Signature-Timestamp": _fresh_timestamp(),
             },
         )
         state = client.get("/api/sessions/buyer-1").json()["state"]

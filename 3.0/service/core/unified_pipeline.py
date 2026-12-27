@@ -129,16 +129,93 @@ class UnifiedPipeline:
         *,
         handler: ChannelHandler,
     ) -> UnifiedOutcome:
-        """跨渠道统一分发入口（含适配器停止门禁）。"""
+        """跨渠道统一分发入口（含适配器停止门禁）。
+
+        所有渠道适配层都经此进入：适配器停止门禁 → 幂等 → 白名单 → 限流
+        → 会话状态（非指令消息）→ 渠道 handler → 后置护栏。
+        指令消息（pause/resume/reply/...）跳过会话状态门禁，确保运营在
+        paused 会话上仍可恢复；但非指令消息在 paused/closed 时绝不会进入 handler。
+        """
         stopped = self._check_adapter_running(event)
         if stopped is not None:
             return stopped
+        if self._is_duplicate(event.event_id):
+            return UnifiedOutcome(
+                status=UnifiedStatus.DUPLICATE, umo=event.umo, reason="duplicate_event"
+            )
+        if not self._is_allowed(event):
+            self._write_audit(
+                event="pipeline.denied",
+                umo=event.umo,
+                event_id=event.event_id,
+                summary="未通过白名单校验",
+                result="blocked",
+            )
+            return UnifiedOutcome(
+                status=UnifiedStatus.NOT_ALLOWED, umo=event.umo, reason="not_allowed"
+            )
+        if not self._allow_rate(event):
+            self._write_audit(
+                event="pipeline.rate_limited",
+                umo=event.umo,
+                event_id=event.event_id,
+                summary="触发限流，跳过自动处理",
+                result="blocked",
+            )
+            return UnifiedOutcome(
+                status=UnifiedStatus.RATE_LIMITED, umo=event.umo, reason="rate_limited"
+            )
+        is_command = parse_command(event.text).kind is not CommandKind.NOT_COMMAND
+        # 非指令消息：paused/closed 只记录入站，不调用 LLM、不自动回复。
+        # 这里先放行到渠道 handler 做“记录入站”，再对它的回复执行 paused 二次门禁。
+        # 这样既不会自动回复，也不会丢失人工接管期间的买家上下文。
+        state = self._get_session_state(event.umo)
+        if state == "closed" and not is_command:
+            return UnifiedOutcome(
+                status=UnifiedStatus.CLOSED_SKIPPED,
+                umo=event.umo,
+                reason="session_closed",
+            )
+        if state == "paused" and not is_command:
+            self._write_audit(
+                event="pipeline.paused_skip",
+                umo=event.umo,
+                event_id=event.event_id,
+                summary="会话已暂停，绝不自动回复",
+            )
+        # 渠道 handler 负责该渠道的指令业务；统一管线已先行完成幂等/白名单/
+        # 限流/状态门禁，并对 handler 返回的非指令文本回复再做一次护栏。
         res = await handler(event)
         status = UnifiedStatus.COMMAND_HANDLED if res.handled else UnifiedStatus.IGNORED
+        reply = res.reply
+        if state in {"paused", "closed"} and not is_command:
+            # 渠道 handler 可能在上面记录了入站消息，但其任何自动回复都不得外发。
+            reply = None
+            status = (
+                UnifiedStatus.PAUSED_SKIPPED
+                if state == "paused"
+                else UnifiedStatus.CLOSED_SKIPPED
+            )
+        if reply and not is_command:
+            guard_res = self._guard_check(reply)
+            if not guard_res.ok:
+                self._write_audit(
+                    event="pipeline.guard_blocked",
+                    umo=event.umo,
+                    event_id=event.event_id,
+                    summary="候选回复未通过护栏: " + "; ".join(guard_res.reasons),
+                    result="blocked",
+                )
+                return UnifiedOutcome(
+                    status=UnifiedStatus.GUARD_BLOCKED,
+                    umo=event.umo,
+                    reply=self._fallback_reply,
+                    reason="; ".join(guard_res.reasons) or "guard_blocked",
+                )
         return UnifiedOutcome(
             status=status,
             umo=event.umo,
-            reply=res.reply,
+            reply=reply,
             reason=res.reason,
         )
 
@@ -204,21 +281,28 @@ class UnifiedPipeline:
 
         # 2. 指令优先（即使会话处于 paused，运营仍可用 resume/status 等指令控制）
         cmd = parse_command(event.text)
-        if cmd.kind is not CommandKind.NOT_COMMAND and self._command_handler is not None:
-            reply_text = await self._command_handler(event, cmd)
-            if reply_text:
-                await self._adapters.send_by_umo(umo, reply_text)
-            self._write_audit(
-                event="pipeline.command",
-                umo=umo,
-                event_id=event.event_id,
-                summary=f"指令优先执行: {cmd.kind.value}",
-            )
+        if cmd.kind is not CommandKind.NOT_COMMAND:
+            if self._command_handler is not None:
+                reply_text = await self._command_handler(event, cmd)
+                # 指令回复由渠道层使用自己的被动回复通道（如 QQ reply_to_msg_id），
+                # 这里只把 reply_text 回传给渠道，避免统一管线重复主动发送。
+                self._write_audit(
+                    event="pipeline.command",
+                    umo=umo,
+                    event_id=event.event_id,
+                    summary=f"指令优先执行: {cmd.kind.value}",
+                )
+                return UnifiedOutcome(
+                    status=UnifiedStatus.COMMAND_HANDLED,
+                    umo=umo,
+                    reply=reply_text,
+                    reason=cmd.kind.value,
+                )
+            # 没有注入指令处理器时，不能让“看起来像指令”的文本落入 Agent 自动回复。
             return UnifiedOutcome(
-                status=UnifiedStatus.COMMAND_HANDLED,
+                status=UnifiedStatus.IGNORED,
                 umo=umo,
-                reply=reply_text,
-                reason=cmd.kind.value,
+                reason="command_handler_not_configured",
             )
 
         # 1d. 会话状态硬门禁：closed 丢弃 / paused 绝不自动回复
@@ -266,6 +350,26 @@ class UnifiedPipeline:
             item_context=item_context,
         )
         trace = result.trace
+
+        # 3a. 生成期间会话可能被人工暂停/关闭：发送前强制重新读取状态，
+        # 绝不把旧快照下的回复发给已 paused 的会话。
+        latest_state = self._get_session_state(umo)
+        if latest_state in {"paused", "closed"}:
+            self._write_audit(
+                event="pipeline.state_changed",
+                umo=umo,
+                event_id=event.event_id,
+                summary=f"生成期间会话状态变为 {latest_state}，丢弃候选回复",
+                result="skipped",
+            )
+            return UnifiedOutcome(
+                status=UnifiedStatus.PAUSED_SKIPPED
+                if latest_state == "paused"
+                else UnifiedStatus.CLOSED_SKIPPED,
+                umo=umo,
+                reason=f"session_{latest_state}",
+                trace=trace,
+            )
 
         # 3b. 轻量插件 after_reply 装饰（装饰结果仍必过下方 guard_check 后置护栏）
         outbound = result.reply

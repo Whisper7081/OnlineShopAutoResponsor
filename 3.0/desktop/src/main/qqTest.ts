@@ -1,4 +1,5 @@
 import type { TestQqResult } from '../shared/config';
+import { isSecureEndpoint } from './providerModels';
 
 const DEFAULT_QQ_TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
 
@@ -22,8 +23,8 @@ export async function testQqConnection(
   let parsed: URL;
   try {
     parsed = new URL(tokenUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return { connected: false, message: 'QQ 鉴权地址格式不正确' };
+    if (!isSecureEndpoint(parsed)) {
+      return { connected: false, message: 'QQ 鉴权地址必须使用 https://（本机回环地址例外）' };
     }
   } catch {
     return { connected: false, message: 'QQ 鉴权地址格式不正确' };

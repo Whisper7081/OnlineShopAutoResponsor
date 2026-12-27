@@ -161,8 +161,30 @@ class LearningStore:
         self._write_json(self.playbook_path, [entry.to_dict() for entry in entries])
 
     # ------------------------------------------------------------------ 流水
+    @staticmethod
+    def _validated_day(day: str) -> str:
+        """日期只允许 YYYY-MM-DD；拒绝路径分隔符、`..` 与绝对路径。"""
+        import re
+        from datetime import date
+
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ValueError("day 必须为 YYYY-MM-DD 格式")
+        try:
+            date.fromisoformat(day)
+        except ValueError as exc:
+            raise ValueError("day 不是合法日期") from exc
+        return day
+
+    def _safe_path(self, directory: Path, day: str, suffix: str) -> Path:
+        safe_day = self._validated_day(day)
+        root = directory.resolve()
+        target = (root / f"{safe_day}{suffix}").resolve()
+        if target.parent != root:
+            raise ValueError("日期路径越出学习数据目录")
+        return target
+
     def journal_path(self, day: str) -> Path:
-        return self._journal_dir / f"{day}.jsonl"
+        return self._safe_path(self._journal_dir, day, ".jsonl")
 
     def append_journal(self, day: str, entry: Mapping[str, object]) -> None:
         path = self.journal_path(day)
@@ -189,7 +211,7 @@ class LearningStore:
 
     # ------------------------------------------------------------------ 总结
     def summary_path(self, day: str) -> Path:
-        return self._summary_dir / f"{day}.md"
+        return self._safe_path(self._summary_dir, day, ".md")
 
     def save_summary(self, summary: DailySummary) -> Path:
         path = self.summary_path(summary.date)

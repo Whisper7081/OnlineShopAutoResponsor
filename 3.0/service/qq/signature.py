@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import binascii
+import time
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -54,10 +55,30 @@ def sign_event_body(secret: str, *, body: bytes, timestamp: str) -> str:
     return signature.hex()
 
 
-def verify_event_signature(secret: str, *, body: bytes, signature_hex: str, timestamp: str) -> bool:
-    """校验事件推送的 Ed25519 签名；缺字段、格式错误或验签失败一律返回 False。"""
+def verify_event_signature(
+    secret: str,
+    *,
+    body: bytes,
+    signature_hex: str,
+    timestamp: str,
+    max_skew_seconds: float = 300.0,
+    now: float | None = None,
+) -> bool:
+    """校验事件推送的 Ed25519 签名与时间戳新鲜度。
+
+    缺字段、格式错误、时间戳超出允许偏差或验签失败一律返回 False。
+    `max_skew_seconds <= 0` 时关闭时间戳检查（仅用于离线测试/诊断）。
+    """
     if not secret or not signature_hex or not timestamp:
         return False
+    if max_skew_seconds > 0:
+        try:
+            ts_value = int(timestamp)
+        except ValueError:
+            return False
+        current = time.time() if now is None else now
+        if abs(current - ts_value) > max_skew_seconds:
+            return False
     if len(signature_hex) != SIGNATURE_HEX_LENGTH:
         return False
     try:

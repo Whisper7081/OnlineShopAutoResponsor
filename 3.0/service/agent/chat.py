@@ -107,6 +107,13 @@ class GroupChatResponder:
     def context_enabled(self) -> bool:
         return self._context_provider is not None
 
+    def replace_rules(self, rules: ReplyRules) -> None:
+        """热重载回复规则时同步刷新内部群问答的 system prompt。"""
+        self._rules = rules
+        self._system_prompt = build_system_prompt(rules) + GROUP_CHAT_APPENDIX.format(
+            max_chars=self._max_chars
+        )
+
     async def answer(self, question: str) -> str:
         turns: list[ChatTurn] = []
         context_block = await self._load_context_block(question)

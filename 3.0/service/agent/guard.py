@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -53,6 +54,8 @@ _RAW_RULES: tuple[tuple[Violation, tuple[str, ...]], ...] = (
         Violation.PRICE_PROMISE,
         (
             r"降(?:价|点价)|减价|便宜(?:点|些|一点儿|一点)",
+            r"便宜\s*[\d一二三四五六七八九十百千万两]+\s*(?:元|块|块钱)?",
+            r"立减|直降|抹零|少\s*[\d一二三四五六七八九十百千万两]+\s*(?:元|块)",
             r"最低价|底价|特价|打折|打[0-9一二三四五六七八九]+折|折扣|优惠价|优惠(?:一点|点)",
             r"再优惠|给您少|给你少|给您优惠|给你优惠",
             r"包邮",
@@ -61,10 +64,10 @@ _RAW_RULES: tuple[tuple[Violation, tuple[str, ...]], ...] = (
     (
         Violation.DELIVERY_PROMISE,
         (
-            r"(?:\d+|[一二三四五六七八九十两]+)\s*(?:个?工作日|天|日|小时)\s*(?:内|之内)?\s*"
+            r"(?:\d+|[一二三四五六七八九十两]+)\s*(?:个?工作日|天|日|小时|h|H)\s*(?:内|之内)?\s*"
             r"(?:发货|寄出|发出|到货|送达|发走)",
             r"(?:今天|明天|后天|当天|今日|明日)(?:内|就|会|可以|一定|肯定|准时)?\s*"
-            r"[^，。；！？\n]{0,4}?(?:发货|寄出|发出|到货|送达)",
+            r"[^，。；！？\n]{0,4}?(?:发货|寄出|发出|到货|送达|发(?:走|出)?)",
             r"保证[^，。；！？\n]{0,6}(?:发货|寄出|送达|到货|发出)",
         ),
     ),
@@ -99,6 +102,7 @@ _RAW_RULES: tuple[tuple[Violation, tuple[str, ...]], ...] = (
         Violation.OFF_PLATFORM,
         (
             r"微信|威信|weixin|wechat",
+            r"vx|v信|V信|加我.{0,2}[vV微]|加我.{0,2}微信",
             r"加\s*[VvⅤ微]",
             r"(?:支付宝|微信|银行卡|扫码|二维码)[^，。；！？\n]{0,6}(?:转账|付款|支付|收款)",
             r"线下(?:转账|付款|支付|交易)",
@@ -138,6 +142,24 @@ def _first_hit(text: str, patterns: tuple[re.Pattern[str], ...]) -> str | None:
     return None
 
 
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_SPACE_RE = re.compile(r"[\s\u3000]+")
+
+
+def _normalize_for_guard(text: str) -> str:
+    """匹配前归一化：NFKC 统一全半角、去零宽/控制字符并压缩空白。
+
+    归一化只影响匹配用的副本，返回给买家的仍是原文；这样可以拦住
+    “微 信 / v x / 绝 对 / 便宜 20 元”等空格和零宽字符变体。
+    """
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = _INVISIBLE_RE.sub("", normalized)
+    normalized = "".join(
+        ch for ch in normalized if unicodedata.category(ch) != "Cf"
+    )
+    return _SPACE_RE.sub("", normalized)
+
+
 def check_reply(text: str, *, max_chars: int = 200) -> GuardResult:
     """校验一条待发送回复。
 
@@ -159,8 +181,9 @@ def check_reply(text: str, *, max_chars: int = 200) -> GuardResult:
         violations.append(Violation.TOO_LONG)
         reasons.append(f"回复超长: {len(stripped)} > {max_chars}")
 
+    normalized = _normalize_for_guard(stripped)
     for violation, patterns in _COMPILED_RULES:
-        fragment = _first_hit(stripped, patterns)
+        fragment = _first_hit(normalized, patterns)
         if fragment is not None:
             violations.append(violation)
             reasons.append(f"{_LABELS[violation]}: 命中「{fragment}」")

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -64,6 +65,15 @@ class SessionMachine:
         self._store = store
         self._audit = audit
         self._history_limit = history_limit
+        self._buyer_locks: dict[str, asyncio.Lock] = {}
+
+    def buyer_lock(self, buyer_id: str) -> asyncio.Lock:
+        """同一买家会话的进程内互斥锁：发送、暂停、恢复、指令共用。"""
+        lock = self._buyer_locks.get(buyer_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._buyer_locks[buyer_id] = lock
+        return lock
 
     @property
     def history_limit(self) -> int:
@@ -119,6 +129,7 @@ class SessionMachine:
         if inbound.item_id:
             session.remember_item(inbound.item_id)
         session.append(_to_chat_message(inbound), limit=MESSAGE_HISTORY_LIMIT)
+        session.remember_inbound_id(inbound.msg_id)
         session.updated_at = _now_iso()
         await self._store.save(session)
         self._write(
@@ -229,7 +240,9 @@ class SessionMachine:
 
     @staticmethod
     def _is_duplicate(session: BuyerSession, msg_id: str) -> bool:
-        return any(message.msg_id == msg_id for message in session.messages)
+        return session.has_inbound_id(msg_id) or any(
+            message.msg_id == msg_id for message in session.messages
+        )
 
     def _write(
         self,

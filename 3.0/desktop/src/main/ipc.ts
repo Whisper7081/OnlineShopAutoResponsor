@@ -4,7 +4,11 @@ import type {
   TestQqRequest,
 } from '../shared/config';
 import { INVOKE_CHANNELS, IPC_CHANNELS, type InvokeChannel, type IpcResult } from '../shared/ipc';
-import { ConfigValidationError, StorageUnavailableError } from './configStore';
+import {
+  ConfigValidationError,
+  StorageCorruptError,
+  StorageUnavailableError,
+} from './configStore';
 
 /** ipcMain 的最小形状（测试中可替换） */
 export interface IpcMainLike {
@@ -222,7 +226,7 @@ export function registerIpcHandlers(
       try {
         return await dispatch(channel, handlers, args);
       } catch (error) {
-        if (error instanceof StorageUnavailableError) {
+        if (error instanceof StorageUnavailableError || error instanceof StorageCorruptError) {
           return { ok: false, code: 'storage_unavailable' };
         }
         if (error instanceof ConfigValidationError) {

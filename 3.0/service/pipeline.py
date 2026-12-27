@@ -233,7 +233,9 @@ class SupportAgent:
             self._log("message.skipped", inbound, result="closed", summary="会话已关闭")
             return PipelineOutcome(OutcomeStatus.CLOSED_SKIPPED)
 
-        if any(message.msg_id == inbound.msg_id for message in session.messages):
+        if session.has_inbound_id(inbound.msg_id) or any(
+            message.msg_id == inbound.msg_id for message in session.messages
+        ):
             self._log("message.duplicate", inbound, result="duplicate", summary="重复消息已忽略")
             return PipelineOutcome(OutcomeStatus.DUPLICATE)
 
@@ -264,6 +266,20 @@ class SupportAgent:
         # 先只读判断是否已达上限：超限时不调用 LLM、不转发通知，避免浪费与副作用
         if self._rate_limiter.is_limited():
             return self._rate_limited(inbound)
+        # 生成前最后一次状态确认：从入口到 record_inbound 之间可能已被暂停。
+        latest = await self._machine.get(inbound.buyer_id)
+        if latest.state is not SessionState.AUTO:
+            self._log(
+                "reply.skipped",
+                inbound,
+                result=latest.state.value,
+                summary="生成前会话已暂停/关闭，跳过自动回复",
+            )
+            return PipelineOutcome(
+                OutcomeStatus.PAUSED_SKIPPED
+                if latest.state is SessionState.PAUSED
+                else OutcomeStatus.CLOSED_SKIPPED
+            )
 
         should_customize = (
             inbound.has_attachment or inbound.has_customization_keyword
@@ -389,24 +405,48 @@ class SupportAgent:
         if summary_text:
             block = f"[历史对话摘要]\n{summary_text}"
             item_ctx = f"{item_ctx}\n\n{block}" if item_ctx else block
-        result = await self._tool_agent.run(
-            umo=umo,
-            event_id=inbound.msg_id,
-            buyer_id=inbound.buyer_id,
-            user_text=inbound.text,
-            history=history,
-            item_context=item_ctx,
-            image_urls=(
-                inbound.image_urls if self._settings.vision_understanding_enabled else ()
-            ),
-        )
+        try:
+            result = await self._tool_agent.run(
+                umo=umo,
+                event_id=inbound.msg_id,
+                buyer_id=inbound.buyer_id,
+                user_text=inbound.text,
+                history=history,
+                item_context=item_ctx,
+                image_urls=(
+                    inbound.image_urls if self._settings.vision_understanding_enabled else ()
+                ),
+            )
+        except Exception as exc:
+            # 工具 Agent 内部异常（如审计落盘失败）不得让消息静默丢失：
+            # 统一走 pause + 固定兜底话术 + 捞人。
+            reason = f"tool_agent_error:{exc.__class__.__name__}"
+            self._record_trace(
+                inbound,
+                started=time.perf_counter(),
+                steps=[
+                    TraceStep(
+                        step=1,
+                        kind="error",
+                        summary=f"工具 Agent 异常: {exc.__class__.__name__}",
+                        ok=False,
+                    )
+                ],
+                escalated=True,
+                escalation_reason=reason,
+            )
+            return await self._escalate(inbound, reason=reason)
         trace = result.trace
         if result.escalated:
             if self._trace_store is not None:
                 self._trace_store.record(trace)
             # 若由 request_human_takeover 工具已触发过捞人通知，避免重复刷群
+            # 只有“工具调用成功且通知确实送达”才抑制补发；否则必须补发捞人通知。
             already_notified = any(
-                s.tool_name == "request_human_takeover" and s.ok for s in trace.steps
+                s.tool_name == "request_human_takeover"
+                and s.ok
+                and s.summary.startswith("通知已送达")
+                for s in trace.steps
             )
             return await self._escalate(
                 inbound,
@@ -575,60 +615,72 @@ class SupportAgent:
             return
         send_fn = getattr(self._channel, "send_local_image", None)
         for image_id in image_ids:
-            found = self._items_kb.get_image_file(item_id, image_id)
-            if found is None:
-                continue
-            image_path, image_rec = found
-            if not callable(send_fn):
-                self._log(
-                    "reply.image.failed",
-                    inbound,
-                    result="unsupported",
-                    summary=f"通道不支持本地发图: {image_id}",
-                    extra={"item_id": item_id, "image_id": image_id},
-                )
-                continue
-            try:
-                remote_id = await send_fn(
-                    inbound.buyer_id, image_path, public_url=image_rec.public_url
-                )
-                preview_url = image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
-                img_summary = f"[商品图片] {image_rec.send_note or image_id}"
-                await self._append(
-                    inbound.buyer_id,
-                    img_summary,
-                    str(remote_id),
-                    item_id=item_id,
-                    image_urls=(preview_url,),
-                )
-                self._record_journal(
-                    inbound,
-                    role="agent",
-                    text=img_summary,
-                    kind="image",
-                    item_id=item_id,
-                    image_urls=(preview_url,),
-                    msg_id=str(remote_id),
-                )
-                self._log(
-                    "reply.image.sent",
-                    inbound,
-                    result="ok",
-                    summary=f"已发送商品图 {image_id}（{image_rec.send_note[:30]}）",
-                    extra={
-                        "item_id": item_id,
-                        "image_id": image_id,
-                        "remote_msg_id": str(remote_id),
-                    },
-                )
-            except Exception as exc:  # 发图失败绝不回滚已发出的文本回复
-                self._log(
-                    "reply.image.failed",
-                    inbound,
-                    result="error",
-                    summary=f"发图失败 {image_id}: {exc}"[:SUMMARY_LIMIT],
-                    extra={"item_id": item_id, "image_id": image_id},
-                )
+            async with self._machine.buyer_lock(inbound.buyer_id):
+                fresh = await self._machine.get(inbound.buyer_id)
+                if fresh.state is not SessionState.AUTO:
+                    self._log(
+                        "reply.image.skipped",
+                        inbound,
+                        result=fresh.state.value,
+                        summary="发图前会话已暂停/关闭，丢弃商品图",
+                    )
+                    return
+                found = self._items_kb.get_image_file(item_id, image_id)
+                if found is None:
+                    continue
+                image_path, image_rec = found
+                if not callable(send_fn):
+                    self._log(
+                        "reply.image.failed",
+                        inbound,
+                        result="unsupported",
+                        summary=f"通道不支持本地发图: {image_id}",
+                        extra={"item_id": item_id, "image_id": image_id},
+                    )
+                    continue
+                try:
+                    remote_id = await send_fn(
+                        inbound.buyer_id, image_path, public_url=image_rec.public_url
+                    )
+                    preview_url = (
+                        image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
+                    )
+                    img_summary = f"[商品图片] {image_rec.send_note or image_id}"
+                    await self._append_unlocked(
+                        inbound.buyer_id,
+                        img_summary,
+                        str(remote_id),
+                        item_id=item_id,
+                        image_urls=(preview_url,),
+                    )
+                    self._record_journal(
+                        inbound,
+                        role="agent",
+                        text=img_summary,
+                        kind="image",
+                        item_id=item_id,
+                        image_urls=(preview_url,),
+                        msg_id=str(remote_id),
+                    )
+                    self._log(
+                        "reply.image.sent",
+                        inbound,
+                        result="ok",
+                        summary=f"已发送商品图 {image_id}（{image_rec.send_note[:30]}）",
+                        extra={
+                            "item_id": item_id,
+                            "image_id": image_id,
+                            "remote_msg_id": str(remote_id),
+                        },
+                    )
+                except Exception as exc:  # 发图失败绝不回滚已发出的文本回复
+                    self._log(
+                        "reply.image.failed",
+                        inbound,
+                        result="error",
+                        summary=f"发图失败 {image_id}: {exc}"[:SUMMARY_LIMIT],
+                        extra={"item_id": item_id, "image_id": image_id},
+                    )
 
     # ------------------------------------------------------------------ 监控
     async def _observe_monitor(self, inbound: InboundMessage) -> None:
@@ -668,12 +720,30 @@ class SupportAgent:
         if not chunks:
             chunks = (text,)
         target_item_id = item_id if item_id is not None else inbound.item_id
+        # 每条 chunk 单独加锁：LLM 调用等长耗时工作不持锁；发送与 append 在锁内
+        # 原子完成，pause 拿到同一把锁后即可可靠阻止后续发送。
         for chunk in chunks:
-            delay = self._typing_delay(chunk)
-            if delay > 0:
-                await self._sleep(delay)
-            remote_id = await self._channel.send_reply(inbound, chunk)
-            await self._append(inbound.buyer_id, chunk, remote_id, item_id=target_item_id)
+            async with self._machine.buyer_lock(inbound.buyer_id):
+                fresh = await self._machine.get(inbound.buyer_id)
+                if fresh.state is not SessionState.AUTO:
+                    self._log(
+                        "reply.skipped",
+                        inbound,
+                        result=fresh.state.value,
+                        summary="发送前会话已暂停/关闭，丢弃候选回复",
+                    )
+                    return PipelineOutcome(
+                        OutcomeStatus.PAUSED_SKIPPED
+                        if fresh.state is SessionState.PAUSED
+                        else OutcomeStatus.CLOSED_SKIPPED
+                    )
+                delay = self._typing_delay(chunk)
+                if delay > 0:
+                    await self._sleep(delay)
+                remote_id = await self._channel.send_reply(inbound, chunk)
+                await self._append_unlocked(
+                    inbound.buyer_id, chunk, remote_id, item_id=target_item_id
+                )
             self._record_journal(
                 inbound,
                 role="agent",
@@ -728,9 +798,12 @@ class SupportAgent:
         self, inbound: InboundMessage, *, reason: str, notify: bool = True
     ) -> PipelineOutcome:
         """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
-        await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
-        remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
-        await self._append(inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id)
+        async with self._machine.buyer_lock(inbound.buyer_id):
+            await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
+            remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
+            await self._append_unlocked(
+                inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id
+            )
         self._record_journal(
             inbound,
             role="agent",
@@ -837,6 +910,21 @@ class SupportAgent:
         item_id: str | None = None,
         image_urls: tuple[str, ...] = (),
     ) -> None:
+        async with self._machine.buyer_lock(buyer_id):
+            await self._append_unlocked(
+                buyer_id, text, remote_id, item_id=item_id, image_urls=image_urls
+            )
+
+    async def _append_unlocked(
+        self,
+        buyer_id: str,
+        text: str,
+        remote_id: str,
+        *,
+        item_id: str | None = None,
+        image_urls: tuple[str, ...] = (),
+    ) -> None:
+        """调用方已持有 buyer_lock 时使用的 append 实现。"""
         session = await self._machine.get(buyer_id)
         if item_id:
             session.remember_item(item_id)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -19,9 +20,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from adapter_wiring import (
@@ -130,6 +132,87 @@ LIST_MESSAGE_LIMIT = 120
 
 #: 审计查询单次最多返回条数（防止一次读入整个 JSONL）
 AUDIT_MAX_LIMIT = 500
+
+#: 不需要本地 API token 的路由：健康检查与各平台带自身签名的回调入口。
+_PUBLIC_API_PATHS = frozenset(
+    {
+        "/healthz",
+        "/api/qq/events",
+        "/api/wecom/events",
+    }
+)
+_PUBLIC_API_PREFIXES = ("/docs", "/redoc", "/openapi.json")
+
+
+def _is_public_api_path(path: str) -> bool:
+    return (
+        path in _PUBLIC_API_PATHS
+        or path.startswith(_PUBLIC_API_PREFIXES)
+    )
+
+
+def _request_api_token(request: Request) -> str:
+    """从 Authorization: Bearer 或 X-API-Token 读取调用方提供的本地 API token。"""
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-api-token", "").strip()
+
+
+def _install_api_auth(app: FastAPI, settings: Settings) -> None:
+    """给桌面端/本地调用用的 HTTP API 加统一 token 与 Host/Origin 门禁。
+
+    平台回调路由自身带签名校验，/healthz 与 /docs 保持公开；其余 /api/* 必须携带
+    主进程注入的本地 API token，防止同机其他进程或网页绕过 Electron 密码门。
+    """
+    if not settings.local_api_auth_enabled:
+        logger.warning("LOCAL_API_AUTH_ENABLED=false：本地 HTTP API 鉴权已关闭（仅限开发/测试）")
+        return
+    expected = settings.local_api_token.get_secret_value().strip()
+    allowed_hosts = {
+        host.strip().lower()
+        for host in settings.local_api_allowed_hosts.split(",")
+        if host.strip()
+    } or {"127.0.0.1", "localhost", "::1"}
+
+    def _origin_allowed(origin: str) -> bool:
+        if origin == "app://desktop":
+            return True
+        try:
+            parts = urlsplit(origin)
+        except ValueError:
+            return False
+        return (
+            parts.scheme in {"http", "https"}
+            and (parts.hostname or "").lower() in allowed_hosts
+        )
+
+    @app.middleware("http")
+    async def _local_api_guard(request: Request, call_next: Any) -> Any:
+        if request.method == "OPTIONS" or _is_public_api_path(request.url.path):
+            return await call_next(request)
+        host = request.headers.get("host", "").strip().lower()
+        hostname = host.split(":", 1)[0].strip("[]")
+        if hostname and hostname not in allowed_hosts:
+            return JSONResponse(status_code=400, content={"detail": "非法 Host 请求头"})
+        origin = request.headers.get("origin", "").strip().lower()
+        if origin and not _origin_allowed(origin):
+            return JSONResponse(status_code=403, content={"detail": "非法 Origin 请求头"})
+        if not expected:
+            return JSONResponse(status_code=503, content={"detail": "本地 API 令牌未配置"})
+        provided = _request_api_token(request)
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(status_code=401, content={"detail": "缺少或无效的本地 API 令牌"})
+        return await call_next(request)
+
+
+def _ensure_api_auth_configured(settings: Settings) -> None:
+    """开启本地 API 鉴权却没有 token 时启动期显式失败，禁止无鉴权裸奔。"""
+    if settings.local_api_auth_enabled and not settings.local_api_token.get_secret_value().strip():
+        raise ConfigError(
+            "缺少 LOCAL_API_TOKEN：桌面端会由主进程注入；独立启动后端时请设置该环境变量，"
+            "或仅在开发/测试环境设置 LOCAL_API_AUTH_ENABLED=false"
+        )
 
 
 # --------------------------------------------------------------------- 模型
@@ -848,6 +931,7 @@ def create_app(
     xianyu_validator: CookieValidator | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
+    _ensure_api_auth_configured(resolved)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -913,6 +997,7 @@ def create_app(
             if resolved.qq_chat_enabled or resolved.wecom_chat_enabled
             else None
         )
+        app.state.chat_responder = chat_responder
 
         # 学习/记忆：客户档案、话术库、每日总结（数据只落本地，不进仓库）
         learning_store = LearningStore(resolved.learning_data_dir)
@@ -1253,6 +1338,7 @@ def create_app(
                 await aclose()
 
     app = FastAPI(title="xianyu-custom-agent", version="0.1.0", lifespan=lifespan)
+    _install_api_auth(app, resolved)
 
     def _agent(request: Request) -> SupportAgent:
         return cast(SupportAgent, request.app.state.agent)
@@ -1575,10 +1661,11 @@ def create_app(
     ) -> QQEventResponse | QQValidationResponse:
         """QQ 事件回调（webhook 接入方式）.
 
-        - op=13 回调地址校验：用 Bot Secret 派生 Ed25519 私钥，对 `event_ts + plain_token`
-          签名后返回 `{plain_token, signature}`；
+        - op=13 回调地址校验：仅在配置了 `QQ_VALIDATION_TOKEN` 且调用方携带同一
+          一次性令牌时签名返回；未配置时拒绝，避免把服务当签名预言机；
         - 事件推送：校验 `X-Signature-Ed25519`（十六进制签名）与
-          `X-Signature-Timestamp`（签名体 = timestamp + 原始 body），校验失败返回 401 并审计；
+          `X-Signature-Timestamp`（签名体 = timestamp + 原始 body）及其新鲜度，
+          校验失败返回 401 并审计；同一签名事件重放会被拒绝；
         - 通过后才进入白名单 / 目标群等业务约束。
         """
         runtime = _qq(request)
@@ -1591,6 +1678,23 @@ def create_app(
         audit = cast(AuditSink, request.app.state.audit)
         secret = resolved.qq_bot_secret.get_secret_value()
         if payload.op == VALIDATION_OP:
+            expected_validation = resolved.qq_validation_token.get_secret_value().strip()
+            provided_validation = (
+                request.query_params.get("validation_token", "").strip()
+                or request.headers.get("X-Xianyu-Validation-Token", "").strip()
+            )
+            if not expected_validation or not provided_validation or not hmac.compare_digest(
+                provided_validation, expected_validation
+            ):
+                audit.write(
+                    AuditEntry(
+                        event="qq.webhook.validation_denied",
+                        actor="qq",
+                        summary="op=13 校验令牌未配置或不匹配，已拒绝",
+                        result="denied",
+                    )
+                )
+                raise HTTPException(status_code=403, detail="回调校验令牌无效")
             data = payload.d or {}
             plain_token = data.get("plain_token")
             event_ts = data.get("event_ts")
@@ -1622,7 +1726,11 @@ def create_app(
         timestamp = request.headers.get("X-Signature-Timestamp", "")
         raw_body = await request.body()
         if not verify_event_signature(
-            secret, body=raw_body, signature_hex=signature_hex, timestamp=timestamp
+            secret,
+            body=raw_body,
+            signature_hex=signature_hex,
+            timestamp=timestamp,
+            max_skew_seconds=resolved.qq_webhook_max_skew_seconds,
         ):
             audit.write(
                 AuditEntry(
@@ -1633,6 +1741,27 @@ def create_app(
                 )
             )
             raise HTTPException(status_code=401, detail="webhook 签名校验失败")
+
+        replay_key = f"{timestamp}:{signature_hex}"
+        existing_replay = getattr(request.app.state, "qq_webhook_seen", None)
+        if isinstance(existing_replay, set):
+            seen_replay: set[str] = existing_replay
+        else:
+            seen_replay = set()
+            request.app.state.qq_webhook_seen = seen_replay
+        if replay_key in seen_replay:
+            audit.write(
+                AuditEntry(
+                    event="qq.webhook.replay_denied",
+                    actor="qq",
+                    summary="重复的已签名 webhook 请求，已拒绝",
+                    result="denied",
+                )
+            )
+            raise HTTPException(status_code=409, detail="重复的 webhook 请求")
+        seen_replay.add(replay_key)
+        if len(seen_replay) > 1024:
+            seen_replay.pop()
 
         return await handle_event(
             runtime=runtime,
@@ -1994,6 +2123,9 @@ def create_app(
             replace_prompt = getattr(active_pipeline_agent, "replace_base_system_prompt", None)
             if callable(replace_prompt):
                 replace_prompt(build_system_prompt(rules))
+        chat_responder_now = getattr(request.app.state, "chat_responder", None)
+        if isinstance(chat_responder_now, GroupChatResponder):
+            chat_responder_now.replace_rules(rules)
         logger.info("回复规则已重载 sha=%s", rules.sha256)
         return RulesReloadResponse(
             sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)
@@ -2159,9 +2291,12 @@ def create_app(
     @app.post("/api/sessions/{buyer_id}/pause")
     async def pause_session(request: Request, buyer_id: str, payload: PauseRequest) -> SessionView:
         try:
-            session = await _machine(request).pause(
-                buyer_id, reason=payload.reason, actor=payload.actor
-            )
+            machine = _machine(request)
+            # 与发送/发图/接管共用同一把买家锁：暂停返回后，不会再有在途自动回复发出。
+            async with machine.buyer_lock(buyer_id):
+                session = await machine.pause(
+                    buyer_id, reason=payload.reason, actor=payload.actor
+                )
         except SessionTransitionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return _view(session)
@@ -2171,7 +2306,9 @@ def create_app(
         request: Request, buyer_id: str, payload: ResumeRequest
     ) -> ResumeResponse:
         try:
-            session, history = await _machine(request).resume(buyer_id, actor=payload.actor)
+            machine = _machine(request)
+            async with machine.buyer_lock(buyer_id):
+                session, history = await machine.resume(buyer_id, actor=payload.actor)
         except SessionTransitionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         view = _view(session)
@@ -2436,6 +2573,11 @@ def create_app(
     async def summarize_now(request: Request, day: str | None = None) -> SummaryView:
         """立刻跑一次每日总结（运维/联调用），会写文件并更新话术库。"""
         _learning_store(request)  # 未启用时直接 503
+        if day is not None:
+            try:
+                _learning_store(request)._validated_day(day)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         summarizer = getattr(request.app.state, "summarizer", None)
         if not isinstance(summarizer, DailySummarizer):
             raise HTTPException(status_code=503, detail="学习模块未启用")

@@ -28,6 +28,13 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # ---- 本地 HTTP API 鉴权 ----
+    # 桌面端主进程每次启动生成随机 token，经环境变量注入后端；独立运行后端时
+    # 必须显式提供同一个 token，或显式关闭鉴权（仅限本机开发/测试）。
+    local_api_auth_enabled: bool = True
+    local_api_token: SecretStr = SecretStr("")
+    local_api_allowed_hosts: str = "127.0.0.1,localhost,::1"
+
     # ---- LLM（OpenAI 兼容；支持多供应商 + 切换 + 故障转移） ----
     # 单供应商模式（llm_providers_json 为空时生效）
     llm_api_key: SecretStr = SecretStr("")
@@ -54,6 +61,12 @@ class Settings(BaseSettings):
     qq_admin_user_ids: str = ""
     # 为 true（或 QQ_ADMIN_USER_IDS 含 *）时，群内任何人 @机器人 均可使用（仅建议内部群）
     qq_allow_all_group_members: bool = False
+    # QQ 回调地址校验（op=13）的一次性本地令牌；未配置时拒绝 op=13，避免任意
+    # 调用方把服务当作 Ed25519 签名预言机。QQ 回调 URL 可携带
+    # `?validation_token=...`，或通过请求头 X-Xianyu-Validation-Token 传入。
+    qq_validation_token: SecretStr = SecretStr("")
+    # QQ 事件签名时间戳允许的最大偏差（秒）；超过即拒绝，防重放。
+    qq_webhook_max_skew_seconds: float = 300.0
     # 发消息的 API 域名（注意与取 token 的 bots.qq.com 不同）
     qq_api_base: str = "https://api.sgroup.qq.com"
     # 取 AppAccessToken 的地址
@@ -176,7 +189,8 @@ class Settings(BaseSettings):
 
     # ---- 回复护栏 ----
     max_reply_chars: int = 200
-    # 自动回复频率上限（条/分钟）；0 = 不限制。超过上限时暂停该会话并转人工接管
+    # 自动回复频率上限（条/分钟）；0 = 不限制。超过上限时跳过自动回复并写审计，
+    # 会话保持 auto（窗口滚动后恢复）；不改变会话状态。
     auto_reply_rate_limit_per_minute: int = 0
 
     # ---- 受控 Tool-Calling Agent（AstrBot 演进开关） ----

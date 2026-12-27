@@ -112,6 +112,40 @@ async def test_paused_session_records_but_never_replies(
     assert "reply.skipped" in audit.events()
 
 
+async def test_pause_during_generation_prevents_inflight_reply(
+    settings_factory: Callable[..., Settings],
+    channel: MockXianyuChannel,
+    store: InMemorySessionStore,
+    machine: SessionMachine,
+    audit: InMemoryAuditLog,
+) -> None:
+    """LLM 生成期间被人工暂停：候选回复必须在发送前被丢弃。"""
+    import asyncio
+
+    class SlowLLM:
+        async def complete(self, *, system: str, turns: list[object]) -> str:
+            await asyncio.sleep(0.01)
+            return "这条回复不应发出。"
+
+    settings = settings_factory()
+    agent = SupportAgent(
+        settings=settings,
+        channel=channel,
+        store=store,
+        machine=machine,
+        rules=load_reply_rules(settings.reply_rules_path),
+        llm=SlowLLM(),  # type: ignore[arg-type]
+        audit=audit,
+    )
+    task = asyncio.create_task(agent.handle(inbound("m-race", "在吗")))
+    await asyncio.sleep(0)
+    await machine.pause("buyer-1", reason="manual", actor="desktop")
+    outcome = await task
+    assert outcome.status is OutcomeStatus.PAUSED_SKIPPED
+    assert channel.sent_texts == []
+    assert (await machine.get("buyer-1")).state is SessionState.PAUSED
+
+
 async def test_guard_violation_escalates_instead_of_sending(
     make_agent: MakeAgent,
     channel: MockXianyuChannel,

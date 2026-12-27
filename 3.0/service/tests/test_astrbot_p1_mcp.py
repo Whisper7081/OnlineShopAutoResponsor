@@ -45,6 +45,7 @@ def test_load_mcp_server_specs_validation_and_env_secret() -> None:
                 "name": "local_py",
                 "transport": "stdio",
                 "command": ["python", "-m", "my_mcp"],
+                "allowed_tools": ["echo"],
             },
             {
                 "name": "disabled_srv",
@@ -74,9 +75,37 @@ def test_load_mcp_server_specs_validation_and_env_secret() -> None:
         ),
         json.dumps([{"name": "no_url", "transport": "http"}]),
         json.dumps([{"name": "no_cmd", "transport": "stdio", "command": []}]),
+        json.dumps([{"name": "no_whitelist", "transport": "http", "url": "http://x"}]),
+        json.dumps(
+            [
+                {
+                    "name": "empty_whitelist",
+                    "transport": "http",
+                    "url": "http://x",
+                    "allowed_tools": [],
+                }
+            ]
+        ),
     ):
         with pytest.raises(McpConfigError):
             load_mcp_server_specs(bad)
+
+    # 未列入 allowed_tools 的远端工具不会暴露；write_tools 只是权限标记，
+    # 不能绕过 allowed_tools 白名单。
+    specs = load_mcp_server_specs(
+        json.dumps(
+            [
+                {
+                    "name": "strict",
+                    "transport": "http",
+                    "url": "https://mcp.example/rpc",
+                    "allowed_tools": ["read_only"],
+                    "write_tools": ["not_allowed"],
+                }
+            ]
+        )
+    )
+    assert specs[0].allowed_tools == frozenset({"read_only"})
 
 
 @pytest.mark.asyncio
@@ -275,6 +304,7 @@ async def test_stdio_mcp_transport_end_to_end() -> None:
         transport="stdio",
         command=(sys.executable, "-c", server_script),
         timeout_seconds=5.0,
+        allowed_tools=frozenset({"echo"}),
     )
     registry = McpToolRegistry([spec], transport_factory=StdioMcpTransport)
     try:

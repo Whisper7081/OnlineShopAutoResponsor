@@ -22,6 +22,18 @@
 
 密钥不得回显，不得写日志、审计、明文 `config.json` 或提交内容。有关设置密码门、IPC token 与 renderer 禁区见[桌面端开发约定](desktop-development.md)。
 
+## 本地 HTTP API 鉴权
+
+后端默认开启本地 HTTP API 鉴权：除 `/healthz`、`/docs`、`/openapi.json`、`/redoc` 与各平台带自身签名的回调入口（`/api/qq/events`、`/api/wecom/events`）外，所有 `/api/*` 请求必须携带 `X-API-Token: <token>` 或 `Authorization: Bearer <token>`，并校验 `Host`/`Origin` 为允许的本机来源。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `LOCAL_API_AUTH_ENABLED` | `true` | 本地 API token 鉴权开关；仅本机开发/测试可显式设为 `false` |
+| `LOCAL_API_TOKEN` | 空 | 本地 API token；桌面端由 Electron 主进程每次启动随机生成并注入，独立启动后端时必须手动设置，开启鉴权但为空时启动失败 |
+| `LOCAL_API_ALLOWED_HOSTS` | `127.0.0.1,localhost,::1` | 允许的 Host 与 http(s) Origin 主机名，逗号分隔 |
+
+桌面端打包态由 `app://` 协议代理在后端请求上自动附加 token；开发态（存在 `ELECTRON_RENDERER_URL`）由主进程对后端传入 `LOCAL_API_AUTH_ENABLED=false`，不修改 Vite 构建配置。渲染进程始终拿不到 token。
+
 ## 主要环境变量
 
 ### LLM
@@ -43,7 +55,8 @@
 | `SESSION_HISTORY_LIMIT` | 会话历史长度 | 已支持 |
 | `QQ_BOT_APPID` / `QQ_BOT_SECRET` | QQ 官方 Bot 凭据 | 已支持；相关项需按代码校验完整配置 |
 | `QQ_TARGET_GROUP_OPENID` | QQ 目标群 | 已支持 |
-| `QQ_ADMIN_USER_IDS` / `QQ_ALLOW_ALL_GROUP_MEMBERS` | QQ 指令授权 | 已支持 |
+| `QQ_ADMIN_USER_IDS` / `QQ_ALLOW_ALL_GROUP_MEMBERS` | QQ 指令授权 | 已支持；`QQ_ALLOW_ALL_GROUP_MEMBERS` 默认 `false`，只允许白名单管理员 |
+| `QQ_VALIDATION_TOKEN` / `QQ_WEBHOOK_MAX_SKEW_SECONDS` | QQ webhook `op=13` 地址校验令牌与事件时间戳最大偏差 | 已支持；`QQ_VALIDATION_TOKEN` 为空时拒绝 op=13，默认偏差 300 秒 |
 | `QQ_WS_ENABLED` / `QQ_WS_URL` / `QQ_WS_INTENTS` | QQ WebSocket 事件接入 | 已支持 |
 | `QQ_NL_*` / `QQ_CHAT_*` | QQ 自然语言指令与群答疑 | 已支持，`QQ_NL_ENABLED` 默认开启，`QQ_CHAT_ENABLED` 默认关闭 |
 | `WECOM_BOT_ID` / `WECOM_BOT_SECRET` / `WECOM_TARGET_CHAT_ID` | 企业微信智能机器人长连接凭据与目标群 | 已支持；三项半配置会启动失败 |

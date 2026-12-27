@@ -146,9 +146,18 @@ def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> Function
     async def _run(args: Mapping[str, Any], _umo: str, buyer_id: str) -> ToolResult:
         if provider is None:
             return ToolResult(ok=False, output="买家上下文提供者未启用", summary="上下文未启用")
-        target = str(args.get("buyer_id") or buyer_id).strip()
+        # 安全边界：只允许读取当前会话买家，忽略模型传入的任意 buyer_id，
+        # 避免提示注入诱导 Agent 读取其他买家的历史。
+        target = buyer_id.strip()
         if not target:
-            return ToolResult(ok=False, output="缺少 buyer_id", summary="缺少 buyer_id")
+            return ToolResult(ok=False, output="缺少当前会话 buyer_id", summary="缺少 buyer_id")
+        requested = str(args.get("buyer_id") or "").strip()
+        if requested and requested != target:
+            return ToolResult(
+                ok=False,
+                output="拒绝读取其他买家上下文：只允许查询当前会话买家",
+                summary="拒绝跨买家上下文读取",
+            )
         ctx = await provider.load(target)
         if ctx is None:
             return ToolResult(
@@ -176,9 +185,12 @@ def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> Function
     return FunctionTool(
         spec=ToolSpec(
             name="get_buyer_context",
-            description="只读查询买家历史会话状态、最近脱敏消息与最近真人口径",
+            description=(
+                "只读查询当前买家历史会话状态、最近脱敏消息与最近真人口径"
+                "（不接受其他买家 ID）"
+            ),
             access=ToolAccess.READ,
-            parameters={"buyer_id": {"type": "string", "description": "买家 ID，默认当前买家"}},
+            parameters={},
         ),
         handler=_run,
     )
@@ -390,10 +402,12 @@ def build_builtin_tools(
 
     active_retriever = retriever or HybridRetriever()
 
-    async def _on_takeover(umo: str, buyer_id: str, reason: str) -> None:
+    async def _on_takeover(umo: str, buyer_id: str, reason: str) -> bool:
         await machine.pause(buyer_id, reason=f"tool_takeover:{reason}", actor="agent")
-        if notifier is not None:
-            try:
+        if notifier is None:
+            return False
+        try:
+            return bool(
                 await notifier.send_escalation(
                     EscalationNotice(
                         buyer_id=buyer_id,
@@ -403,9 +417,10 @@ def build_builtin_tools(
                         msg_id="tool-takeover",
                     )
                 )
-            except Exception:
-                # 捞人通知失败不得阻断会话 pause
-                pass
+            )
+        except Exception:
+            # 捞人通知失败不得阻断会话 pause；返回 False 让管线补发通知。
+            return False
 
     return (
         _build_item_knowledge_tool(items_kb, retriever=active_retriever),

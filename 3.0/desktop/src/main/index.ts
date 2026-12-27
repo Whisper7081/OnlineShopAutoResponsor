@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } from 'electron';
@@ -11,11 +12,14 @@ import { BackendManager, DEFAULT_BACKEND_OPTIONS } from './backend';
 import { ConfigStore } from './configStore';
 import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
 import { createNodeBackendDeps } from './nodeProcess';
-import { backendUrl, isBackendPath, resolveRendererFile } from './protocol';
+import { backendUrl, isBackendPath, resolveRendererFile, withApiToken } from './protocol';
 import { testQqConnection } from './qqTest';
 import { fetchProviderModels } from './providerModels';
 import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
 import { extractXianyuCookieString } from './xianyuCookies';
+
+//: 本地 API token：默认每次应用启动随机生成；外部后端模式可由主进程环境变量注入同一 token。
+const localApiToken = process.env.LOCAL_API_TOKEN?.trim() || randomBytes(32).toString('hex');
 
 const devServerUrl = process.env.ELECTRON_RENDERER_URL;
 const isTrustedSender = makeTrustedSenderCheck(devServerUrl);
@@ -86,7 +90,10 @@ function registerAppProtocol(): void {
         init.duplex = 'half';
       }
       try {
-        return await net.fetch(backendUrl(port, url.pathname, url.search), init);
+        return await net.fetch(
+          backendUrl(port, url.pathname, url.search),
+          withApiToken(init, localApiToken),
+        );
       } catch {
         return new Response(null, { status: 502 });
       }
@@ -147,11 +154,17 @@ function openXianyuLoginWindow(): Promise<IpcResult<XianyuLoginResponse>> {
         if (!loginWin.isDestroyed()) {
           loginWin.setTitle('已检测到闲鱼登录态，正在校验并写入钥匙串…');
         }
-        const response = await net.fetch(backendUrl(port, '/api/xianyu/login', ''), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cookie: cookieString }),
-        });
+        const response = await net.fetch(
+          backendUrl(port, '/api/xianyu/login', ''),
+          withApiToken(
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ cookie: cookieString }),
+            },
+            localApiToken,
+          ),
+        );
         if (!response.ok) {
           if (!loginWin.isDestroyed()) {
             loginWin.setTitle('本地后端校验异常，请刷新页面重试或手动粘贴 Cookie');
@@ -205,7 +218,14 @@ async function bootstrap(): Promise<void> {
           port: targetPort,
         }),
       logFile,
-      () => ({ ...packagedEnv, ...configStore.toBackendEnv() }),
+      () => ({
+        ...packagedEnv,
+        ...configStore.toBackendEnv(),
+        LOCAL_API_TOKEN: localApiToken,
+        // 开发态走 Vite 代理（未改构建配置注入 token）：仅在 dev 关闭本地 API 鉴权；
+        // 打包态始终启用 token 鉴权（app:// 代理负责注入 X-API-Token）。
+        ...(devServerUrl ? { LOCAL_API_AUTH_ENABLED: 'false' } : {}),
+      }),
     ),
     { port, ...DEFAULT_BACKEND_OPTIONS },
   );
@@ -222,11 +242,17 @@ async function bootstrap(): Promise<void> {
       {
         store: configStore,
         submitXianyuCookie: async (cookie) => {
-          const response = await net.fetch(backendUrl(port, '/api/xianyu/login', ''), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cookie }),
-          });
+          const response = await net.fetch(
+            backendUrl(port, '/api/xianyu/login', ''),
+            withApiToken(
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cookie }),
+              },
+              localApiToken,
+            ),
+          );
           if (!response.ok) {
             return { ok: false, message: '本地服务暂不可用，无法校验 Cookie' };
           }
@@ -245,7 +271,20 @@ async function bootstrap(): Promise<void> {
       return { ok: false as const, code: 'unauthorized' as const };
     }
     const draftKey = request.apiKey?.trim() ?? '';
-    const apiKey = draftKey || configStore.getProviderApiKey(request.apiKeyEnv ?? '');
+    // 已保存的 Key 只能发往已保存配置中的同一 base_url；换了主机必须提供草稿 Key。
+    const apiKeyEnv = request.apiKeyEnv ?? '';
+    const canUseSaved = configStore.hasProviderKeyFor(apiKeyEnv, request.baseUrl);
+    const apiKey = draftKey || (canUseSaved ? configStore.getProviderApiKey(apiKeyEnv) : '');
+    if (!apiKey) {
+      return {
+        ok: true as const,
+        data: {
+          ok: false,
+          models: [],
+          message: '该地址与已保存的供应商配置不一致，请先填写 API Key 再获取模型',
+        },
+      };
+    }
     const result = await fetchProviderModels({
       baseUrl: request.baseUrl,
       apiKey,
@@ -296,8 +335,20 @@ async function bootstrap(): Promise<void> {
         if (!auth.validateToken(token)) return { ok: false, code: 'unauthorized' };
         const saved = configStore.readConfig();
         const appId = request?.appId?.trim() || saved.qqBotAppId;
-        const secret = request?.secret?.trim() || configStore.getQqBotSecret();
         const tokenUrl = request?.tokenUrl?.trim() || saved.qqTokenUrl;
+        // 已保存的 QQ Secret 只允许发往已保存的 token URL；换地址必须提供草稿 Secret。
+        const urlUnchanged = tokenUrl === saved.qqTokenUrl;
+        const secret =
+          request?.secret?.trim() || (urlUnchanged ? configStore.getQqBotSecret() : '');
+        if (!secret) {
+          return {
+            ok: true,
+            data: {
+              connected: false,
+              message: '该鉴权地址与已保存的 QQ 配置不一致，请先填写 AppSecret 再测试',
+            },
+          };
+        }
         const result = await testQqConnection({ appId, secret, tokenUrl });
         return { ok: true, data: result };
       },

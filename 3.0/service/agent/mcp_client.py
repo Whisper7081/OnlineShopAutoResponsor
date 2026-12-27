@@ -146,6 +146,10 @@ def load_mcp_server_specs(
         allowed_tools = _parse_str_set(
             item.get("allowed_tools"), field_name="allowed_tools", position=position
         )
+        if not allowed_tools:
+            raise McpConfigError(
+                f"MCP_SERVERS_JSON 第 {position} 项缺少 allowed_tools：必须显式声明工具白名单"
+            )
         write_tools = _parse_str_set(
             item.get("write_tools"), field_name="write_tools", position=position
         )
@@ -487,11 +491,13 @@ class McpToolRegistry:
                     raw_name = str(item.get("name") or "").strip()
                     if not raw_name:
                         continue
-                    if spec.allowed_tools and raw_name not in spec.allowed_tools:
-                        continue
                     desc = str(item.get("description") or "").strip()
                     raw_schema = item.get("inputSchema")
                     schema = dict(raw_schema) if isinstance(raw_schema, Mapping) else {}
+                    # 只暴露显式 allowed_tools 白名单内的工具（fail-closed）；
+                    # 未列入 write_tools 的白名单工具按 READ 处理。
+                    if raw_name not in spec.allowed_tools:
+                        continue
                     access = (
                         ToolAccess.WRITE if raw_name in spec.write_tools else ToolAccess.READ
                     )

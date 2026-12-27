@@ -8,6 +8,14 @@ export interface ProviderModelsParams {
   apiKeyEnv?: string;
 }
 
+/** 本地开发可显式使用回环 HTTP；其他地址必须 HTTPS，避免已保存密钥明文外泄。 */
+export function isSecureEndpoint(url: URL): boolean {
+  if (url.protocol === 'https:') return true;
+  if (url.protocol !== 'http:') return false;
+  const host = url.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
 const MAX_RESPONSE_CHARS = 2_000_000;
 const MAX_MODELS = 500;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -78,8 +86,8 @@ export async function fetchProviderModels(
   } catch {
     return { ok: false, models: [], message: 'API 地址格式不正确' };
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return { ok: false, models: [], message: 'API 地址必须以 http:// 或 https:// 开头' };
+  if (!isSecureEndpoint(url)) {
+    return { ok: false, models: [], message: 'API 地址必须使用 https://（本机回环地址例外）' };
   }
   if (url.username || url.password) {
     return { ok: false, models: [], message: 'API 地址不能包含账号或密码' };

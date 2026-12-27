@@ -2,6 +2,8 @@
 
 运行期契约以 FastAPI 应用实际暴露的 `/docs` 和 `/openapi.json` 为准。本页登记当前已实现的接口与规划接口；新增或变更接口时，先完成后端实现与测试，再更新本页，随后更新 `desktop/src/shared/` 类型及前端测试。
 
+**鉴权约定**：除 `/healthz`、`/docs`、`/openapi.json`、`/redoc` 与平台带签名回调（`/api/qq/events`、`/api/wecom/events`）外，所有 `/api/*` 请求必须携带 `X-API-Token` 或 `Authorization: Bearer`，并满足本机 Host/Origin 约束；桌面端由主进程自动注入。详见[配置与密钥](configuration.md#本地-http-api-鉴权)。
+
 ## 已实现接口
 
 | 方法 | 路径 | 用途 |
@@ -40,7 +42,7 @@
 | POST | `/api/learning/profiles/{buyer_id}/received` | 人工标记“已确认收货” |
 | DELETE | `/api/learning/profiles/{buyer_id}` | 删除客户档案；只能由人工选择触发 |
 | GET | `/api/learning/summaries` | 历史每日总结 |
-| POST | `/api/learning/summarize` | 立即执行一次每日总结，供运维或联调使用 |
+| POST | `/api/learning/summarize` | 立即执行一次每日总结，供运维或联调使用；`day` 仅接受合法 `YYYY-MM-DD`，否则 422 |
 | GET | `/api/learning/playbook` | 当前话术库 |
 
 ## 规划接口（未实现）

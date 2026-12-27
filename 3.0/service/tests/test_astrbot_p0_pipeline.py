@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from typing import Any
 
 import pytest
@@ -32,7 +33,7 @@ from wecom.crypto import WecomCallbackCrypto
 
 QQ_GROUP = "group-1"
 QQ_SECRET = "sekret"
-QQ_TS = "1700000000"
+QQ_VALIDATION_TOKEN = "validation-token-1"
 
 WECOM_ENCODING_KEY = (
     base64.b64encode(b"abcdefghijklmnopqrstuvwxyz012345").decode("ascii").rstrip("=")
@@ -76,15 +77,16 @@ class _StubAdapter:
 
 
 def _sign_qq_post(client: TestClient, payload: dict[str, object]) -> Any:
+    timestamp = str(int(time.time()))
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    sig = sign_event_body(QQ_SECRET, body=body, timestamp=QQ_TS)
+    sig = sign_event_body(QQ_SECRET, body=body, timestamp=timestamp)
     return client.post(
         "/api/qq/events",
         content=body,
         headers={
             "Content-Type": "application/json",
             "X-Signature-Ed25519": sig,
-            "X-Signature-Timestamp": QQ_TS,
+            "X-Signature-Timestamp": timestamp,
         },
     )
 
@@ -147,6 +149,7 @@ def test_qq_webhook_respects_adapter_stop_gate(settings_factory) -> None:
             qq_bot_secret=QQ_SECRET,
             qq_target_group_openid=QQ_GROUP,
             qq_admin_user_ids="admin-1",
+            qq_validation_token=QQ_VALIDATION_TOKEN,
         ),
         llm=FakeLLM(["ok"]),
         qq_client=qq_client,
@@ -177,6 +180,7 @@ def test_qq_webhook_respects_adapter_stop_gate(settings_factory) -> None:
         # op=13 地址校验不受停止影响
         val_res = client.post(
             "/api/qq/events",
+            headers={"X-Xianyu-Validation-Token": QQ_VALIDATION_TOKEN},
             json={"op": 13, "d": {"plain_token": "tok-1", "event_ts": "123"}},
         )
         assert val_res.status_code == 200
@@ -203,10 +207,14 @@ def test_qq_webhook_respects_adapter_stop_gate(settings_factory) -> None:
             e["event"] for e in client.get("/api/audit").json()["entries"]
         ]
 
-        # 3. 恢复 qq_default 后同一事件正常执行
+        # 3. 恢复 qq_default 后同一事件正常执行（用新时间戳重新签名，旧签名重放会被拒绝）
         tog_on = client.post("/api/adapters/qq_default/toggle", json={"enabled": True})
         assert tog_on.status_code == 200
-        res_again = _sign_qq_post(client, resume_payload)
+        resumed_payload = {
+            **resume_payload,
+            "d": {**resume_payload["d"], "id": "evt-qq-3"},  # type: ignore[dict-item]
+        }
+        res_again = _sign_qq_post(client, resumed_payload)
         assert res_again.status_code == 200
         assert res_again.json()["handled"] is True
         assert client.get("/api/sessions/buyer-1").json()["state"] == "auto"
@@ -352,3 +360,59 @@ def test_app_assembles_unified_pipeline_with_single_turn_runner(settings_factory
         assert isinstance(pipeline, UnifiedPipeline)
         assert isinstance(app.state.pipeline_agent, SingleTurnAgentRunner)
         assert client.get("/healthz").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_dispatch_channel_enforces_paused_gate_and_guards_handler_reply() -> None:
+    """生产渠道入口 dispatch_channel 也必须过 paused 门禁与后置护栏。"""
+    audit = InMemoryAuditLog()
+    mgr = AdapterManager(audit=audit)
+    mgr.register(_StubAdapter("xianyu_default", "xianyu"))
+    await mgr.start_adapter("xianyu_default")
+    calls: list[str] = []
+
+    async def _handler(ev: ChannelEvent) -> ChannelDispatchResult:
+        calls.append(ev.event_id)
+        return ChannelDispatchResult(handled=True, reply="最低价包邮，今天保证发货！")
+
+    pipeline = UnifiedPipeline(
+        adapters=mgr,
+        agent=SingleTurnAgentRunner(llm=FakeLLM(["ok"]), base_system_prompt="[规则]"),
+        guard_check=check_reply,
+        audit=audit,
+        get_session_state=lambda _umo: "paused",
+    )
+    ev = ChannelEvent(
+        channel="xianyu",
+        event_id="evt-dispatch-paused",
+        conversation_id="b-paused",
+        sender_id="b-paused",
+        text="能便宜吗",
+        is_group=False,
+        instance_id="xianyu_default",
+    )
+    out = await pipeline.dispatch_channel(ev, handler=_handler)
+    assert out.status is UnifiedStatus.PAUSED_SKIPPED
+    assert out.reply is None
+    # 渠道 handler 仍可记录入站，但不得把自动回复透传出去
+    assert calls == ["evt-dispatch-paused"]
+
+    auto = UnifiedPipeline(
+        adapters=mgr,
+        agent=SingleTurnAgentRunner(llm=FakeLLM(["ok"]), base_system_prompt="[规则]"),
+        guard_check=check_reply,
+        audit=audit,
+    )
+    ev2 = ChannelEvent(
+        channel="xianyu",
+        event_id="evt-dispatch-guard",
+        conversation_id="b-auto",
+        sender_id="b-auto",
+        text="能便宜吗",
+        is_group=False,
+        instance_id="xianyu_default",
+    )
+    out2 = await auto.dispatch_channel(ev2, handler=_handler)
+    assert out2.status is UnifiedStatus.GUARD_BLOCKED
+    assert out2.reply == "稍等，我帮您确认一下"
+    assert "pipeline.guard_blocked" in audit.events()

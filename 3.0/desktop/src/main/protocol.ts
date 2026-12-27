@@ -27,3 +27,13 @@ export function resolveRendererFile(rootDir: string, pathname: string): string |
 export function backendUrl(port: number, pathname: string, search: string): string {
   return `http://127.0.0.1:${port}${pathname}${search}`;
 }
+
+/**
+ * 把本地 API token 注入发往后端的请求头。
+ * token 只保存在主进程内存中，不进入 renderer、preload、localStorage 或配置文件。
+ */
+export function withApiToken(init: RequestInit, token: string): RequestInit {
+  const headers = new Headers(init.headers ?? {});
+  if (token.trim()) headers.set('X-API-Token', token.trim());
+  return { ...init, headers };
+}

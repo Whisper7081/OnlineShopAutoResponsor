@@ -142,6 +142,8 @@ class BuyerSession:
     buyer_nick: str = ""
     item_ids: list[str] = field(default_factory=list)
     summary: str = ""
+    #: 最近处理过的买家入站 msg_id（独立于会被滑窗淘汰的 messages，用于长期幂等）
+    inbound_msg_ids: list[str] = field(default_factory=list)
 
     def remember_item(self, item_id: str | None, *, limit: int = 20) -> None:
         """记录关联商品 ID（去重保序，最多保留最近 N 个）."""
@@ -166,6 +168,17 @@ class BuyerSession:
             del self.messages[:overflow]
         self.updated_at = _now_iso()
 
+    def has_inbound_id(self, msg_id: str) -> bool:
+        return bool(msg_id) and msg_id in self.inbound_msg_ids
+
+    def remember_inbound_id(self, msg_id: str, *, limit: int = 512) -> None:
+        """记录已处理的买家 msg_id；滑窗淘汰旧消息后仍能识别重复入站。"""
+        if not msg_id or msg_id in self.inbound_msg_ids:
+            return
+        self.inbound_msg_ids.append(msg_id)
+        if len(self.inbound_msg_ids) > limit:
+            del self.inbound_msg_ids[: len(self.inbound_msg_ids) - limit]
+
     def recent(self, limit: int = 10) -> list[ChatMessage]:
         """最近 `limit` 条消息, 时间正序; `limit<=0` 返回空列表."""
         if limit <= 0:
@@ -189,6 +202,7 @@ class BuyerSession:
             "state": str(self.state),
             "messages": [message.to_json_dict() for message in self.messages],
             "summary": self.summary,
+            "inbound_msg_ids": list(self.inbound_msg_ids),
             "pause_reason": self.pause_reason,
             "paused_by": self.paused_by,
             "updated_at": self.updated_at,
@@ -199,6 +213,12 @@ class BuyerSession:
         pause_reason_raw = raw.get("pause_reason")
         paused_by_raw = raw.get("paused_by")
         messages_raw = raw.get("messages") or []
+        inbound_ids_raw = raw.get("inbound_msg_ids")
+        inbound_msg_ids = (
+            [str(item) for item in inbound_ids_raw if isinstance(item, str) and item.strip()]
+            if isinstance(inbound_ids_raw, list)
+            else []
+        )
         item_ids_raw = raw.get("item_ids")
         item_ids = (
             [str(item) for item in item_ids_raw if isinstance(item, str) and item.strip()]
@@ -212,6 +232,7 @@ class BuyerSession:
             state=SessionState(str(raw.get("state") or SessionState.AUTO)),
             messages=[ChatMessage.from_json_dict(item) for item in messages_raw],
             summary=str(raw.get("summary") or ""),
+            inbound_msg_ids=inbound_msg_ids,
             pause_reason=str(pause_reason_raw) if pause_reason_raw is not None else None,
             paused_by=str(paused_by_raw) if paused_by_raw is not None else None,
             updated_at=str(raw.get("updated_at") or "") or _now_iso(),

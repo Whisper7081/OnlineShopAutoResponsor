@@ -22,6 +22,14 @@ export class StorageUnavailableError extends Error {
   }
 }
 
+/** secrets.bin 存在但无法解密/解析：不能当成“从未设置”继续覆盖。 */
+export class StorageCorruptError extends Error {
+  constructor() {
+    super('本地安全存储已损坏或无法解密');
+    this.name = 'StorageCorruptError';
+  }
+}
+
 export class ConfigValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -325,6 +333,41 @@ export class ConfigStore {
   }
 
   /**
+   * 判断某个供应商是否已保存了可用于该 URL 的密钥。
+   * 多供应商模式要求 base_url 与已保存配置一致（避免渲染层把已存 Key 指向任意主机）；
+   * 单供应商模式只有主 llmBaseUrl 匹配时才允许复用顶层 LLM_API_KEY。
+   */
+  hasProviderKeyFor(envName: string, baseUrl: string): boolean {
+    const cfg = this.readConfig();
+    const target = normalizeEndpointUrl(baseUrl);
+    if (!target) return false;
+    const name = envName.trim();
+    if (name) {
+      if (!cfg.llmProvidersJson.trim()) return false;
+      try {
+        const parsed: unknown = JSON.parse(cfg.llmProvidersJson);
+        if (!Array.isArray(parsed)) return false;
+        const matched = parsed.some((item) => {
+          if (typeof item !== 'object' || item === null) return false;
+          const rec = item as Record<string, unknown>;
+          return (
+            rec.api_key_env === name &&
+            typeof rec.base_url === 'string' &&
+            normalizeEndpointUrl(rec.base_url) === target
+          );
+        });
+        if (!matched) return false;
+      } catch {
+        return false;
+      }
+      return Boolean(this.getProviderApiKey(name));
+    }
+    return Boolean(cfg.llmBaseUrl) && normalizeEndpointUrl(cfg.llmBaseUrl) === target
+      ? Boolean(this.getProviderApiKey(''))
+      : false;
+  }
+
+  /**
    * 构造注入给 Python 子进程的环境变量（AGENTS.md §12）：
    * 只在内存中传递，不写 `.env`；空路径不覆盖打包态默认路径。
    */
@@ -439,7 +482,7 @@ export class ConfigStore {
       const encrypted = readFileSync(this.secretsPath);
       const plain = this.cipher.decryptString(encrypted);
       const parsed: unknown = JSON.parse(plain);
-      if (typeof parsed !== 'object' || parsed === null) return {};
+      if (typeof parsed !== 'object' || parsed === null) throw new StorageCorruptError();
       const raw = parsed as Record<string, unknown>;
       const providerKeys: Record<string, string> = {};
       if (typeof raw.llmProviderKeys === 'object' && raw.llmProviderKeys !== null) {
@@ -506,16 +549,22 @@ export class ConfigStore {
         ...(Object.keys(providerKeys).length > 0 ? { llmProviderKeys: providerKeys } : {}),
         ...(Object.keys(mcpAuthHeaders).length > 0 ? { mcpAuthHeaders } : {}),
       };
-    } catch {
-      return {};
+    } catch (error) {
+      if (error instanceof StorageUnavailableError || error instanceof StorageCorruptError) {
+        throw error;
+      }
+      throw new StorageCorruptError();
     }
   }
 
   private readSecretsSafe(): EncryptedSecrets {
     try {
       return this.readSecrets();
-    } catch {
-      return {};
+    } catch (error) {
+      if (error instanceof StorageCorruptError || error instanceof StorageUnavailableError) {
+        throw error;
+      }
+      throw new StorageCorruptError();
     }
   }
 
@@ -553,6 +602,28 @@ function toSecretStatus(secrets: EncryptedSecrets): SecretStatus {
 }
 
 const PROVIDER_ENV_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
+
+/** 归一化供应商 base_url：去掉末尾斜杠与兼容路径，用于保存密钥与请求 URL 的绑定比较。 */
+export function normalizeEndpointUrl(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    if (url.username || url.password) return null;
+    let pathname = url.pathname.replace(/\/+$/, '');
+    if (pathname.endsWith('/chat/completions')) {
+      pathname = pathname.slice(0, -'/chat/completions'.length);
+    } else if (pathname.endsWith('/models')) {
+      pathname = pathname.slice(0, -'/models'.length);
+    }
+    url.pathname = pathname || '/';
+    url.search = '';
+    url.hash = '';
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
 
 function isProviderEnvName(value: string): boolean {
   return PROVIDER_ENV_NAME.test(value);

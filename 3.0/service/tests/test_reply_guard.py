@@ -130,3 +130,23 @@ def test_first_only_flagged_as_superlative() -> None:
 
     assert Violation.ABSOLUTE_CLAIM in check_reply("这是全网第一的质量").violations
     assert Violation.ABSOLUTE_CLAIM in check_reply("行业第一品牌").violations
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("这款可以给您便宜20元", Violation.PRICE_PROMISE),
+        ("亲，加我vx：abc12345", Violation.OFF_PLATFORM),
+        ("加我 V 聊细节", Violation.OFF_PLATFORM),
+        ("微 信聊更方便", Violation.OFF_PLATFORM),
+        ("绝 对是正品", Violation.ABSOLUTE_CLAIM),
+        ("今天发，放心", Violation.DELIVERY_PROMISE),
+        ("付款后48h内发货", Violation.DELIVERY_PROMISE),
+        ("微\u200b信聊更方便", Violation.OFF_PLATFORM),
+    ],
+)
+def test_normalized_variants_are_blocked(text: str, expected: Violation) -> None:
+    """空格、全角/半角和零宽字符不能绕过护栏。"""
+    result = check_reply(text)
+    assert result.ok is False
+    assert expected in result.violations

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ConfigStore,
   ConfigValidationError,
+  StorageCorruptError,
   StorageUnavailableError,
   type SecretCipher,
 } from './configStore';
@@ -463,5 +464,37 @@ describe('ConfigStore', () => {
     expect(store.getProviderApiKey('OTHER_KEY')).toBe('single-fallback-key');
     expect(store.getProviderApiKey('')).toBe('single-fallback-key');
     expect(store.getProviderApiKey('  DS_KEY  ')).toBe('provider-specific-key');
+  });
+
+  it('secrets.bin 无法解密或损坏时抛出 StorageCorruptError，不伪装成未设置密码', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    store.save({ config: {}, secrets: { llmApiKey: 'sk-keep' } });
+    const broken = new ConfigStore(tempDir, {
+      ...createFakeCipher(),
+      decryptString: () => {
+        throw new Error('DPAPI decrypt failed');
+      },
+    });
+    expect(() => broken.getAdminPasswordHash()).toThrow(StorageCorruptError);
+    expect(() => broken.toBackendEnv()).toThrow(StorageCorruptError);
+    expect(() => broken.save({ config: {}, secrets: { llmApiKey: 'sk-new' } })).toThrow(
+      StorageCorruptError,
+    );
+  });
+
+  it('已保存密钥只允许绑定已保存的 base_url，换主机必须提供草稿 Key', () => {
+    const store = new ConfigStore(tempDir, createFakeCipher());
+    const providersJson = JSON.stringify([
+      { name: 'deepseek', base_url: 'https://api.deepseek.com/v1', model: 'm1', api_key_env: 'DS_KEY' },
+    ]);
+    store.save({
+      config: { llmProvidersJson: providersJson },
+      secrets: { llmApiKey: 'single-key', llmProviderKeys: { DS_KEY: 'provider-key' } },
+    });
+    expect(store.hasProviderKeyFor('DS_KEY', 'https://api.deepseek.com/v1/')).toBe(true);
+    expect(store.hasProviderKeyFor('DS_KEY', 'https://attacker.example/v1')).toBe(false);
+    // 单供应商 LLM_API_KEY 也只在 llmBaseUrl 匹配时可复用
+    expect(store.hasProviderKeyFor('', 'https://api.deepseek.com/v1')).toBe(true);
+    expect(store.hasProviderKeyFor('', 'https://attacker.example/v1')).toBe(false);
   });
 });

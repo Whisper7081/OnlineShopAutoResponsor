@@ -88,6 +88,7 @@ describe('fetchProviderModels', () => {
       'not a url',
       'file:///C:/models.json',
       'ftp://api.example.com/v1',
+      'http://api.example.com/v1',
       'https://user:pass@api.example.com/v1',
     ]) {
       const result = await fetchProviderModels({ baseUrl, apiKey: 'sk-key' }, fetchImpl);

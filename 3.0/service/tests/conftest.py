@@ -14,12 +14,19 @@ from pathlib import Path
 
 import pytest
 
+# main.py 在导入期会构造全局 app；测试进程默认关闭本地 API 鉴权，
+# 鉴权专项测试通过显式 Settings(local_api_auth_enabled=True) 覆盖。
+os.environ["LOCAL_API_AUTH_ENABLED"] = "false"
+
 from config import PROJECT_ROOT, Settings
 from core.audit import InMemoryAuditLog
 from session.machine import SessionMachine
 from session.store import InMemorySessionStore
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import ItemInfo
+
+#: 测试用本地 API token；需要真实鉴权的测试显式打开 local_api_auth_enabled。
+TEST_API_TOKEN = "test-local-api-token"
 
 # ---------------------------------------------------------------------------
 # DSH Windows 沙箱 workaround（仅测试进程生效）
@@ -81,12 +88,21 @@ def write_rules(path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _default_local_api_auth_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """既有业务测试默认不启用本地 API 鉴权；鉴权专项测试显式传 True 覆盖。"""
+    monkeypatch.setenv("LOCAL_API_AUTH_ENABLED", "false")
+
+
 @pytest.fixture()
 def settings_factory(tmp_path: Path) -> Callable[..., Settings]:
     def make(**overrides: object) -> Settings:
         base: dict[str, object] = {
             # 显式禁用 service/.env：本机可能已填真实凭据，测试不能依赖它
             "_env_file": None,
+            # 既有业务测试保持免鉴权；专门的 API 鉴权测试会显式打开并验证真实门禁。
+            "local_api_auth_enabled": False,
+            "local_api_token": TEST_API_TOKEN,
             "llm_api_key": "test-key",
             "llm_base_url": "http://llm.invalid/v1",
             "llm_model": "test-model",
@@ -110,6 +126,8 @@ def settings_factory(tmp_path: Path) -> Callable[..., Settings]:
 @pytest.fixture()
 def audit() -> InMemoryAuditLog:
     return InMemoryAuditLog()
+
+
 
 
 @pytest.fixture()

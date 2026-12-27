@@ -16,10 +16,14 @@
 cd service
 uv sync
 cp .env.example .env  # 按需配置；不要提交密钥
+$env:LOCAL_API_TOKEN = "<随机长令牌>"   # 独立启动后端必须设置；桌面端由主进程自动注入
 uv run uvicorn main:app --reload --port 10086
 ```
 
 默认 `XIANYU_BACKEND=mock`，无需真实闲鱼登录态即可运行离线流程与测试。
+本地 HTTP API 默认开启 token 校验（`/healthz` 与平台回调除外）；仅本机开发/测试可显式设置
+`LOCAL_API_AUTH_ENABLED=false` 关闭。QQ 回调地址校验（op=13）还要求配置 `QQ_VALIDATION_TOKEN`
+并随请求携带匹配令牌，详见[配置与密钥](docs/configuration.md)与[QQ 接入](docs/qq-bot.md)。
 
 ### 桌面端（Node.js / pnpm）
 

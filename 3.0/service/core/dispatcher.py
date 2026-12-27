@@ -29,7 +29,6 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
-from weakref import WeakKeyDictionary
 
 from core.audit import AuditEntry, AuditSink
 from core.channel import QQ_PROFILE, WECHAT_PROFILE, WECOM_PROFILE, ChannelProfile
@@ -89,19 +88,9 @@ _CHANNEL_DISPLAY_NAMES: dict[str, str] = {
     for profile in (QQ_PROFILE, WECOM_PROFILE, WECHAT_PROFILE)
 }
 
-#: 跨渠道共享的进程内会话锁（按 SessionMachine 实例隔离，避免并发竞态同时发消息）。
-_MACHINE_BUYER_LOCKS: WeakKeyDictionary[SessionMachine, dict[str, asyncio.Lock]] = (
-    WeakKeyDictionary()
-)
-
-
 def _buyer_lock(machine: SessionMachine, buyer_id: str) -> asyncio.Lock:
-    locks = _MACHINE_BUYER_LOCKS.setdefault(machine, {})
-    lock = locks.get(buyer_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        locks[buyer_id] = lock
-    return lock
+    """兼容旧调用：锁统一放在 SessionMachine 上，供发送/暂停/指令共用。"""
+    return machine.buyer_lock(buyer_id)
 
 
 def _owner_channel(session: BuyerSession) -> str | None:
