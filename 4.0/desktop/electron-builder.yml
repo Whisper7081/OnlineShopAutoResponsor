@@ -1,0 +1,29 @@
+appId: com.xianyu.customagent
+productName: 闲鱼客服助手
+directories:
+  output: release
+files:
+  - out/**/*
+  - build/icon.png
+  - package.json
+extraResources:
+  - from: ../service/dist/backend
+    to: backend
+    filter:
+      - '**/*'
+  - from: ../agent/reply-rules.md
+    to: agent/reply-rules.md
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 闲鱼客服助手
+  artifactName: xianyu-custom-agent-setup-${version}-${arch}.${ext}
