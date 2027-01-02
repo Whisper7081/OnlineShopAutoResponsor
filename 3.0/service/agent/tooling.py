@@ -160,6 +160,10 @@ class ControlledToolAgent:
         max_steps: int = DEFAULT_MAX_STEPS,
         escalation_reply: str = DEFAULT_ESCALATION_REPLY,
         persona_registry: PersonaRegistry | None = None,
+        timeout_seconds: float = 120.0,
+        tool_timeout_seconds: float = 15.0,
+        max_calls: int = 12,
+        max_calls_per_step: int = 4,
     ) -> None:
         if not base_system_prompt.strip():
             raise ValueError("base_system_prompt 不能为空（必须注入 reply-rules.md 底座）")
@@ -172,6 +176,10 @@ class ControlledToolAgent:
         self._max_steps = max_steps
         self._escalation_reply = escalation_reply
         self._persona_registry = persona_registry
+        self._timeout_seconds = max(0.01, timeout_seconds)
+        self._tool_timeout_seconds = max(0.01, tool_timeout_seconds)
+        self._max_calls = max(1, max_calls)
+        self._max_calls_per_step = max(1, max_calls_per_step)
 
     @property
     def whitelist_names(self) -> tuple[str, ...]:
@@ -193,6 +201,43 @@ class ControlledToolAgent:
         history: tuple[tuple[str, str], ...] = (),
         item_context: str = "",
         image_urls: tuple[str, ...] = (),
+    ) -> AgentResult:
+        started = time.perf_counter()
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                return await self._run(
+                    umo=umo,
+                    event_id=event_id,
+                    buyer_id=buyer_id,
+                    user_text=user_text,
+                    history=history,
+                    item_context=item_context,
+                    image_urls=image_urls,
+                )
+        except TimeoutError:
+            return self._escalate(
+                AgentTrace(umo=umo, event_id=event_id), reason="turn_timeout", started=started
+            )
+
+    async def _execute_tool(
+        self, tool: AgentTool, call: ToolCall, *, umo: str, buyer_id: str
+    ) -> ToolResult:
+        async with asyncio.timeout(self._tool_timeout_seconds):
+            result = await tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
+        if len(result.output) > 8000:
+            return ToolResult(ok=False, output="工具输出超过预算", summary="tool_output_budget")
+        return result
+
+    async def _run(
+        self,
+        *,
+        umo: str,
+        event_id: str,
+        buyer_id: str,
+        user_text: str,
+        history: tuple[tuple[str, str], ...],
+        item_context: str,
+        image_urls: tuple[str, ...],
     ) -> AgentResult:
         started = time.perf_counter()
         trace = AgentTrace(umo=umo, event_id=event_id)
@@ -222,6 +267,7 @@ class ControlledToolAgent:
             messages.append({"role": "user", "content": user_text})
         tool_specs = tuple(tool.spec for tool in self._tools.values())
 
+        call_count = 0
         for step in range(1, self._max_steps + 1):
             step_t0 = time.perf_counter()
             try:
@@ -252,6 +298,9 @@ class ControlledToolAgent:
                     trace.matched_rules.append(rule)
 
             calls = decision.effective_tool_calls
+            call_count += len(calls)
+            if len(calls) > self._max_calls_per_step or call_count > self._max_calls:
+                return self._escalate(trace, reason="tool_call_budget", started=started)
             if not calls:
                 reply = (decision.reply or "").strip()
                 if not reply:
@@ -294,9 +343,7 @@ class ControlledToolAgent:
                             "type": "function",
                             "function": {
                                 "name": call.name,
-                                "arguments": json.dumps(
-                                    dict(call.arguments), ensure_ascii=False
-                                ),
+                                "arguments": json.dumps(dict(call.arguments), ensure_ascii=False),
                             },
                         }
                         for cid, call in normalized_calls
@@ -349,7 +396,7 @@ class ControlledToolAgent:
             if can_parallel:
                 outcomes = await asyncio.gather(
                     *(
-                        tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
+                        self._execute_tool(tool, call, umo=umo, buyer_id=buyer_id)
                         for _cid, call, tool in allowed_items
                     ),
                     return_exceptions=True,
@@ -383,6 +430,10 @@ class ControlledToolAgent:
                             duration_ms=_elapsed_ms(step_t0),
                         )
                     )
+                    if not outcome.ok:
+                        return self._escalate(
+                            trace, reason=f"tool_failed:{call.name}", started=started
+                        )
                     if outcome.escalate:
                         return self._escalate(
                             trace,
@@ -402,7 +453,7 @@ class ControlledToolAgent:
             for cid, call, tool in allowed_items:
                 call_t0 = time.perf_counter()
                 try:
-                    result = await tool.run(call.arguments, umo=umo, buyer_id=buyer_id)
+                    result = await self._execute_tool(tool, call, umo=umo, buyer_id=buyer_id)
                 except Exception as exc:
                     trace.steps.append(
                         TraceStep(

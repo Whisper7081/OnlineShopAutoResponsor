@@ -19,6 +19,8 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import Any
+from weakref import WeakValueDictionary
 
 from agent.context import ItemTracker, profile_memory
 from agent.guard import check_reply
@@ -38,6 +40,8 @@ from core.notify import (
     ReplyReporter,
     ReplyReportNotice,
 )
+from core.recovery import RecoveryStore
+from core.turn import AutomaticTurn, current_turn
 from items_kb import ItemKnowledgeRecord, ItemKnowledgeStore
 from learning.playbook import Playbook
 from learning.store import LearningStore
@@ -72,6 +76,7 @@ class OutcomeStatus(StrEnum):
     CLOSED_SKIPPED = "closed_skipped"
     DUPLICATE = "duplicate"
     RATE_LIMITED = "rate_limited"
+    DELIVERY_PENDING = "delivery_pending"
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +190,7 @@ class SupportAgent:
         persona_registry: PersonaRegistry | None = None,
         vision_llm: LLMClient | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        recovery: RecoveryStore | None = None,
     ) -> None:
         self._settings = settings
         self._channel = channel
@@ -209,6 +215,9 @@ class SupportAgent:
         self._tool_agent = tool_agent
         self._persona_registry = persona_registry
         self._sleep = sleep
+        self._recovery = recovery or RecoveryStore()
+        self._turn_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._notice_lock = asyncio.Lock()
         # 定制固定话术优先取规则文件里的版本（§5.5：话术以 reply-rules.md 为准）
         self._customization_reply = (
             extract_section(rules, CUSTOMIZATION_SECTION) or CUSTOMIZATION_REPLY
@@ -226,10 +235,46 @@ class SupportAgent:
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
+        lock = self._turn_locks.setdefault(inbound.buyer_id, asyncio.Lock())
+        async with lock:
+            token = current_turn.set(None)
+            job = await self._recovery.prepare(
+                inbound.buyer_id, inbound.msg_id, "turn", self._inbound_payload(inbound)
+            )
+            try:
+                if job["state"] in {"unknown", "sending", "processing"}:
+                    return PipelineOutcome(OutcomeStatus.DELIVERY_PENDING, reason="needs_review")
+                if job["state"] in {"confirmed", "resolved"}:
+                    return PipelineOutcome(OutcomeStatus.DUPLICATE)
+                await self._recovery.update(job["id"], "processing")
+                try:
+                    async with asyncio.timeout(self._settings.agent_turn_timeout_seconds):
+                        outcome = await self._handle(inbound)
+                except TimeoutError:
+                    outcome = await self._escalate(inbound, reason="turn_timeout")
+                except Exception:
+                    await self._hold_delivery(inbound, reason="processing_failed")
+                    outcome = PipelineOutcome(OutcomeStatus.DELIVERY_PENDING, reason="needs_review")
+                await self._recovery.update(
+                    job["id"],
+                    "unknown" if outcome.status is OutcomeStatus.DELIVERY_PENDING else "confirmed",
+                    reason=outcome.reason or "",
+                )
+                return outcome
+            except asyncio.CancelledError:
+                # processing/sending 状态持久化，重启后转为 unknown，由人工核对。
+                raise
+            finally:
+                current_turn.reset(token)
+
+    async def _handle(self, inbound: InboundMessage) -> PipelineOutcome:
         started = time.perf_counter()
         # 和历史回填共享同一把锁。判重与落库之间不调用监控、LLM 或外部平台。
         async with self._machine.buyer_lock(inbound.buyer_id):
             session = await self._machine.get(inbound.buyer_id)
+            current_turn.set(
+                AutomaticTurn(inbound.buyer_id, inbound.msg_id, session.control_version)
+            )
             if session.state is SessionState.CLOSED:
                 self._log("message.skipped", inbound, result="closed", summary="会话已关闭")
                 return PipelineOutcome(OutcomeStatus.CLOSED_SKIPPED)
@@ -322,7 +367,7 @@ class SupportAgent:
         try:
             raw_reply, gen_item_id = await self._generate(inbound, session)
         except LLMError as exc:
-            reason = f"llm_error:{exc}"
+            reason = f"llm_error:{type(exc).__name__}"
             self._record_trace(
                 inbound,
                 started=started,
@@ -613,7 +658,7 @@ class SupportAgent:
         for image_id in image_ids:
             async with self._machine.buyer_lock(inbound.buyer_id):
                 fresh = await self._machine.get(inbound.buyer_id)
-                if fresh.state is not SessionState.AUTO:
+                if not self._can_send(fresh):
                     self._log(
                         "reply.image.skipped",
                         inbound,
@@ -634,10 +679,21 @@ class SupportAgent:
                         extra={"item_id": item_id, "image_id": image_id},
                     )
                     continue
+                job = await self._recovery.prepare(
+                    inbound.buyer_id,
+                    inbound.msg_id,
+                    "image",
+                    {**self._inbound_payload(inbound), "item_id": item_id, "image_id": image_id},
+                    part=image_id,
+                )
+                if job["state"] != "pending":
+                    continue
+                await self._recovery.update(job["id"], "sending")
                 try:
                     remote_id = await send_fn(
                         inbound.buyer_id, image_path, public_url=image_rec.public_url
                     )
+                    await self._recovery.update(job["id"], "confirmed")
                     preview_url = image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
                     img_summary = f"[商品图片] {image_rec.send_note or image_id}"
                     await self._append_unlocked(
@@ -668,6 +724,7 @@ class SupportAgent:
                         },
                     )
                 except Exception as exc:  # 发图失败绝不回滚已发出的文本回复
+                    await self._recovery.update(job["id"], "unknown", reason="send_unconfirmed")
                     self._log(
                         "reply.image.failed",
                         inbound,
@@ -675,6 +732,9 @@ class SupportAgent:
                         summary=f"发图失败 {image_id}: {exc}"[:SUMMARY_LIMIT],
                         extra={"item_id": item_id, "image_id": image_id},
                     )
+            if (await self._recovery.get(job["id"]) or {}).get("state") == "unknown":
+                await self._hold_delivery(inbound, reason="image_unconfirmed")
+                return
 
     # ------------------------------------------------------------------ 监控
     async def _observe_monitor(self, inbound: InboundMessage) -> None:
@@ -706,6 +766,8 @@ class SupportAgent:
         *,
         item_id: str | None = None,
     ) -> PipelineOutcome:
+        if not check_reply(text, max_chars=self._settings.max_reply_chars).ok:
+            return await self._escalate(inbound, reason="fixed_reply_guard")
         chunks = (
             MessageChain.from_text(text).split_text_chunks(max_chunks=3)
             if self._settings.humanlike_split_reply_enabled
@@ -716,10 +778,22 @@ class SupportAgent:
         target_item_id = item_id if item_id is not None else inbound.item_id
         # 每条 chunk 单独加锁：LLM 调用等长耗时工作不持锁；发送与 append 在锁内
         # 原子完成，pause 拿到同一把锁后即可可靠阻止后续发送。
-        for chunk in chunks:
+        jobs = [
+            await self._recovery.prepare(
+                inbound.buyer_id,
+                inbound.msg_id,
+                "text",
+                {**self._inbound_payload(inbound), "text": chunk, "item_id": target_item_id},
+                part=str(index),
+            )
+            for index, chunk in enumerate(chunks)
+        ]
+        for chunk, job in zip(chunks, jobs, strict=True):
+            failed = False
             async with self._machine.buyer_lock(inbound.buyer_id):
                 fresh = await self._machine.get(inbound.buyer_id)
-                if fresh.state is not SessionState.AUTO:
+                if not self._can_send(fresh):
+                    await self._recovery.update(job["id"], "cancelled", reason="state_changed")
                     self._log(
                         "reply.skipped",
                         inbound,
@@ -734,10 +808,24 @@ class SupportAgent:
                 delay = self._typing_delay(chunk)
                 if delay > 0:
                     await self._sleep(delay)
-                remote_id = await self._channel.send_reply(inbound, chunk)
-                await self._append_unlocked(
-                    inbound.buyer_id, chunk, remote_id, item_id=target_item_id
-                )
+                if job["state"] == "confirmed":
+                    continue
+                if job["state"] != "pending":
+                    return PipelineOutcome(OutcomeStatus.DELIVERY_PENDING, reason="needs_review")
+                await self._recovery.update(job["id"], "sending")
+                try:
+                    remote_id = await self._channel.send_reply(inbound, chunk)
+                except Exception:
+                    await self._recovery.update(job["id"], "unknown", reason="send_unconfirmed")
+                    failed = True
+                else:
+                    await self._recovery.update(job["id"], "confirmed")
+                    await self._append_unlocked(
+                        inbound.buyer_id, chunk, remote_id, item_id=target_item_id
+                    )
+            if failed:
+                await self._hold_delivery(inbound, reason="send_unconfirmed")
+                return PipelineOutcome(OutcomeStatus.DELIVERY_PENDING, reason="send_unconfirmed")
             self._record_journal(
                 inbound,
                 role="agent",
@@ -789,21 +877,59 @@ class SupportAgent:
     async def _escalate(
         self, inbound: InboundMessage, *, reason: str, notify: bool = True
     ) -> PipelineOutcome:
-        """护栏拦截或 LLM 失败：先暂停自动回复（人工接管），再发固定话术，最后捞人。"""
+        """只允许本轮发起的接管发送一次兜底；人工接管永不被覆盖。"""
+        sent = False
+        remote_id = ""
         async with self._machine.buyer_lock(inbound.buyer_id):
-            await self._machine.pause(inbound.buyer_id, reason=reason, actor="agent")
-            remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
-            await self._append_unlocked(
-                inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id
+            fresh = await self._machine.get(inbound.buyer_id)
+            turn = current_turn.get()
+            own_pause = (
+                turn is not None
+                and fresh.state is SessionState.PAUSED
+                and fresh.paused_by == "agent"
+                and fresh.pause_event_id == inbound.msg_id
+                and fresh.control_version == turn.version + 1
             )
-        self._record_journal(
-            inbound,
-            role="agent",
-            text=ESCALATION_REPLY,
-            kind="escalation",
-            item_id=inbound.item_id,
-            msg_id=remote_id,
-        )
+            if not self._can_send(fresh) and not own_pause:
+                return PipelineOutcome(
+                    OutcomeStatus.CLOSED_SKIPPED
+                    if fresh.state is SessionState.CLOSED
+                    else OutcomeStatus.PAUSED_SKIPPED
+                )
+            if not own_pause:
+                await self._machine.pause(
+                    inbound.buyer_id, reason=reason, actor="agent", event_id=inbound.msg_id
+                )
+            job = await self._recovery.prepare(
+                inbound.buyer_id,
+                inbound.msg_id,
+                "fallback",
+                {**self._inbound_payload(inbound), "text": ESCALATION_REPLY},
+            )
+            if (
+                job["state"] == "pending"
+                and check_reply(ESCALATION_REPLY, max_chars=self._settings.max_reply_chars).ok
+            ):
+                await self._recovery.update(job["id"], "sending")
+                try:
+                    remote_id = await self._channel.send_reply(inbound, ESCALATION_REPLY)
+                except Exception:
+                    await self._recovery.update(job["id"], "unknown", reason="send_unconfirmed")
+                else:
+                    await self._recovery.update(job["id"], "confirmed")
+                    await self._append_unlocked(
+                        inbound.buyer_id, ESCALATION_REPLY, remote_id, item_id=inbound.item_id
+                    )
+                    sent = True
+        if sent:
+            self._record_journal(
+                inbound,
+                role="agent",
+                text=ESCALATION_REPLY,
+                kind="escalation",
+                item_id=inbound.item_id,
+                msg_id=remote_id,
+            )
         self._log(
             "agent.escalated",
             inbound,
@@ -813,52 +939,143 @@ class SupportAgent:
         )
         if notify:
             await self._notify_escalation(inbound, reason=reason)
-        return PipelineOutcome(OutcomeStatus.ESCALATED, reply=ESCALATION_REPLY, reason=reason)
+        return PipelineOutcome(
+            OutcomeStatus.ESCALATED, reply=ESCALATION_REPLY if sent else None, reason=reason
+        )
+
+    def _can_send(self, session: BuyerSession) -> bool:
+        turn = current_turn.get()
+        return session.state is SessionState.AUTO and (
+            turn is None or session.control_version == turn.version
+        )
+
+    @staticmethod
+    def _inbound_payload(inbound: InboundMessage) -> dict[str, object]:
+        return {
+            "msg_id": inbound.msg_id,
+            "buyer_id": inbound.buyer_id,
+            "buyer_nick": inbound.buyer_nick,
+            "text": inbound.text,
+            "item_id": inbound.item_id,
+            "image_urls": list(inbound.image_urls),
+        }
+
+    async def _hold_delivery(self, inbound: InboundMessage, *, reason: str) -> None:
+        async with self._machine.buyer_lock(inbound.buyer_id):
+            fresh = await self._machine.get(inbound.buyer_id)
+            if self._can_send(fresh):
+                await self._machine.pause(
+                    inbound.buyer_id, reason=reason, actor="agent", event_id=inbound.msg_id
+                )
+        self._log("delivery.review", inbound, result="unknown", summary=reason)
+        await self._notify_escalation(inbound, reason=reason)
 
     # ------------------------------------------------------------------ 通知
     async def _notify_customization(self, inbound: InboundMessage) -> None:
-        """定制订单转发到人工群；通知异常只记审计，绝不影响对买家的回复。"""
-        if self._notifier is None:
-            return
-        notice = CustomizationNotice(
-            buyer_id=inbound.buyer_id,
-            buyer_nick=inbound.buyer_nick,
-            text=inbound.text,
-            item_id=inbound.item_id,
-            image_urls=inbound.image_urls,
-            msg_id=inbound.msg_id,
-        )
-        try:
-            await self._notifier.send_customization(notice)
-        except Exception as exc:  # 通知通道故障不得打断主链路
-            self._log(
-                "notify.error",
-                inbound,
-                result="error",
-                summary=f"customization: {type(exc).__name__}",
-            )
+        await self._queue_notice(inbound, kind="customization")
 
     async def _notify_escalation(self, inbound: InboundMessage, *, reason: str) -> None:
-        """捞人报告；通知异常只记审计，绝不影响已发出的兜底话术。"""
-        if self._notifier is None:
-            return
-        notice = EscalationNotice(
-            buyer_id=inbound.buyer_id,
-            buyer_nick=inbound.buyer_nick,
-            reason=reason,
-            last_message=inbound.text,
-            item_id=inbound.item_id,
-            msg_id=inbound.msg_id,
+        await self._queue_notice(inbound, kind="escalation", reason=reason)
+
+    async def _queue_notice(self, inbound: InboundMessage, *, kind: str, reason: str = "") -> None:
+        job = await self._recovery.prepare(
+            inbound.buyer_id,
+            inbound.msg_id,
+            "notice",
+            {**self._inbound_payload(inbound), "reason": reason},
+            part=kind,
         )
-        try:
-            await self._notifier.send_escalation(notice)
-        except Exception as exc:  # 通知通道故障不得打断主链路
-            self._log(
-                "notify.error",
-                inbound,
-                result="error",
-                summary=f"escalation: {type(exc).__name__}",
+        await self._send_notice(job)
+
+    async def _send_notice(self, job: dict[str, Any]) -> None:
+        async with self._notice_lock:
+            fresh = await self._recovery.get(str(job["id"]))
+            if (not fresh or fresh["state"] not in {"pending", "unknown"}
+                    or fresh["attempts"] >= 3):
+                return
+            payload = fresh["payload"]
+            await self._recovery.update(fresh["id"], "sending")
+            delivered = False
+            try:
+                async with asyncio.timeout(10):
+                    if self._notifier is not None:
+                        if fresh["part"] == "customization":
+                            delivered = await self._notifier.send_customization(
+                                CustomizationNotice(
+                                    buyer_id=fresh["buyer_id"],
+                                    buyer_nick=payload["buyer_nick"],
+                                    text=payload["text"],
+                                    item_id=payload["item_id"],
+                                    image_urls=tuple(payload["image_urls"]),
+                                    msg_id=fresh["msg_id"],
+                                )
+                            )
+                        else:
+                            delivered = await self._notifier.send_escalation(
+                                EscalationNotice(
+                                    buyer_id=fresh["buyer_id"],
+                                    buyer_nick=payload["buyer_nick"],
+                                    reason=payload.get("reason", "needs_review"),
+                                    last_message=payload["text"],
+                                    item_id=payload["item_id"],
+                                    msg_id=fresh["msg_id"],
+                                )
+                            )
+            except Exception:
+                delivered = False
+            await self._recovery.update(
+                fresh["id"],
+                "confirmed" if delivered else "pending",
+                reason="" if delivered else "notification_unconfirmed",
             )
+            if not delivered:
+                self._audit.write(
+                    AuditEntry(
+                        event="notify.pending",
+                        actor="agent",
+                        target=fresh["buyer_id"],
+                        msg_id=fresh["msg_id"],
+                        summary="通知未确认，已登记补偿任务",
+                        result="pending",
+                        extra={"job_id": fresh["id"]},
+                    )
+                )
+
+    async def recover_pending(self) -> None:
+        """启动恢复先暂停未完成轮次，再启动消费者；从不盲目重发买家消息。"""
+        await self._recovery.recover_interrupted()
+        for job in await self._recovery.list():
+            if job["kind"] == "notice":
+                continue
+            payload = job["payload"]
+            inbound = InboundMessage(
+                msg_id=job["msg_id"],
+                buyer_id=job["buyer_id"],
+                buyer_nick=payload.get("buyer_nick", ""),
+                text="",
+            )
+            async with self._machine.buyer_lock(inbound.buyer_id):
+                fresh = await self._machine.get(inbound.buyer_id)
+                if fresh.state is SessionState.AUTO:
+                    await self._machine.pause(
+                        inbound.buyer_id, reason="delivery_recovery", actor="agent"
+                    )
+            await self._queue_notice(inbound, kind="escalation", reason="delivery_recovery")
+
+    async def stage_inbound(self, inbound: InboundMessage) -> None:
+        await self._recovery.prepare(
+            inbound.buyer_id, inbound.msg_id, "turn", self._inbound_payload(inbound)
+        )
+
+    async def retry_notifications(self) -> None:
+        for job in await self._recovery.list():
+            if job["kind"] == "notice" and job["attempts"] < 3:
+                await self._send_notice(job)
+
+    async def retry_notification(self, job_id: str) -> None:
+        job = await self._recovery.get(job_id)
+        if job is not None and job["kind"] == "notice":
+            await self._send_notice(job)
 
     # ------------------------------------------------------------------ 工具
     def _record_journal(

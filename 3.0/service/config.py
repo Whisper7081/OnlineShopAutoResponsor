@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SERVICE_DIR = Path(__file__).resolve().parent
@@ -168,7 +168,7 @@ class Settings(BaseSettings):
     # ---- 会话状态 ----
     redis_url: str = "redis://localhost:6379/0"
     # 生产用 redis；本地开发/测试用 memory，避免强依赖 Redis 才能起服务
-    session_backend: Literal["memory", "redis"] = "memory"
+    session_backend: Literal["memory", "sqlite", "redis"] = "sqlite"
     session_history_limit: int = 10
 
     # ---- 本地路径 ----
@@ -197,6 +197,12 @@ class Settings(BaseSettings):
     # 默认关闭，保持既有单轮生成链路；开启后由 ControlledToolAgent + 6 个白名单工具驱动
     agent_tool_calling_enabled: bool = False
     agent_tool_max_steps: int = 4
+    agent_turn_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
+    agent_tool_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    agent_tool_max_calls: int = Field(default=12, ge=1, le=64)
+    agent_tool_max_calls_per_step: int = Field(default=4, ge=1, le=16)
+    inbound_concurrency: int = Field(default=4, ge=1, le=32)
+    inbound_queue_capacity: int = Field(default=128, ge=1, le=4096)
     # 受控 MCP Server 列表（JSON 数组）；留空表示关闭
     mcp_servers_json: str = ""
     # 按 UMO 前缀绑定的场景人设列表（JSON 数组）；留空使用内置默认人设
@@ -346,9 +352,7 @@ class Settings(BaseSettings):
             and not self.wecom_ws_enabled
             and not self.wecom_callback_configured
         ):
-            raise ConfigError(
-                "企业微信 URL 回调模式未配置；请启用 WECOM_WS_ENABLED 或配置回调凭据"
-            )
+            raise ConfigError("企业微信 URL 回调模式未配置；请启用 WECOM_WS_ENABLED 或配置回调凭据")
 
     @property
     def wechat_configured(self) -> bool:

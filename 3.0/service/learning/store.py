@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import cast
 
+from core.atomic import replace_with_retry
 from learning.models import (
     BuyerChatEntry,
     BuyerOrderRecord,
@@ -252,7 +253,7 @@ class LearningStore:
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as tmp:
                 tmp.write(text)
-            os.replace(tmp_name, path)
+            replace_with_retry(tmp_name, path)
         except Exception:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_name)

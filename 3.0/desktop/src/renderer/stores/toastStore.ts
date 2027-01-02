@@ -22,6 +22,12 @@ let nextId = 1;
 export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
   push(kind, text) {
+    const current = get().toasts;
+    // 轮询等重复错误合并为一条，避免提示刷屏。
+    if (current.length > 0) {
+      const last = current[current.length - 1];
+      if (last.kind === kind && last.text === text) return;
+    }
     const id = nextId++;
     set((state) => ({ toasts: [...state.toasts, { id, kind, text }].slice(-MAX_TOASTS) }));
     setTimeout(() => get().dismiss(id), TOAST_DURATION_MS);

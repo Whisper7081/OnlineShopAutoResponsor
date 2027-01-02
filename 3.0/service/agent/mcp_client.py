@@ -65,6 +65,7 @@ class McpServerSpec:
     timeout_seconds: float = 10.0
     allowed_tools: frozenset[str] = frozenset()
     write_tools: frozenset[str] = frozenset()
+    read_tools: frozenset[str] = frozenset()
     auth_header: SecretStr = field(default_factory=lambda: SecretStr(""))
 
 
@@ -153,6 +154,11 @@ def load_mcp_server_specs(
         write_tools = _parse_str_set(
             item.get("write_tools"), field_name="write_tools", position=position
         )
+        read_tools = _parse_str_set(
+            item.get("read_tools"), field_name="read_tools", position=position
+        )
+        if (write_tools | read_tools) - allowed_tools or write_tools & read_tools:
+            raise McpConfigError("MCP 工具权限必须在白名单内，read_tools/write_tools 不得重叠")
 
         auth_header = SecretStr("")
         raw_env_key = item.get("auth_header_env")
@@ -178,6 +184,7 @@ def load_mcp_server_specs(
                 timeout_seconds=timeout,
                 allowed_tools=allowed_tools,
                 write_tools=write_tools,
+                read_tools=read_tools,
                 auth_header=auth_header,
             )
         )
@@ -498,9 +505,8 @@ class McpToolRegistry:
                     # 未列入 write_tools 的白名单工具按 READ 处理。
                     if raw_name not in spec.allowed_tools:
                         continue
-                    access = (
-                        ToolAccess.WRITE if raw_name in spec.write_tools else ToolAccess.READ
-                    )
+                    # 未明确声明只读的外部工具按 WRITE 处理，串行且必须审计。
+                    access = ToolAccess.READ if raw_name in spec.read_tools else ToolAccess.WRITE
                     adapters.append(
                         McpToolAdapter(
                             server_name=spec.name,

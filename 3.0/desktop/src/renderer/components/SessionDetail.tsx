@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePolling } from '../hooks/usePolling';
 import type { SessionView } from '../../shared/api';
 import { resolveMediaUrl } from '../api/client';
 import { ApiError, toUserMessage } from '../api/errors';
@@ -39,40 +40,62 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
   const [pauseReason, setPauseReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const requestVersion = useRef(0);
+  const activeBuyer = useRef(buyerId);
+  const loadedBuyer = useRef<string | null>(null);
+  activeBuyer.current = buyerId;
 
   const load = useCallback(
-    async (signal?: AbortSignal): Promise<void> => {
-      setLoading(true);
+    async (signal?: AbortSignal, manual = false): Promise<void> => {
+      const version = ++requestVersion.current;
+      if (manual || loadedBuyer.current !== buyerId) setLoading(true);
       try {
-        setSession(await getSession(buyerId, signal));
+        const result = await getSession(buyerId, signal);
+        if (
+          !signal?.aborted &&
+          version === requestVersion.current &&
+          activeBuyer.current === buyerId
+        ) {
+          loadedBuyer.current = buyerId;
+          setSession(result);
+        }
       } catch (error) {
         if (error instanceof ApiError && error.kind === 'aborted') return;
+        if (version !== requestVersion.current || activeBuyer.current !== buyerId) return;
         toast.error(toUserMessage(error));
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal?.aborted && version === requestVersion.current) setLoading(false);
       }
     },
     [buyerId],
   );
 
   useEffect(() => {
-    const controller = new AbortController();
     setSession(null);
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+    setPending(null);
+    setPreviewUrl(null);
+    loadedBuyer.current = null;
+  }, [buyerId]);
+
+  usePolling(load, 5000, buyerId);
 
   const confirm = async (): Promise<void> => {
     if (!pending) return;
     setSubmitting(true);
+    requestVersion.current += 1;
     try {
       if (pending === 'pause') {
         const reason = pauseReason.trim() || 'manual';
-        setSession(await pauseSession(buyerId, { actor: ACTOR, reason }));
+        const result = await pauseSession(buyerId, { actor: ACTOR, reason });
+        requestVersion.current += 1;
+        if (activeBuyer.current !== buyerId) return;
+        setSession(result);
         setPauseReason('');
         toast.success('已暂停自动回复，后续消息只记录不回复');
       } else {
         const result = await resumeSession(buyerId, { actor: ACTOR });
+        requestVersion.current += 1;
+        if (activeBuyer.current !== buyerId) return;
         setSession(result);
         toast.success(`已恢复自动回复，已加载暂停期间的 ${result.history.length} 条历史`);
       }
@@ -128,7 +151,7 @@ export default function SessionDetail({ buyerId, onChanged }: SessionDetailProps
           aria-label="刷新会话详情"
           className="btn btn-ghost btn-sm shrink-0"
           disabled={loading}
-          onClick={() => void load()}
+          onClick={() => void load(undefined, true)}
         >
           <Icon name="refresh" size={14} className={loading ? 'animate-spin' : undefined} />
           {loading ? '加载中…' : '刷新'}

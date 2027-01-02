@@ -15,6 +15,7 @@ from typing import Any
 
 from core.adapters import AdapterManager
 from core.audit import AuditEntry, AuditSink
+from core.outbound import OutboundGate, OutboundRequest, OutboundStatus
 
 __all__ = [
     "JobRunner",
@@ -62,6 +63,7 @@ class UmoScheduler:
         adapters: AdapterManager,
         audit: AuditSink | None = None,
         tick_seconds: float = 0.5,
+        outbound_gate: OutboundGate | None = None,
     ) -> None:
         self._adapters = adapters
         self._audit = audit
@@ -69,6 +71,7 @@ class UmoScheduler:
         self._jobs: dict[str, _JobState] = {}
         self._task: asyncio.Task[None] | None = None
         self._stopped = False
+        self._outbound = outbound_gate or OutboundGate(adapters=adapters, audit=audit)
 
     def register(self, spec: ScheduledJobSpec, runner: JobRunner) -> None:
         job_id = spec.job_id.strip()
@@ -116,7 +119,31 @@ class UmoScheduler:
             try:
                 text = await state.runner()
                 if text and text.strip():
-                    await self._adapters.send_by_umo(state.spec.umo, text.strip())
+                    result = await self._outbound.send(
+                        OutboundRequest(
+                            umo=state.spec.umo,
+                            text=text.strip(),
+                            actor="scheduler",
+                            event_id=f"{job_id}:{state.run_count}",
+                            audience="operator",
+                            require_guard=True,
+                            require_auto_state=False,
+                        )
+                    )
+                    if result.status is not OutboundStatus.SENT:
+                        state.last_error = f"outbound_{result.status.value}:{result.reason}"[:160]
+                        if self._audit is not None:
+                            self._audit.write(
+                                AuditEntry(
+                                    event="scheduler.job.error",
+                                    actor="scheduler",
+                                    target=state.spec.umo,
+                                    summary=f"任务 {job_id} 未发送: {result.reason}",
+                                    result="error",
+                                    extra={"job_id": job_id},
+                                )
+                            )
+                        return False
                 state.run_count += 1
                 state.last_error = None
                 if self._audit is not None:

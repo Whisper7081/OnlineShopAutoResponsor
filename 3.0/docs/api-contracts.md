@@ -56,7 +56,7 @@
 - `/api/simulate/*` 仅用于开发联调，生产 UI 不得依赖。
 - 个人微信入站在后端进程内完成（本地库轮询），没有 `/api/wechat/events`；登录态由用户自己的微信客户端管理，没有 `/api/wechat/logout`。
 - 接口新增或变更必须：后端实现与 pytest → 更新本页 → 前端共享类型与 vitest。
-- 错误码约定：409 状态冲突，404 未知资源或供应商，401/403 用于鉴权；前端在统一映射层转换为用户可读文案。
+- 错误响应协议：所有错误统一返回 `{"code": "<稳定错误码>", "detail": <可读说明或校验详情>}`（实现见 `service/api_errors.py`，桌面端 `ApiError.code`）。调用方按 `code` 做分支判断，`detail` 只面向人阅读、不参与业务判断，也不得透出凭据或内部堆栈；未显式指定错误码时按 HTTP 状态兜底映射。新增业务错误场景须在 `ErrorCode` 登记稳定码，并同步本页与桌面端文案映射。详见下文“错误码清单”。
 - 前端类型与 `/docs` 不一致时，以运行中的接口文档为准并修正前端。
 - 如引入 OpenAPI 类型生成等依赖，须先按仓库依赖规则取得维护者确认。
 - 会话详情等接口的字段与错误语义以 `service/main.py` 及实际响应为准；本页是索引，不替代 OpenAPI。
@@ -66,3 +66,39 @@
 两项同步接口使用现有本地 API 鉴权。未登录、模拟模式或历史连接未就绪返回 409，平台/本地处理失败返回 502，总超时返回 504。部分成功仍返回 200，count 为已保存商品件数或新增消息数，failed 为单项失败数；已保存结果保留，重复点击共享当前任务。
 
 GET /api/xianyu/status 的 sync 按 items、conversations 分别包含 state（waiting / running / ok / partial / error）、count、failed、detail、finished_at；last_error 为脱敏连接错误。登出或换号取消旧任务并清空进度。凭据保存成功不等于 WebSocket 已连接，以 connected 为准。
+
+## 错误码清单
+
+HTTP 状态码表达类别，`code` 表达具体原因；同一个状态码下可能对应多个 `code`。当前已登记的稳定错误码（`service/api_errors.py: ErrorCode`）：
+
+| code | 典型 HTTP | 含义 |
+|---|---|---|
+| `bad_request` | 400 | 请求内容不合法 |
+| `unauthorized` | 401 | 缺少或无效的本地 API 令牌 / 签名校验失败 |
+| `forbidden` | 403 | 来源或操作不被允许 |
+| `not_found` | 404 | 资源、供应商、补偿任务等不存在 |
+| `method_not_allowed` | 405 | 方法不支持 |
+| `conflict` | 409 | 通用状态冲突（兜底） |
+| `validation_error` | 422 | 请求参数校验失败 |
+| `rate_limited` | 429 | 触发限流 |
+| `bad_gateway` | 502 | 上游/本地处理失败 |
+| `service_unavailable` | 503 | 依赖模块未初始化或功能不可用 |
+| `gateway_timeout` | 504 | 上游超时 |
+| `request_failed` | 4xx | 未列出的 4xx 兜底 |
+| `internal_error` | 5xx | 未列出的 5xx 兜底 |
+| `session_state_conflict` | 409 | 会话状态不允许暂停/恢复 |
+| `session_closed` | 409 | 会话已关闭 |
+| `recovery_job_busy` | 409 | 补偿任务仍在执行 |
+| `recovery_not_notice` | 409 | 仅允许补发未确认的运营通知 |
+| `recovery_retry_exhausted` | 409 | 通知补偿次数已达上限 |
+| `channel_not_configured` | 409 | 未登录或未切换到真实闲鱼通道 |
+| `channel_not_connected` | 409 | 闲鱼连接尚未就绪 |
+| `sync_timeout` | 504 | 同步超时，已保存记录保留 |
+| `sync_failed` | 502 | 同步失败，检查登录态与网络 |
+| `mock_only` | 409 | 仅模拟通道支持该操作 |
+| `feature_disabled` | 503 | 功能未启用 |
+| `provider_injected` | 409 | 使用注入的模型客户端，无法切换/测试供应商 |
+| `config_invalid` | 409/422 | 配置内容不合法 |
+| `login_invalid` | 422 | 登录数据格式无效 |
+
+桌面端在 `desktop/src/renderer/api/errors.ts` 的 `CODE_MESSAGES` 中把上述 `code` 映射为用户可读文案；未登记的 `code` 回退到按状态码的通用文案。

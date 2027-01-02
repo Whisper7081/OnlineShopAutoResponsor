@@ -138,7 +138,7 @@ def test_detail_keeps_only_strings_and_truncates() -> None:
     detail = alerts[0].detail
     assert set(detail) == {"reason", "reply"}
     assert len(detail["reason"]) == 200
-    assert detail["reply"] == "稍等"
+    assert detail["reply"] == "[已隐藏]"
 
 
 def test_identity_fields_are_passed_through() -> None:

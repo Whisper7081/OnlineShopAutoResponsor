@@ -53,6 +53,7 @@ export function normalizeRecoveryAnswer(answer: string): string {
  */
 export class AuthManager {
   private readonly sessions = new Set<string>();
+  private manuallyLocked = false;
   private state: AuthLockoutState | null;
 
   constructor(
@@ -230,6 +231,7 @@ export class AuthManager {
   }
 
   autoLogin(): IpcResult<AuthSession> {
+    if (this.manuallyLocked) return { ok: false, code: 'unauthorized' };
     if (this.store.getAdminPasswordHash() === null) {
       return { ok: false, code: 'password_not_set' };
     }
@@ -316,7 +318,14 @@ export class AuthManager {
   }
 
   logout(token: string): void {
-    this.sessions.delete(token);
+    if (this.sessions.has(token)) {
+      this.sessions.clear();
+      this.manuallyLocked = true;
+    }
+  }
+
+  isUnlocked(): boolean {
+    return this.sessions.size > 0;
   }
 
   /** 本次应用生命周期内有效；只有显式锁定时才需要重新验证。 */
@@ -326,6 +335,7 @@ export class AuthManager {
   }
 
   private issueSession(): AuthSession {
+    this.manuallyLocked = false;
     const token = randomBytes(32).toString('hex');
     this.sessions.add(token);
     return { token, expiresAt: null };

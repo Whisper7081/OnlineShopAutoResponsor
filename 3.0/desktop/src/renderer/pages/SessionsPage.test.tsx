@@ -208,4 +208,20 @@ describe('SessionsPage', () => {
     await userEvent.click(screen.getByAltText('消息图片 1'));
     expect(await screen.findByRole('dialog', { name: '图片预览' })).toBeInTheDocument();
   });
+
+  it('搜索输入防抖：连续输入只在停顿后发起一次查询', async () => {
+    renderPage();
+    await screen.findByText('buyer-1');
+    const before = vi.mocked(sessionsApi.listSessions).mock.calls.length;
+    await userEvent.type(screen.getByRole('searchbox', { name: '搜索会话' }), '张三');
+    await waitFor(
+      () =>
+        expect(sessionsApi.listSessions).toHaveBeenLastCalledWith(
+          { state: undefined, q: '张三', limit: 100 },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 2000 },
+    );
+    expect(vi.mocked(sessionsApi.listSessions).mock.calls.length).toBe(before + 1);
+  });
 });

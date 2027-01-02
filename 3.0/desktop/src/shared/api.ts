@@ -91,9 +91,26 @@ export interface AuditEntry {
 
 /** GET /api/audit?limit=&event=&buyer_id= */
 export interface AuditResponse {
+  invalid_lines?: number;
   /** 过滤后的总条数；entries 按时间倒序且受 limit 截断 */
   count: number;
   entries: AuditEntry[];
+}
+
+export interface RecoveryJob {
+  id: string;
+  buyer_id: string;
+  kind: string;
+  part: string;
+  state: string;
+  attempts: number;
+  updated_at: string;
+  reason: string;
+}
+
+export interface RecoveryResponse {
+  count: number;
+  jobs: RecoveryJob[];
 }
 
 /** 后端对 limit 的上限（超出由后端截断） */

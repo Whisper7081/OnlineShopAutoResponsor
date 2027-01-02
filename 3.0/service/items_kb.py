@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from core.atomic import atomic_write
 from xianyu.protocol import ItemInfo
 
 #: 允许上传的图片 MIME 与扩展名映射。
@@ -195,7 +197,7 @@ class ItemKnowledgeStore:
         filename = f"{image_id}{ext}"
         images_dir = self._root / safe_id / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
-        (images_dir / filename).write_bytes(data)
+        atomic_write(images_dir / filename, data)
 
         image_rec = ItemImageRecord(
             image_id=image_id,
@@ -218,7 +220,11 @@ class ItemKnowledgeStore:
             images=(*existing.images, image_rec),
             updated_at=_now_iso(),
         )
-        self._write_record(updated)
+        try:
+            self._write_record(updated)
+        except Exception:
+            (images_dir / filename).unlink(missing_ok=True)
+            raise
         return image_rec
 
     def get_image_file(self, item_id: str, image_id: str) -> tuple[Path, ItemImageRecord] | None:
@@ -247,7 +253,6 @@ class ItemKnowledgeStore:
         if removed is None:
             return False
         file_path = self._root / record.item_id / "images" / removed.filename
-        file_path.unlink(missing_ok=True)
         updated = ItemKnowledgeRecord(
             item_id=record.item_id,
             title=record.title,
@@ -262,6 +267,9 @@ class ItemKnowledgeStore:
             updated_at=_now_iso(),
         )
         self._write_record(updated)
+        # 元数据先提交；清理失败只留下可清理的孤儿文件，不留下悬空引用。
+        with contextlib.suppress(OSError):
+            file_path.unlink(missing_ok=True)
         return True
 
     def match_item_in_text(self, text: str) -> str | None:
@@ -307,6 +315,7 @@ class ItemKnowledgeStore:
             "source_image_urls": list(record.source_image_urls),
             "aliases": list(record.aliases),
             "updated_at": record.updated_at,
+            "notes": record.notes,
             "images": [
                 {
                     "image_id": img.image_id,
@@ -319,10 +328,11 @@ class ItemKnowledgeStore:
                 for img in record.images
             ],
         }
-        (item_dir / "meta.json").write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        # notes 与其它资料合并到同一个提交点；兼容读取旧 notes.md。
+        atomic_write(
+            item_dir / "meta.json",
+            (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
         )
-        (item_dir / "notes.md").write_text(record.notes, encoding="utf-8")
 
     def _read_dir(self, item_dir: Path) -> ItemKnowledgeRecord | None:
         meta_path = item_dir / "meta.json"
@@ -336,7 +346,13 @@ class ItemKnowledgeStore:
             return None
         item_id = str(raw.get("item_id") or item_dir.name)
         notes_path = item_dir / "notes.md"
-        notes = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+        notes = (
+            str(raw["notes"])
+            if "notes" in raw
+            else notes_path.read_text(encoding="utf-8")
+            if notes_path.is_file()
+            else ""
+        )
         raw_images = raw.get("images") or []
         images: list[ItemImageRecord] = []
         if isinstance(raw_images, list):

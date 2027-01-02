@@ -6,7 +6,7 @@
  */
 
 export type XianyuBackendOption = 'mock' | 'pyxianyu';
-export type SessionBackendOption = 'memory' | 'redis';
+export type SessionBackendOption = 'memory' | 'sqlite' | 'redis';
 export type WecomNotifyTransportOption = 'auto' | 'webhook' | 'bot';
 
 export interface AppConfig {
@@ -162,7 +162,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   wechatNlConfirmTtlSeconds: 120,
 
   xianyuBackend: 'mock',
-  sessionBackend: 'memory',
+  sessionBackend: 'sqlite',
   redisUrl: 'redis://127.0.0.1:6379/0',
   sessionHistoryLimit: 10,
   dailySummaryAt: '23:30',

@@ -14,6 +14,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from core.audit_index import AuditIndex
+from core.privacy import safe_fields, safe_text
+
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -31,6 +34,13 @@ class AuditEntry:
     result: str = "ok"
     extra: Mapping[str, Any] = field(default_factory=dict)
     ts: str = field(default_factory=_now_iso)
+
+    def __post_init__(self) -> None:
+        summary = self.summary
+        if self.event.startswith("message.") or self.event in {"reply.sent", "reply.human"}:
+            summary = f"{self.event}（正文保存在业务记录）"
+        object.__setattr__(self, "summary", safe_text(summary))
+        object.__setattr__(self, "extra", safe_fields(self.extra))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +84,8 @@ class JsonlAuditLog:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._lock = threading.Lock()
+        self._index = AuditIndex(path)
+        self.invalid_lines = 0
 
     @property
     def path(self) -> Path:
@@ -86,14 +98,32 @@ class JsonlAuditLog:
             fh.write(line + "\n")
 
     def read_all(self) -> list[AuditEntry]:
-        if not self._path.exists():
-            return []
-        entries: list[AuditEntry] = []
-        with self._path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip():
-                    entries.append(_entry_from_dict(json.loads(line)))
-        return entries
+        return self.query()[1]
+
+    def query(
+        self,
+        *,
+        limit: int | None = None,
+        event: str | None = None,
+        buyer_id: str | None = None,
+        since: str | None = None,
+        events: tuple[str, ...] | None = None,
+        descending: bool = False,
+        alert_kind: str | None = None,
+        alerts_only: bool = False,
+        include_system: bool = False,
+    ) -> tuple[int, list[AuditEntry]]:
+        with self._lock:
+            count, rows, self.invalid_lines = self._index.query(
+                limit=limit,
+                event=event,
+                buyer_id=buyer_id,
+                since=since,
+                events=events,
+                descending=descending,
+                alert_kind=alert_kind, alerts_only=alerts_only, include_system=include_system,
+            )
+            return count, [_entry_from_dict(row) for row in rows]
 
 
 def _entry_from_dict(raw: Mapping[str, Any]) -> AuditEntry:

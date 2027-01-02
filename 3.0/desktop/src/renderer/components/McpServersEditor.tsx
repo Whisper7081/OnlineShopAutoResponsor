@@ -15,6 +15,7 @@ interface McpServerDraft {
   timeoutSeconds: string;
   allowedTools: string;
   writeTools: string;
+  readTools: string;
   authHeaderEnv: string;
   raw: Record<string, unknown>;
 }
@@ -89,6 +90,7 @@ function parseMcpServerDrafts(raw: string): ParseResult {
       timeoutSeconds,
       allowedTools: allowed,
       writeTools,
+      readTools: Array.isArray(record.read_tools) ? record.read_tools.filter((v): v is string => typeof v === 'string').join(', ') : '',
       authHeaderEnv: typeof record.auth_header_env === 'string' ? record.auth_header_env : '',
       raw: { ...record },
     });
@@ -146,6 +148,7 @@ function serializeMcpServerDrafts(drafts: McpServerDraft[]): SerializeResult {
       timeout_seconds: timeoutSeconds,
       allowed_tools: splitList(draft.allowedTools),
       write_tools: splitList(draft.writeTools),
+      read_tools: splitList(draft.readTools),
     };
     if (authHeaderEnv) server.auth_header_env = authHeaderEnv;
     output.push(server);
@@ -232,6 +235,7 @@ export default function McpServersEditor({
         timeoutSeconds: '10',
         allowedTools: '',
         writeTools: '',
+        readTools: '',
         authHeaderEnv: '',
         raw: {},
       },

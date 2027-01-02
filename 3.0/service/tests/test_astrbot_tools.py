@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -436,6 +437,127 @@ async def test_guard_blocks_normalized_variants_end_to_end(
         assert res.status_code == 200
         assert res.json()["status"] == "escalated"
         assert res.json()["reply"] == "稍等，我帮您确认一下"
+
+
+@pytest.mark.asyncio
+async def test_tool_agent_enforces_time_and_call_budgets(tmp_path: Path) -> None:
+    """F12：单轮总 deadline、每步/总工具调用数、工具输出长度与取消回收。"""
+    from agent.tooling import FunctionTool, ModelStepDecision
+    from core.agent import ToolAccess, ToolCall, ToolResult, ToolSpec
+
+    audit = InMemoryAuditLog()
+
+    async def _echo(_args: Any, _umo: str, _buyer: str) -> ToolResult:
+        return ToolResult(ok=True, output="ok", summary="ok")
+
+    tool = FunctionTool(
+        ToolSpec(name="echo", description="回显", access=ToolAccess.READ), _echo
+    )
+
+    class _ManyCalls:
+        async def next_step(self, **kwargs: Any) -> ModelStepDecision:
+            return ModelStepDecision(
+                tool_calls=tuple(
+                    ToolCall(name="echo", arguments={}) for _ in range(10)
+                )
+            )
+
+    # 每步超过 max_calls_per_step 直接转人工，不执行任何工具。
+    per_step = ControlledToolAgent(
+        model=_ManyCalls(),
+        base_system_prompt="[规则]",
+        tools=(tool,),
+        audit=audit,
+        max_calls_per_step=2,
+    )
+    result = await per_step.run(
+        umo="u", event_id="evt-step-budget", buyer_id="b", user_text="在吗"
+    )
+    assert result.escalated is True
+    assert result.escalation_reason == "tool_call_budget"
+
+    class _OnePerStep:
+        async def next_step(self, **kwargs: Any) -> ModelStepDecision:
+            return ModelStepDecision(tool_call=ToolCall(name="echo", arguments={}))
+
+    # 步数上限内累计调用数超过 max_calls 也转人工。
+    total_budget = ControlledToolAgent(
+        model=_OnePerStep(),
+        base_system_prompt="[规则]",
+        tools=(tool,),
+        audit=audit,
+        max_steps=6,
+        max_calls=3,
+    )
+    result = await total_budget.run(
+        umo="u", event_id="evt-total-budget", buyer_id="b", user_text="在吗"
+    )
+    assert result.escalated is True
+    assert result.escalation_reason == "tool_call_budget"
+
+    async def _long_output(_args: Any, _umo: str, _buyer: str) -> ToolResult:
+        return ToolResult(ok=True, output="x" * 9000, summary="ok")
+
+    long_tool = FunctionTool(
+        ToolSpec(name="long", description="长输出", access=ToolAccess.READ), _long_output
+    )
+
+    class _CallLong:
+        async def next_step(self, **kwargs: Any) -> ModelStepDecision:
+            return ModelStepDecision(tool_call=ToolCall(name="long", arguments={}))
+
+    # 超长工具输出按失败处理并进入转人工轨迹。
+    long_agent = ControlledToolAgent(
+        model=_CallLong(),
+        base_system_prompt="[规则]",
+        tools=(long_tool,),
+        audit=audit,
+        max_steps=1,
+    )
+    result = await long_agent.run(
+        umo="u", event_id="evt-long", buyer_id="b", user_text="在吗"
+    )
+    assert result.escalated is True
+
+    class _SlowModel:
+        async def next_step(self, **kwargs: Any) -> ModelStepDecision:
+            await asyncio.sleep(5)
+            return ModelStepDecision(reply="迟到的回复")
+
+    # 单轮总耗时超过 deadline 转人工。
+    slow = ControlledToolAgent(
+        model=_SlowModel(),
+        base_system_prompt="[规则]",
+        tools=(tool,),
+        audit=audit,
+        timeout_seconds=0.05,
+    )
+    result = await slow.run(
+        umo="u", event_id="evt-timeout", buyer_id="b", user_text="在吗"
+    )
+    assert result.escalated is True
+    assert result.escalation_reason == "turn_timeout"
+
+    # 取消时任务可被回收，不吞掉 CancelledError。
+    class _BlockingModel:
+        async def next_step(self, **kwargs: Any) -> ModelStepDecision:
+            await asyncio.sleep(30)
+            return ModelStepDecision(reply="不会返回")
+
+    blocking = ControlledToolAgent(
+        model=_BlockingModel(),
+        base_system_prompt="[规则]",
+        tools=(tool,),
+        audit=audit,
+        timeout_seconds=30,
+    )
+    task = asyncio.create_task(
+        blocking.run(umo="u", event_id="evt-cancel", buyer_id="b", user_text="在吗")
+    )
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 def test_learning_summarize_rejects_path_traversal(

@@ -38,6 +38,7 @@ from core.commands import USAGE_TEXT, Command, CommandKind, parse_command
 from core.intent import BUYER_ID_PATTERN, IntentKind, IntentParser, ProposedAction
 from core.learning import JournalSink
 from core.notify import AlertNotice, Notifier, ReplyReporter, ReplyReportNotice
+from core.outbound import OutboundGate, OutboundRequest, OutboundStatus
 from session.machine import SessionMachine
 from session.models import BuyerSession, ChatMessage, SessionState, SessionTransitionError
 
@@ -250,6 +251,7 @@ class CommandDispatcher:
         dedupe_limit: int = DEDUPE_LIMIT,
         clock: Callable[[], float] = time.monotonic,
         profile: ChannelProfile = QQ_PROFILE,
+        outbound_gate: OutboundGate | None = None,
     ) -> None:
         self._profile = profile
         self._machine = machine
@@ -274,10 +276,15 @@ class CommandDispatcher:
         self._pending: dict[tuple[str, str], _PendingAction] = {}
         self._last_chat_at: dict[str, float] = {}
         self._group_chat_times: dict[str, deque[float]] = {}
+        self._outbound = outbound_gate
 
     def set_reporter(self, reporter: ReplyReporter | None) -> None:
         """注入回复汇报旁路；失败不影响指令本身。"""
         self._reporter = reporter
+
+    def set_outbound_gate(self, gate: OutboundGate | None) -> None:
+        """注入统一出站网关；装配晚于 runtime 构造时使用。"""
+        self._outbound = gate
 
     @property
     def admin_count(self) -> int:
@@ -675,10 +682,29 @@ class CommandDispatcher:
             )
             if self._sender is None:
                 raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
+            gate = self._outbound
+            request: OutboundRequest | None = None
+            if gate is not None:
+                request = OutboundRequest(
+                    umo=f"xianyu_default:buyer:{buyer_id}",
+                    text=content,
+                    actor=actor,
+                    event_id=f"{event.event_id}:reply",
+                    audience="operator",
+                    require_guard=True,
+                    require_auto_state=False,
+                )
+                gate_result = await gate.precheck(request)
+                if gate_result.status is not OutboundStatus.SENT:
+                    raise HumanReplyError(f"发送被统一出站策略拒绝：{gate_result.reason}")
             try:
                 remote_id = await self._sender.send_to(buyer_id, content)
             except Exception as exc:  # 通道侧失败一律转为可读错误，不把异常抛给 webhook/worker
+                if gate is not None and request is not None:
+                    gate.record(request, OutboundStatus.UNKNOWN, "send_unconfirmed")
                 raise HumanReplyError(f"发送到闲鱼失败：{exc}") from exc
+            if gate is not None and request is not None:
+                gate.record(request, OutboundStatus.SENT)
 
             await self._machine.record_human_reply(buyer_id, content, actor=actor)
             session = await self._machine.pause(
@@ -739,10 +765,34 @@ class CommandDispatcher:
                 raise HumanReplyError("未接入闲鱼发送通道（XIANYU_BACKEND 未就绪）")
 
             if text:
-                try:
-                    await self._sender.send_to(buyer_id, text)
-                except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
-                    raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
+                if self._outbound is not None:
+                    text_request = OutboundRequest(
+                        umo=f"xianyu_default:buyer:{buyer_id}",
+                        text=text,
+                        actor=actor,
+                        event_id=f"{event.event_id}:copysend:text",
+                        audience="operator",
+                        require_guard=True,
+                        require_auto_state=False,
+                    )
+                    gate_result = await self._outbound.precheck(text_request)
+                    if gate_result.status is not OutboundStatus.SENT:
+                        raise HumanReplyError(
+                            f"文字发送被统一出站策略拒绝：{gate_result.reason}"
+                        )
+                    try:
+                        await self._sender.send_to(buyer_id, text)
+                    except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
+                        self._outbound.record(
+                            text_request, OutboundStatus.UNKNOWN, "send_unconfirmed"
+                        )
+                        raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
+                    self._outbound.record(text_request, OutboundStatus.SENT)
+                else:
+                    try:
+                        await self._sender.send_to(buyer_id, text)
+                    except Exception as exc:  # 文字都发不出去就整体失败，不记录口径
+                        raise HumanReplyError(f"发送文字到闲鱼失败：{exc}") from exc
 
             sent_image_urls: list[str] = []
             image_errors: list[str] = []

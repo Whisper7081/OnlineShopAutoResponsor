@@ -131,7 +131,7 @@ async def test_notifier_failure_does_not_break_reply(
 
     assert outcome.status is OutcomeStatus.ESCALATED
     assert channel.sent_texts == [ESCALATION_REPLY]
-    assert "notify.error" in audit.events()
+    assert "notify.pending" in audit.events()
 
 
 async def test_human_reply_is_injected_as_baseline(

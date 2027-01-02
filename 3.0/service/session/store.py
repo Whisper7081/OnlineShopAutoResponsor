@@ -6,13 +6,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import sqlite3
+import threading
+from pathlib import Path
 from typing import Protocol
 
 from redis import asyncio as aioredis
 
-from session.models import BuyerSession
+from session.models import BuyerSession, SessionState
 
 SESSION_KEY_PREFIX = "session:"
 DEFAULT_TTL_SECONDS = 7 * 86400
@@ -47,6 +51,47 @@ class InMemorySessionStore:
         return [copy.deepcopy(session) for session in self._sessions.values()]
 
 
+class SQLiteSessionStore:
+    """本地持久化会话；每次操作独立连接，事务在工作线程中完成。"""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    def _query(self, buyer_id: str | None = None, payload: str | None = None) -> list[str]:
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(self._path) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS sessions "
+                    "(buyer_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+                )
+                if payload is not None:
+                    db.execute(
+                        "INSERT INTO sessions VALUES (?, ?) ON CONFLICT(buyer_id) "
+                        "DO UPDATE SET payload=excluded.payload",
+                        (buyer_id, payload),
+                    )
+                    return []
+                if buyer_id is not None:
+                    rows = db.execute("SELECT payload FROM sessions WHERE buyer_id=?", (buyer_id,))
+                else:
+                    rows = db.execute("SELECT payload FROM sessions")
+                return [str(row[0]) for row in rows]
+
+    async def get(self, buyer_id: str) -> BuyerSession | None:
+        rows = await asyncio.to_thread(self._query, buyer_id)
+        return BuyerSession.from_json_dict(json.loads(rows[0])) if rows else None
+
+    async def save(self, session: BuyerSession) -> None:
+        payload = json.dumps(session.to_json_dict(), ensure_ascii=False)
+        await asyncio.to_thread(self._query, session.buyer_id, payload)
+
+    async def list_sessions(self) -> list[BuyerSession]:
+        rows = await asyncio.to_thread(self._query)
+        return [BuyerSession.from_json_dict(json.loads(row)) for row in rows]
+
+
 def _make_client(url: str) -> aioredis.Redis:
     """独立工厂函数, 便于测试注入 fakeredis 异步实例."""
     return aioredis.from_url(url, decode_responses=True)
@@ -75,7 +120,9 @@ class RedisSessionStore:
 
     async def save(self, session: BuyerSession) -> None:
         payload = json.dumps(session.to_json_dict(), ensure_ascii=False)
-        await self._client.set(self._key(session.buyer_id), payload, ex=self._ttl_seconds)
+        # 人工暂停/关闭是控制状态，不得因 TTL 到期而静默恢复 AUTO。
+        ttl = self._ttl_seconds if session.state is SessionState.AUTO else None
+        await self._client.set(self._key(session.buyer_id), payload, ex=ttl)
 
     async def list_sessions(self) -> list[BuyerSession]:
         """扫描 `session:*` 前缀取全部会话；单条脏数据跳过，避免整页列表失败."""

@@ -3,10 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as alertsApi from '../api/alerts';
+import * as recoveryApi from '../api/recovery';
 import { useSessionsStore } from '../stores/sessionsStore';
 import AlertsPage from './AlertsPage';
 
 vi.mock('../api/alerts');
+vi.mock('../api/recovery');
 
 function renderWithRouter() {
   return render(
@@ -37,6 +39,7 @@ describe('AlertsPage', () => {
         },
       ],
     });
+    vi.mocked(recoveryApi.listRecovery).mockResolvedValue({ count: 0, jobs: [] });
   });
 
   it('渲染告警列表并支持按分类筛选', async () => {

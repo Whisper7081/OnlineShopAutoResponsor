@@ -12,7 +12,7 @@ import { BackendManager, DEFAULT_BACKEND_OPTIONS } from './backend';
 import { ConfigStore } from './configStore';
 import { makeTrustedSenderCheck, registerIpcHandlers } from './ipc';
 import { createNodeBackendDeps } from './nodeProcess';
-import { backendUrl, isBackendPath, resolveRendererFile, withApiToken } from './protocol';
+import { backendUrl, canForwardBackend, isBackendPath, resolveRendererFile, withApiToken } from './protocol';
 import { testQqConnection } from './qqTest';
 import { fetchProviderModels } from './providerModels';
 import { ensurePackagedDataPaths, resolveBackendLaunchSpec } from './runtimePaths';
@@ -74,16 +74,20 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-function registerAppProtocol(): void {
+function registerAppProtocol(isUnlocked: () => boolean): void {
   const rendererRoot = path.join(__dirname, '../renderer');
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
     if (url.host !== 'desktop') return new Response(null, { status: 404 });
     if (isBackendPath(url.pathname)) {
+      if (!canForwardBackend(url.pathname, isUnlocked())) {
+        return new Response(null, { status: 401 });
+      }
       // 生产态：/api 与 /healthz 转发到本机后端，渲染进程始终同源请求
       const init: RequestInit & { duplex?: 'half' } = {
         method: request.method,
         headers: request.headers,
+        signal: request.signal,
       };
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         init.body = request.body;
@@ -212,12 +216,12 @@ function openXianyuLoginWindow(): Promise<IpcResult<XianyuLoginResponse>> {
 }
 
 async function bootstrap(): Promise<void> {
-  registerAppProtocol();
   const userDataDir = app.getPath('userData');
   logFile = path.join(userDataDir, 'logs', 'backend.log');
 
   const configStore = new ConfigStore(userDataDir, safeStorage);
   const auth = new AuthManager(configStore);
+  registerAppProtocol(() => auth.isUnlocked());
   const packagedEnv = app.isPackaged
     ? ensurePackagedDataPaths({ userDataDir, resourcesPath: process.resourcesPath })
     : {};
@@ -293,8 +297,11 @@ async function bootstrap(): Promise<void> {
     ipcMain,
     {
       [IPC_CHANNELS.backendGetStatus]: async () => ({ ok: true, data: manager.getStatus() }),
-      [IPC_CHANNELS.backendRestart]: async () => ({ ok: true, data: await manager.restart() }),
+      [IPC_CHANNELS.backendRestart]: async () => auth.isUnlocked()
+        ? { ok: true, data: await manager.restart() }
+        : { ok: false, code: 'unauthorized' },
       [IPC_CHANNELS.backendOpenLog]: async () => {
+        if (!auth.isUnlocked()) return { ok: false, code: 'unauthorized' };
         if (!existsSync(logFile)) return { ok: false, code: 'log_unavailable' };
         const error = await shell.openPath(logFile);
         return error ? { ok: false, code: 'log_unavailable' } : { ok: true, data: null };
@@ -348,7 +355,9 @@ async function bootstrap(): Promise<void> {
         const result = await testQqConnection({ appId, secret, tokenUrl });
         return { ok: true, data: result };
       },
-      [IPC_CHANNELS.xianyuOpenLogin]: async () => openXianyuLoginWindow(),
+      [IPC_CHANNELS.xianyuOpenLogin]: async () => auth.isUnlocked()
+        ? openXianyuLoginWindow()
+        : { ok: false, code: 'unauthorized' },
     },
     isTrustedSender,
     (channel, error) => console.error(`[ipc] ${channel} 失败`, error),

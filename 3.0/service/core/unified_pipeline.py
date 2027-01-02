@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from core.agent import AgentRunner, AgentTrace, TraceStore
 from core.audit import AuditEntry, AuditSink
 from core.channel import ChannelEvent, parse_umo
 from core.commands import Command, CommandKind, parse_command
+from core.outbound import OutboundGate, OutboundRequest, OutboundStatus
 from core.plugins import PluginRegistry
 
 __all__ = [
@@ -82,7 +84,7 @@ class UnifiedOutcome:
 
 CommandHandler = Callable[[ChannelEvent, Command], Awaitable[str | None]]
 GuardChecker = Callable[[str], GuardCheckResult]
-StateGetter = Callable[[str], str]  # 返回 "auto" / "paused" / "closed"
+StateGetter = Callable[[str], "str | Awaitable[str]"]  # 返回 "auto" / "paused" / "closed"
 AllowChecker = Callable[[ChannelEvent], bool]
 RateLimiter = Callable[[ChannelEvent], bool]  # True=放行，False=限流
 EscalationHook = Callable[[ChannelEvent, str], Awaitable[None]]
@@ -107,6 +109,7 @@ class UnifiedPipeline:
         plugins: PluginRegistry | None = None,
         fallback_reply: str = DEFAULT_FALLBACK_REPLY,
         dedupe_window: int = _DEDUPE_WINDOW,
+        outbound_gate: OutboundGate | None = None,
     ) -> None:
         self._adapters = adapters
         self._agent = agent
@@ -122,6 +125,23 @@ class UnifiedPipeline:
         self._fallback_reply = fallback_reply
         self._seen: deque[str] = deque(maxlen=max(1, dedupe_window))
         self._seen_set: set[str] = set()
+        self._outbound = outbound_gate or OutboundGate(
+            adapters=adapters,
+            guard_check=guard_check,
+            audit=audit,
+            get_session_state=get_session_state,
+        )
+
+    @property
+    def outbound_gate(self) -> OutboundGate:
+        """所有出口共用的统一出站网关。"""
+        return self._outbound
+
+    async def _state(self, umo: str) -> str:
+        state = self._get_session_state(umo)
+        if inspect.isawaitable(state):
+            state = await state
+        return str(state)
 
     async def dispatch_channel(
         self,
@@ -169,7 +189,7 @@ class UnifiedPipeline:
         # 非指令消息：paused/closed 只记录入站，不调用 LLM、不自动回复。
         # 这里先放行到渠道 handler 做“记录入站”，再对它的回复执行 paused 二次门禁。
         # 这样既不会自动回复，也不会丢失人工接管期间的买家上下文。
-        state = self._get_session_state(event.umo)
+        state = await self._state(event.umo)
         if state == "closed" and not is_command:
             return UnifiedOutcome(
                 status=UnifiedStatus.CLOSED_SKIPPED,
@@ -306,7 +326,7 @@ class UnifiedPipeline:
             )
 
         # 1d. 会话状态硬门禁：closed 丢弃 / paused 绝不自动回复
-        state = self._get_session_state(umo)
+        state = await self._state(umo)
         if state == "closed":
             return UnifiedOutcome(
                 status=UnifiedStatus.CLOSED_SKIPPED, umo=umo, reason="session_closed"
@@ -353,7 +373,7 @@ class UnifiedPipeline:
 
         # 3a. 生成期间会话可能被人工暂停/关闭：发送前强制重新读取状态，
         # 绝不把旧快照下的回复发给已 paused 的会话。
-        latest_state = self._get_session_state(umo)
+        latest_state = await self._state(umo)
         if latest_state in {"paused", "closed"}:
             self._write_audit(
                 event="pipeline.state_changed",
@@ -403,9 +423,36 @@ class UnifiedPipeline:
                         result="error",
                     )
 
-        # 5. 发送 + 审计 + 轨迹落盘（先落轨迹或异常时也落轨迹，便于排障）
+        # 5. 统一出站门禁（授权/状态/护栏/幂等/审计）后发送 + 轨迹落盘
         try:
-            await self._adapters.send_by_umo(umo, outbound)
+            result_out = await self._outbound.send(
+                OutboundRequest(
+                    umo=umo,
+                    text=outbound,
+                    actor="unified_pipeline",
+                    event_id=event.event_id,
+                    audience="buyer",
+                    require_guard=True,
+                    require_auto_state=True,
+                )
+            )
+            if result_out.status is OutboundStatus.BLOCKED:
+                if self._traces is not None:
+                    self._traces.record(trace)
+                blocked_status = (
+                    UnifiedStatus.PAUSED_SKIPPED
+                    if result_out.reason == "session_paused"
+                    else UnifiedStatus.CLOSED_SKIPPED
+                    if result_out.reason == "session_closed"
+                    else UnifiedStatus.GUARD_BLOCKED
+                )
+                return UnifiedOutcome(
+                    status=blocked_status, umo=umo, reason=result_out.reason, trace=trace
+                )
+            if result_out.status is OutboundStatus.UNKNOWN:
+                if self._traces is not None:
+                    self._traces.record(trace)
+                raise RuntimeError("outbound_unconfirmed")
         except Exception:
             if self._traces is not None:
                 self._traces.record(trace)

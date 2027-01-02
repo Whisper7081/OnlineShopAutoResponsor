@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { backendUrl, isBackendPath, resolveRendererFile, withApiToken } from './protocol';
+import {
+  backendUrl,
+  canForwardBackend,
+  isBackendPath,
+  resolveRendererFile,
+  withApiToken,
+} from './protocol';
 
 describe('protocol helpers', () => {
   it('识别需要转发到后端的路径', () => {
@@ -34,5 +40,14 @@ describe('protocol helpers', () => {
     expect(headers.get('Content-Type')).toBe('application/json');
     expect(init.method).toBe('POST');
     expect(withApiToken({}, '').headers instanceof Headers).toBe(true);
+  });
+
+  it('未解锁时仅允许健康检查，锁屏后拒绝业务 API 转发', () => {
+    expect(canForwardBackend('/healthz', false)).toBe(true);
+    expect(canForwardBackend('/api/sessions', false)).toBe(false);
+    expect(canForwardBackend('/api/recovery', false)).toBe(false);
+    expect(canForwardBackend('/api/sessions', true)).toBe(true);
+    // 锁屏（已解锁后立即锁定）再次拒绝
+    expect(canForwardBackend('/api/sessions', false)).toBe(false);
   });
 });

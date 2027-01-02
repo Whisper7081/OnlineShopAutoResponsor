@@ -38,7 +38,7 @@ def test_alerts_endpoint_derives_escalation(
         body = client.get("/api/alerts").json()
 
         assert body["count"] >= 1
-        first = body["alerts"][0]
+        first = next(item for item in body["alerts"] if item["kind"] == "escalation")
         assert first["kind"] == "escalation"
         assert first["buyer_id"] == "buyer-al"
         assert first["msg_id"] == "al-1"

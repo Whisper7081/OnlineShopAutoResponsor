@@ -9,6 +9,7 @@ import Card from '../components/ui/Card';
 import EmptyState from '../components/ui/EmptyState';
 import Icon from '../components/ui/Icon';
 import PageHeader from '../components/ui/PageHeader';
+import RecoveryPanel from '../components/RecoveryPanel';
 import Segmented from '../components/ui/Segmented';
 import { TableSkeleton } from '../components/ui/Skeleton';
 import { useSessionsStore } from '../stores/sessionsStore';
@@ -117,6 +118,7 @@ export default function AlertsPage() {
         }
       />
 
+      <RecoveryPanel />
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
         <span>
           {data

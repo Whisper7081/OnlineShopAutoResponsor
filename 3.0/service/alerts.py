@@ -59,7 +59,7 @@ def classify(entry: AuditEntry) -> AlertKind | None:
     event = entry.event
     if event == "agent.escalated":
         return AlertKind.ESCALATION
-    if event == "monitor.alert":
+    if event in {"monitor.alert", "delivery.review", "notify.pending"}:
         return AlertKind.ALERT
     if event in _NOTIFY_EVENTS:
         kind = entry.extra.get("kind")

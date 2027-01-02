@@ -34,17 +34,13 @@ def compress_messages_to_summary(
     max_chars: int = _SUMMARY_MAX_CHARS,
 ) -> str:
     """将溢出滑窗的旧消息压缩为脱敏摘要要点，保留最新上下文。"""
-    lines: list[str] = [
-        line.strip() for line in existing_summary.splitlines() if line.strip()
-    ]
+    lines: list[str] = [line.strip() for line in existing_summary.splitlines() if line.strip()]
     seen = set(lines)
     for msg in evicted:
         flat = " ".join(msg.text.split())
         if not flat:
             continue
-        masked = _LONG_DIGITS_RE.sub(
-            lambda m: m.group(0)[:3] + "****" + m.group(0)[-2:], flat
-        )
+        masked = _LONG_DIGITS_RE.sub(lambda m: m.group(0)[:3] + "****" + m.group(0)[-2:], flat)
         if len(masked) > _SUMMARY_ITEM_LIMIT:
             masked = masked[:_SUMMARY_ITEM_LIMIT] + "…"
         role_label = _SUMMARY_ROLE_LABEL.get(str(msg.role), str(msg.role))
@@ -138,6 +134,8 @@ class BuyerSession:
     messages: list[ChatMessage] = field(default_factory=list)
     pause_reason: str | None = None
     paused_by: str | None = None
+    control_version: int = 0
+    pause_event_id: str | None = None
     updated_at: str = field(default_factory=_now_iso)
     buyer_nick: str = ""
     item_ids: list[str] = field(default_factory=list)
@@ -205,6 +203,8 @@ class BuyerSession:
             "inbound_msg_ids": list(self.inbound_msg_ids),
             "pause_reason": self.pause_reason,
             "paused_by": self.paused_by,
+            "control_version": self.control_version,
+            "pause_event_id": self.pause_event_id,
             "updated_at": self.updated_at,
         }
 
@@ -235,5 +235,7 @@ class BuyerSession:
             inbound_msg_ids=inbound_msg_ids,
             pause_reason=str(pause_reason_raw) if pause_reason_raw is not None else None,
             paused_by=str(paused_by_raw) if paused_by_raw is not None else None,
+            control_version=int(raw.get("control_version") or 0),
+            pause_event_id=str(raw["pause_event_id"]) if raw.get("pause_event_id") else None,
             updated_at=str(raw.get("updated_at") or "") or _now_iso(),
         )

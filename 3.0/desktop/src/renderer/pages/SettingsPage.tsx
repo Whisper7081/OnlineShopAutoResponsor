@@ -1056,7 +1056,8 @@ export default function SettingsPage() {
                       })
                     }
                   >
-                    <option value="memory">memory（内存）</option>
+                    <option value="sqlite">sqlite（本地持久化，推荐）</option>
+                    <option value="memory">memory（仅开发测试，重启丢失状态）</option>
                     <option value="redis">redis（Redis）</option>
                   </select>
                 </label>

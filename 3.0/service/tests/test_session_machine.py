@@ -158,10 +158,12 @@ async def test_message_recording_writes_audit_entries() -> None:
     recorded = audit.entries[0]
     assert recorded.msg_id == "m-1"
     assert recorded.target == BUYER_ID
-    assert recorded.summary == "你好, 想定制一个杯子"
+    assert "你好" not in recorded.summary
+    assert "message.recorded" in recorded.summary
     human = audit.entries[1]
     assert human.actor == "human:alice"
-    assert human.summary == "稍等, 我确认下"
+    assert "稍等" not in human.summary
+    assert "reply.human" in human.summary
 
 
 async def test_resume_requires_paused_state() -> None:
@@ -268,7 +270,7 @@ async def test_redis_session_store_roundtrip(monkeypatch: pytest.MonkeyPatch) ->
     assert loaded.messages[0].msg_id == "m-1"
     assert await store.get("missing-buyer") is None
     ttl = await fake.ttl("session:buyer-9")
-    assert 0 < ttl <= 120
+    assert ttl == -1  # 人工暂停控制状态不允许静默过期
 
     await store.aclose()
 

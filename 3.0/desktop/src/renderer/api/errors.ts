@@ -2,11 +2,15 @@ import type { IpcErrorCode } from '../../shared/ipc';
 
 export type ApiErrorKind = 'network' | 'timeout' | 'http' | 'parse' | 'aborted';
 
+/** 后端稳定错误码（见 service/api_errors.py）；未知响应保持 null。 */
+export type ApiErrorCode = string;
+
 /** 统一的请求错误；message 已是面向用户的可读文案（AGENTS.md §11.7） */
 export class ApiError extends Error {
   constructor(
     readonly kind: ApiErrorKind,
     readonly status: number | null = null,
+    readonly code: ApiErrorCode | null = null,
   ) {
     super(describeApiError(kind, status));
     this.name = 'ApiError';
@@ -21,6 +25,24 @@ const STATUS_MESSAGES: Record<number, string> = {
   409: '该会话当前状态不允许此操作',
   422: '请求参数不合法，请检查后重试',
   503: '该功能当前不可用，请检查后端配置',
+};
+
+/** 后端稳定错误码 → 用户可读文案（见 service/api_errors.py: ErrorCode）。 */
+const CODE_MESSAGES: Record<string, string> = {
+  session_state_conflict: '该会话当前状态不允许此操作',
+  session_closed: '该会话已关闭',
+  recovery_job_busy: '该任务仍在执行，请等待结束',
+  recovery_not_notice: '仅允许补发未确认的运营通知',
+  recovery_retry_exhausted: '通知补偿次数已达上限，请人工处理',
+  channel_not_configured: '请先在「登录态管理」扫码并确认通道已连接',
+  channel_not_connected: '通道尚未就绪，请稍后重试',
+  sync_timeout: '同步超时，已保存的记录会保留，请稍后重试',
+  sync_failed: '同步失败，请检查登录态和网络连接',
+  mock_only: '仅模拟通道支持此操作',
+  feature_disabled: '该功能未启用，请先在设置中开启',
+  provider_injected: '当前使用注入的模型客户端，无法执行此操作',
+  config_invalid: '配置不合法，请检查后重试',
+  login_invalid: '登录数据无效，请检查后重试',
 };
 
 const CONNECT_FAILED = '无法连接本地服务，请确认后端已启动';
@@ -46,7 +68,10 @@ function describeApiError(kind: ApiErrorKind, status: number | null): string {
 
 /** 任意错误 → 可读文案；不展示原始错误码、堆栈与路径 */
 export function toUserMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    if (error.code && CODE_MESSAGES[error.code]) return CODE_MESSAGES[error.code];
+    return error.message;
+  }
   return '操作失败，请稍后重试';
 }
 
@@ -77,6 +102,7 @@ export function ipcErrorMessage(code: IpcErrorCode, retryAfterSeconds?: number):
 
 export function syncErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code && CODE_MESSAGES[error.code]) return CODE_MESSAGES[error.code];
     if (error.status === 409) return '请先在「登录态管理」扫码并确认真实闲鱼通道已连接';
     if (error.status === 502) return '同步失败，请检查闲鱼登录态和网络连接';
     if (error.status === 504) return '同步超时，已保存的记录会保留，请稍后重试';

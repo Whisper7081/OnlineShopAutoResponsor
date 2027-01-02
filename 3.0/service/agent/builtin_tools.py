@@ -24,10 +24,12 @@ from agent.tooling import FunctionTool, make_takeover_tool
 from core.agent import AgentTool, ToolAccess, ToolResult, ToolSpec
 from core.context import BuyerContextProvider
 from core.notify import EscalationNotice, Notifier
+from core.turn import current_turn
 from items_kb import ItemKnowledgeStore
 from learning.models import BuyerOrderRecord, BuyerProfile
 from learning.store import LearningStore
 from session.machine import SessionMachine
+from session.models import SessionState
 
 __all__ = ["build_builtin_tools"]
 
@@ -116,9 +118,7 @@ def _build_item_knowledge_tool(
                 output=f"未检索到与 {query!r} 相关的商品资料，禁止编造商品属性或价格。",
                 summary="未命中商品",
             )
-        rendered = "\n\n".join(
-            _format_item_record(by_id[h.doc.doc_id]) for h in hits
-        )
+        rendered = "\n\n".join(_format_item_record(by_id[h.doc.doc_id]) for h in hits)
         return ToolResult(
             ok=True,
             output=rendered,
@@ -129,8 +129,7 @@ def _build_item_knowledge_tool(
         spec=ToolSpec(
             name="get_item_knowledge",
             description=(
-                "只读查询本地商品知识库（支持按 item_id 精确查询或 query 模糊检索；"
-                "留空返回目录）"
+                "只读查询本地商品知识库（支持按 item_id 精确查询或 query 模糊检索；留空返回目录）"
             ),
             access=ToolAccess.READ,
             parameters={
@@ -188,8 +187,7 @@ def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> Function
         spec=ToolSpec(
             name="get_buyer_context",
             description=(
-                "只读查询当前买家历史会话状态、最近脱敏消息与最近真人口径"
-                "（不接受其他买家 ID）"
+                "只读查询当前买家历史会话状态、最近脱敏消息与最近真人口径（不接受其他买家 ID）"
             ),
             access=ToolAccess.READ,
             parameters={},
@@ -405,7 +403,19 @@ def build_builtin_tools(
     active_retriever = retriever or HybridRetriever()
 
     async def _on_takeover(umo: str, buyer_id: str, reason: str) -> bool:
-        await machine.pause(buyer_id, reason=f"tool_takeover:{reason}", actor="agent")
+        async with machine.buyer_lock(buyer_id):
+            turn = current_turn.get()
+            fresh = await machine.get(buyer_id)
+            if turn is not None and (
+                fresh.state is not SessionState.AUTO or fresh.control_version != turn.version
+            ):
+                return False
+            await machine.pause(
+                buyer_id,
+                reason=f"tool_takeover:{reason}",
+                actor="agent",
+                event_id=turn.event_id if turn else None,
+            )
         if notifier is None:
             return False
         try:

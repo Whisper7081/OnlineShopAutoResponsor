@@ -92,20 +92,12 @@ def test_load_mcp_server_specs_validation_and_env_secret() -> None:
 
     # 未列入 allowed_tools 的远端工具不会暴露；write_tools 只是权限标记，
     # 不能绕过 allowed_tools 白名单。
-    specs = load_mcp_server_specs(
-        json.dumps(
-            [
-                {
-                    "name": "strict",
-                    "transport": "http",
-                    "url": "https://mcp.example/rpc",
-                    "allowed_tools": ["read_only"],
-                    "write_tools": ["not_allowed"],
-                }
-            ]
-        )
-    )
-    assert specs[0].allowed_tools == frozenset({"read_only"})
+    with pytest.raises(McpConfigError):
+        load_mcp_server_specs(json.dumps([{
+            "name": "strict", "transport": "http", "url": "https://mcp.example/rpc",
+            "allowed_tools": ["read_only"], "write_tools": ["not_allowed"],
+        }]))
+
 
 
 @pytest.mark.asyncio
@@ -218,6 +210,7 @@ async def test_mcp_registry_whitelist_audit_and_error_isolation() -> None:
             url="https://ops.invalid",
             allowed_tools=frozenset({"track_parcel", "create_ticket"}),
             write_tools=frozenset({"create_ticket"}),
+            read_tools=frozenset({"track_parcel"}),
         ),
     ]
     registry = McpToolRegistry(specs, audit=audit, transport_factory=_factory)

@@ -717,8 +717,9 @@ function sanitizeStoredConfig(raw: Record<string, unknown>): AppConfig {
   if (raw.xianyuBackend === 'mock' || raw.xianyuBackend === 'pyxianyu') {
     cfg.xianyuBackend = raw.xianyuBackend;
   }
-  if (raw.sessionBackend === 'memory' || raw.sessionBackend === 'redis') {
-    cfg.sessionBackend = raw.sessionBackend;
+  if (raw.sessionBackend === 'memory' || raw.sessionBackend === 'sqlite' || raw.sessionBackend === 'redis') {
+    // 旧桌面默认 memory 自动升级为本地持久化；后端独立开发仍可显式使用 memory。
+    cfg.sessionBackend = raw.sessionBackend === 'memory' ? 'sqlite' : raw.sessionBackend;
   }
   if (
     raw.wecomNotifyTransport === 'auto' ||
@@ -787,7 +788,7 @@ function mergeAndValidateConfig(current: AppConfig, patch: Partial<AppConfig>): 
   }
 
   if (patch.sessionBackend !== undefined) {
-    if (patch.sessionBackend !== 'memory' && patch.sessionBackend !== 'redis') {
+    if (patch.sessionBackend !== 'memory' && patch.sessionBackend !== 'sqlite' && patch.sessionBackend !== 'redis') {
       throw new ConfigValidationError('会话后端不合法');
     }
     next.sessionBackend = patch.sessionBackend;

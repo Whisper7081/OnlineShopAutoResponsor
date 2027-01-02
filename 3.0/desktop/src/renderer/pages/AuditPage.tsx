@@ -65,6 +65,11 @@ export default function AuditPage() {
         }
       />
 
+      {(data?.invalid_lines ?? 0) > 0 && (
+        <p role="alert" className="mb-3 text-sm text-amber-700">
+          发现 {data?.invalid_lines} 行损坏或未完成的审计记录，合法记录仍可查询。原文件已保留，请核对后端日志文件。
+        </p>
+      )}
       <Card className="mb-4">
         <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
           <label className="flex flex-col text-xs text-slate-500">

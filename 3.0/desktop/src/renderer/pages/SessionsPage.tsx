@@ -11,6 +11,7 @@ import Icon from '../components/ui/Icon';
 import PageHeader from '../components/ui/PageHeader';
 import Segmented from '../components/ui/Segmented';
 import { TableSkeleton } from '../components/ui/Skeleton';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { usePolling } from '../hooks/usePolling';
 import { useSessionsStore, type SessionFilter } from '../stores/sessionsStore';
 import { toast } from '../stores/toastStore';
@@ -44,7 +45,8 @@ export default function SessionsPage() {
   const select = useSessionsStore((state) => state.select);
   const applySnapshot = useSessionsStore((state) => state.applySnapshot);
 
-  const trimmedQuery = search.trim();
+  // 搜索输入防抖：连续按键只在停顿后发一次请求，避免旧响应与请求风暴。
+  const trimmedQuery = useDebouncedValue(search.trim(), 300);
 
   const refresh = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
@@ -55,7 +57,7 @@ export default function SessionsPage() {
         };
         if (trimmedQuery) params.q = trimmedQuery;
         const snapshot = await listSessions(params, signal);
-        applySnapshot(snapshot);
+        if (!signal?.aborted) applySnapshot(snapshot);
       } catch (error) {
         if (error instanceof ApiError && error.kind === 'aborted') return;
         toast.error(toUserMessage(error));
@@ -249,7 +251,7 @@ export default function SessionsPage() {
 
         <aside className="w-[340px] shrink-0 2xl:w-[380px]">
           {selectedId ? (
-            <SessionDetail buyerId={selectedId} onChanged={() => void refresh()} />
+            <SessionDetail key={selectedId} buyerId={selectedId} onChanged={() => void refresh()} />
           ) : (
             <Card className="h-full">
               <EmptyState

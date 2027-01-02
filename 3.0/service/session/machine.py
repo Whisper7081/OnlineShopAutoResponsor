@@ -103,6 +103,7 @@ class SessionMachine:
                 session.messages.append(message)
                 count += 1
             if count:
+
                 def message_time(message: ChatMessage) -> datetime:
                     try:
                         stamp = datetime.fromisoformat(message.ts)
@@ -197,7 +198,9 @@ class SessionMachine:
         )
         return session
 
-    async def pause(self, buyer_id: str, *, reason: str, actor: str) -> BuyerSession:
+    async def pause(
+        self, buyer_id: str, *, reason: str, actor: str, event_id: str | None = None
+    ) -> BuyerSession:
         """暂停自动回复; CLOSED 会话不允许再暂停."""
         session = await self.get(buyer_id)
         if session.state is SessionState.CLOSED:
@@ -205,6 +208,8 @@ class SessionMachine:
         session.state = SessionState.PAUSED
         session.pause_reason = reason
         session.paused_by = actor
+        session.control_version += 1
+        session.pause_event_id = event_id
         session.updated_at = _now_iso()
         await self._store.save(session)
         self._write(
@@ -232,6 +237,8 @@ class SessionMachine:
         session.state = SessionState.AUTO
         session.pause_reason = None
         session.paused_by = None
+        session.control_version += 1
+        session.pause_event_id = None
         session.updated_at = _now_iso()
         await self._store.save(session)
         history = session.recent(self._history_limit)
@@ -255,6 +262,8 @@ class SessionMachine:
         """结束会话; 此后入站消息只审计不记录."""
         session = await self.get(buyer_id)
         session.state = SessionState.CLOSED
+        session.control_version += 1
+        session.pause_event_id = None
         session.pause_reason = None
         session.paused_by = None
         session.updated_at = _now_iso()

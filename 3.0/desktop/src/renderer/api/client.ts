@@ -39,6 +39,28 @@ export function resolveMediaUrl(url: string): string {
   return url;
 }
 
+/** 让任一步（取响应头、读响应体）都能被同一个取消信号立即中断，且清理监听。 */
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal, error: () => ApiError): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(error());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(error());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (reason: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(reason);
+      },
+    );
+  });
+}
+
 /** 所有后端请求的唯一入口：统一超时、错误映射（AGENTS.md §5.2 / §11.4） */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', query, body, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = options;
@@ -54,30 +76,52 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     else signal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  let response: Response;
   try {
-    response = await fetch(buildUrl(path, query), {
-      method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch {
+    const aborted = (): ApiError => new ApiError(timedOut ? 'timeout' : 'aborted');
+    if (controller.signal.aborted) throw aborted();
+    const response = await withAbort(
+      fetch(buildUrl(path, query), {
+        method,
+        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      }),
+      controller.signal,
+      aborted,
+    );
+    if (!response.ok) {
+      let code: string | null = null;
+      try {
+        const body = (await withAbort(
+          response.json() as Promise<{ code?: unknown }>,
+          controller.signal,
+          aborted,
+        )) as { code?: unknown };
+        code = typeof body.code === 'string' ? body.code : null;
+      } catch (error) {
+        if (controller.signal.aborted) throw aborted();
+        // 错误体解析失败不影响按状态码映射文案。
+        if (error instanceof ApiError) throw error;
+      }
+      throw new ApiError('http', response.status, code);
+    }
+    let result: T;
+    try {
+      result = await withAbort(response.json() as Promise<T>, controller.signal, aborted);
+    } catch (error) {
+      if (controller.signal.aborted) throw aborted();
+      if (error instanceof ApiError) throw error;
+      throw new ApiError('parse', response.status);
+    }
+    if (controller.signal.aborted) throw aborted();
+    return result;
+  } catch (error) {
     if (timedOut) throw new ApiError('timeout');
     if (signal?.aborted) throw new ApiError('aborted');
+    if (error instanceof ApiError) throw error;
     throw new ApiError('network');
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);
-  }
-
-  if (!response.ok) {
-    // 只按状态码映射文案，不展示也不解析后端 detail 做业务判断（AGENTS.md §9）
-    throw new ApiError('http', response.status);
-  }
-  try {
-    return (await response.json()) as T;
-  } catch {
-    throw new ApiError('parse', response.status);
   }
 }

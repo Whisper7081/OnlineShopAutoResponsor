@@ -19,7 +19,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -27,7 +27,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
 
 from adapter_wiring import (
     BackgroundTaskSlot,
@@ -50,13 +49,93 @@ from agent.ratelimit import SlidingWindowLimiter
 from agent.rules import ReplyRules, build_system_prompt, load_reply_rules
 from agent.tooling import ControlledToolAgent
 from alerts import AlertItem, AlertKind, build_alerts
+from api_audit import install_write_audit
+from api_errors import ErrorCode, api_error, error_payload, install_error_contract
+from api_models import (
+    AdapterHealthView,
+    AdapterSchemasResponse,
+    AdaptersListResponse,
+    AdapterToggleRequest,
+    AlertItemView,
+    AlertsResponse,
+    AuditEntryView,
+    AuditResponse,
+    BuyerImageView,
+    BuyerItemSummaryView,
+    BuyerOrderView,
+    BuyerRecordView,
+    ChannelMetricsView,
+    ChannelStatus,
+    ChatMessageView,
+    CustomerSummaryView,
+    DailyStatView,
+    DashboardMetricView,
+    DashboardResponse,
+    DeleteItemImageResponse,
+    DeleteProfileResponse,
+    HealthResponse,
+    HotItemStatView,
+    InboundRequest,
+    ItemImageView,
+    ItemKnowledgeDetailView,
+    ItemKnowledgeListResponse,
+    ItemKnowledgeSummaryView,
+    ItemView,
+    JobToggleRequest,
+    LlmTestRequest,
+    LlmTestResponse,
+    McpServerStatusView,
+    McpToolsResponse,
+    McpToolView,
+    MonitorOverviewResponse,
+    MonitorQuestionsResponse,
+    MonitorQuestionView,
+    MonitorTopicView,
+    PauseRequest,
+    PersonasResponse,
+    PersonaView,
+    PlaybookEntryView,
+    PlaybookResponse,
+    PluginsResponse,
+    PluginToggleRequest,
+    PluginView,
+    ProfilesResponse,
+    ProfileView,
+    ProvidersResponse,
+    ProviderStatusView,
+    QQValidationResponse,
+    ReasonCountView,
+    ResumeRequest,
+    ResumeResponse,
+    RulesReloadResponse,
+    SaveItemKnowledgeRequest,
+    ScheduledJobView,
+    SchedulerJobsResponse,
+    SessionListItem,
+    SessionsResponse,
+    SessionSummaryView,
+    SessionView,
+    SimulateResponse,
+    SummariesResponse,
+    SummaryFileView,
+    SummaryView,
+    SwitchRequest,
+    SyncResult,
+    TracesResponse,
+    UploadItemImageRequest,
+    XianyuLoginRequest,
+    XianyuLoginResponse,
+    XianyuLogoutResponse,
+)
 from config import ConfigError, Settings, get_settings
 from core.adapters import AdapterManager, AdapterNotConfiguredError, AdapterNotFoundError
 from core.agent import JsonlTraceStore, TraceStore
 from core.audit import AuditEntry, AuditSink, InMemoryAuditLog, JsonlAuditLog
+from core.channel import parse_umo
 from core.channel_adapters import build_default_adapter_manager
 from core.notify import CompositeNotifier, Notifier, ReplyReporter
 from core.plugins import PluginRegistry
+from core.recovery import RecoveryStore
 from core.reply_report import ReplyReportAggregator
 from core.scheduler import UmoScheduler
 from core.unified_pipeline import ChannelDispatchResult, UnifiedPipeline, UnifiedStatus
@@ -90,7 +169,7 @@ from monitor.questions import (
     build_question_report,
 )
 from monitor.service import MonitorService
-from pipeline import OutcomeStatus, SupportAgent
+from pipeline import SupportAgent
 from qq.client import QQBotClient
 from qq.events import VALIDATION_OP
 from qq.gateway import QQGateway
@@ -99,9 +178,10 @@ from qq.models import QQEventResponse, QQStatusView, QQWebhookEvent
 from qq.runtime import QQRuntime, build_qq_runtime
 from qq.signature import sign_validation, verify_event_signature
 from qq.ws_worker import QQWebSocketWorker
+from recovery_api import router as recovery_router
 from session.machine import SessionMachine
 from session.models import BuyerSession, SessionTransitionError
-from session.store import InMemorySessionStore, RedisSessionStore, SessionStore
+from session.store import InMemorySessionStore, RedisSessionStore, SessionStore, SQLiteSessionStore
 from wechat.ingest import handle_wechat_event
 from wechat.models import WechatInboundEvent, WechatStatusView
 from wechat.runtime import WechatRuntime, build_wechat_runtime
@@ -126,7 +206,7 @@ from xianyu.login_service import (
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import InboundMessage, XianyuChannel
 from xianyu.pyxianyu_channel import PyxianyuChannel
-from xianyu_sync import Kind, SyncProgress, XianyuSync
+from xianyu_sync import Kind, XianyuSync
 
 logger = logging.getLogger(__name__)
 
@@ -150,10 +230,7 @@ _PUBLIC_API_PREFIXES = ("/docs", "/redoc", "/openapi.json")
 
 
 def _is_public_api_path(path: str) -> bool:
-    return (
-        path in _PUBLIC_API_PATHS
-        or path.startswith(_PUBLIC_API_PREFIXES)
-    )
+    return path in _PUBLIC_API_PATHS or path.startswith(_PUBLIC_API_PREFIXES)
 
 
 def _request_api_token(request: Request) -> str:
@@ -175,9 +252,7 @@ def _install_api_auth(app: FastAPI, settings: Settings) -> None:
         return
     expected = settings.local_api_token.get_secret_value().strip()
     allowed_hosts = {
-        host.strip().lower()
-        for host in settings.local_api_allowed_hosts.split(",")
-        if host.strip()
+        host.strip().lower() for host in settings.local_api_allowed_hosts.split(",") if host.strip()
     } or {"127.0.0.1", "localhost", "::1"}
 
     def _origin_allowed(origin: str) -> bool:
@@ -187,10 +262,7 @@ def _install_api_auth(app: FastAPI, settings: Settings) -> None:
             parts = urlsplit(origin)
         except ValueError:
             return False
-        return (
-            parts.scheme in {"http", "https"}
-            and (parts.hostname or "").lower() in allowed_hosts
-        )
+        return parts.scheme in {"http", "https"} and (parts.hostname or "").lower() in allowed_hosts
 
     @app.middleware("http")
     async def _local_api_guard(request: Request, call_next: Any) -> Any:
@@ -199,15 +271,23 @@ def _install_api_auth(app: FastAPI, settings: Settings) -> None:
         host = request.headers.get("host", "").strip().lower()
         hostname = host.split(":", 1)[0].strip("[]")
         if hostname and hostname not in allowed_hosts:
-            return JSONResponse(status_code=400, content={"detail": "非法 Host 请求头"})
+            return JSONResponse(
+                status_code=400, content=error_payload(400, "非法 Host 请求头")
+            )
         origin = request.headers.get("origin", "").strip().lower()
         if origin and not _origin_allowed(origin):
-            return JSONResponse(status_code=403, content={"detail": "非法 Origin 请求头"})
+            return JSONResponse(
+                status_code=403, content=error_payload(403, "非法 Origin 请求头")
+            )
         if not expected:
-            return JSONResponse(status_code=503, content={"detail": "本地 API 令牌未配置"})
+            return JSONResponse(
+                status_code=503, content=error_payload(503, "本地 API 令牌未配置")
+            )
         provided = _request_api_token(request)
         if not provided or not hmac.compare_digest(provided, expected):
-            return JSONResponse(status_code=401, content={"detail": "缺少或无效的本地 API 令牌"})
+            return JSONResponse(
+                status_code=401, content=error_payload(401, "缺少或无效的本地 API 令牌")
+            )
         return await call_next(request)
 
 
@@ -221,574 +301,6 @@ def _ensure_api_auth_configured(settings: Settings) -> None:
 
 
 # --------------------------------------------------------------------- 模型
-class HealthResponse(BaseModel):
-    status: str
-    rules_sha256: str
-    session_backend: str
-    xianyu_backend: str
-    llm_active: str
-    qq_configured: bool
-    wecom_configured: bool = False
-    wechat_configured: bool = False
-    learning_enabled: bool = False
-
-
-class AdapterHealthView(BaseModel):
-    instance_id: str
-    channel: str
-    running: bool
-    healthy: bool
-    detail: str = ""
-
-
-class AdaptersListResponse(BaseModel):
-    count: int
-    adapters: list[AdapterHealthView] = Field(default_factory=list)
-
-
-class AdapterSchemasResponse(BaseModel):
-    schemas: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
-
-
-class AdapterToggleRequest(BaseModel):
-    enabled: bool
-
-
-class TracesResponse(BaseModel):
-    umo: str
-    count: int
-    traces: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class McpToolView(BaseModel):
-    name: str
-    raw_name: str
-    access: str
-    description: str = ""
-
-
-class McpServerStatusView(BaseModel):
-    name: str
-    transport: str
-    connected: bool
-    tool_count: int
-    tools: list[McpToolView] = Field(default_factory=list)
-    last_error: str | None = None
-
-
-class McpToolsResponse(BaseModel):
-    server_count: int
-    tool_count: int
-    servers: list[McpServerStatusView] = Field(default_factory=list)
-
-
-class PersonaView(BaseModel):
-    persona_id: str
-    name: str
-    umo_prefixes: list[str] = Field(default_factory=list)
-    has_appendix: bool = False
-
-
-class PersonasResponse(BaseModel):
-    count: int
-    personas: list[PersonaView] = Field(default_factory=list)
-
-
-class PluginView(BaseModel):
-    plugin_id: str
-    name: str
-    version: str = "1.0.0"
-    description: str = ""
-    enabled: bool = True
-
-
-class PluginsResponse(BaseModel):
-    count: int
-    plugins: list[PluginView] = Field(default_factory=list)
-
-
-class PluginToggleRequest(BaseModel):
-    enabled: bool
-
-
-class ScheduledJobView(BaseModel):
-    job_id: str
-    name: str
-    umo: str
-    interval_seconds: float
-    enabled: bool
-    description: str = ""
-    run_count: int = 0
-    last_run_at: str | None = None
-    last_error: str | None = None
-
-
-class SchedulerJobsResponse(BaseModel):
-    count: int
-    jobs: list[ScheduledJobView] = Field(default_factory=list)
-
-
-class JobToggleRequest(BaseModel):
-    enabled: bool
-
-
-class SyncResult(BaseModel):
-    count: int
-    failed: int = 0
-
-
-class ChannelStatus(BaseModel):
-    sync: dict[Kind, SyncProgress] = Field(default_factory=dict)
-    last_error: str | None = None
-    backend: str
-    connected: bool
-    # 登录态（钥匙串）：桌面端页面 1 只展示「已配置/未配置」与脱敏账号，不回显 Cookie
-    cookie_configured: bool = False
-    unb_masked: str | None = None
-    auth_detail: str = ""
-    # 本地记录的保存时间与「按保存时间估算」的预计过期时间（ISO8601 UTC）；不是平台权威值
-    saved_at: str | None = None
-    expires_at: str | None = None
-
-
-class AlertItemView(BaseModel):
-    ts: str
-    kind: str
-    event: str
-    buyer_id: str
-    msg_id: str | None = None
-    summary: str = ""
-    result: str = "ok"
-    detail: dict[str, str] = Field(default_factory=dict)
-
-
-class AlertsResponse(BaseModel):
-    # count 为过滤后总条数；alerts 按时间倒序且受 limit 截断
-    count: int
-    alerts: list[AlertItemView] = Field(default_factory=list)
-
-
-class MonitorQuestionView(BaseModel):
-    question: str
-    count: int
-    buyer_count: int
-    last_seen: str = ""
-    topics: list[str] = Field(default_factory=list)
-
-
-class MonitorTopicView(BaseModel):
-    topic: str
-    question_count: int
-    rules_covered: bool
-    item_covered: bool | None = None
-    gap: bool = False
-
-
-class MonitorQuestionsResponse(BaseModel):
-    # 只读聚合：来源为本地互动流水；days/limit 已按后端上下限钳制
-    days: int
-    scanned_messages: int
-    question_messages: int
-    questions: list[MonitorQuestionView] = Field(default_factory=list)
-    topics: list[MonitorTopicView] = Field(default_factory=list)
-    gaps: list[MonitorTopicView] = Field(default_factory=list)
-    item_id: str | None = None
-    item_found: bool | None = None
-    generated_at: str
-
-
-class DailyStatView(BaseModel):
-    date: str
-    inbound_messages: int
-    auto_replies: int
-    customizations: int
-    escalations: int
-    rate_limited: int
-    alerts: int
-
-
-class ReasonCountView(BaseModel):
-    reason: str
-    count: int
-
-
-class ChannelMetricsView(BaseModel):
-    channel: str
-    notify_ok: int
-    notify_failed: int
-    commands: int
-    chat_answers: int
-    nl_confirmed: int
-    conflicts: int = 0
-
-
-class HotItemStatView(BaseModel):
-    item_id: str
-    title: str
-    buyer_count: int
-    has_notes: bool
-    image_count: int
-
-
-class SessionSummaryView(BaseModel):
-    total: int
-    auto: int
-    paused: int
-    closed: int
-
-
-class CustomerSummaryView(BaseModel):
-    total_profiles: int
-    with_customization: int
-    received: int
-    deletable: int
-    playbook_entries: int
-    total_playbook_hits: int
-
-
-class MonitorOverviewResponse(BaseModel):
-    days: int
-    generated_at: str
-    data_note: str
-    sessions: SessionSummaryView
-    customers: CustomerSummaryView
-    today: DailyStatView
-    window_totals: DailyStatView
-    auto_reply_rate: float
-    daily: list[DailyStatView]
-    escalation_reasons: list[ReasonCountView]
-    channels: list[ChannelMetricsView]
-    hot_items: list[HotItemStatView]
-
-
-class DashboardMetricView(BaseModel):
-    label: str
-    value: str
-
-
-class DashboardResponse(BaseModel):
-    """看板抓取结果（P3，@experimental）：数值为抓取值，非闲鱼官方 API 数据。"""
-
-    ok: bool
-    source: str = "scraped"
-    url: str = ""
-    title: str = ""
-    fetched_at: str = ""
-    metrics: list[DashboardMetricView] = Field(default_factory=list)
-    text_excerpt: str = ""
-    note: str = ""
-    error: str | None = None
-
-
-class ItemView(BaseModel):
-    item_id: str
-    title: str = ""
-    description: str = ""
-    price: str = ""
-    condition: str = ""
-    attributes: dict[str, str] = Field(default_factory=dict)
-    image_urls: list[str] = Field(default_factory=list)
-
-
-class ItemImageView(BaseModel):
-    image_id: str
-    filename: str
-    mime_type: str
-    send_note: str
-    public_url: str = ""
-    created_at: str = ""
-
-
-class ItemKnowledgeSummaryView(BaseModel):
-    item_id: str
-    title: str = ""
-    price: str = ""
-    has_notes: bool = False
-    aliases: list[str] = Field(default_factory=list)
-    image_count: int = 0
-    updated_at: str = ""
-
-
-class ItemKnowledgeListResponse(BaseModel):
-    count: int
-    items: list[ItemKnowledgeSummaryView] = Field(default_factory=list)
-
-
-class ItemKnowledgeDetailView(BaseModel):
-    item_id: str
-    title: str = ""
-    description: str = ""
-    price: str = ""
-    condition: str = ""
-    attributes: dict[str, str] = Field(default_factory=dict)
-    source_image_urls: list[str] = Field(default_factory=list)
-    notes: str = ""
-    aliases: list[str] = Field(default_factory=list)
-    images: list[ItemImageView] = Field(default_factory=list)
-    updated_at: str = ""
-
-
-class SaveItemKnowledgeRequest(BaseModel):
-    title: str | None = Field(default=None, max_length=200)
-    notes: str = Field(default="", max_length=20000)
-    aliases: list[str] = Field(default_factory=list, max_length=30)
-
-
-class UploadItemImageRequest(BaseModel):
-    content_base64: str = Field(min_length=1, max_length=12_000_000)
-    mime_type: str = Field(min_length=1, max_length=64)
-    send_note: str = Field(min_length=1, max_length=300)
-    public_url: str = Field(default="", max_length=1000)
-
-
-class DeleteItemImageResponse(BaseModel):
-    item_id: str
-    image_id: str
-    deleted: bool
-
-
-class RulesReloadResponse(BaseModel):
-    sha256: str
-    loaded_at: str
-    path: str
-
-
-class QQValidationResponse(BaseModel):
-    """op=13 回调地址校验的响应体：原样返回 plain_token 并附 Ed25519 签名。"""
-
-    plain_token: str
-    signature: str
-
-
-class XianyuLoginRequest(BaseModel):
-    # 仅供扫码主进程提交，不回显、不写日志。
-    cookie: str = Field(min_length=1, max_length=65536, repr=False)
-
-
-class XianyuLoginResponse(BaseModel):
-    ok: bool
-    unb_masked: str | None = None
-    message: str = ""
-    channel_reconnected: bool = False
-    saved_at: str | None = None
-    expires_at: str | None = None
-
-
-class XianyuLogoutResponse(BaseModel):
-    ok: bool
-    message: str = ""
-    disconnected: bool = False
-
-
-class ProviderStatusView(BaseModel):
-    name: str
-    model: str
-    active: bool
-    failures: int
-    last_error: str | None = None
-    roles: list[str] = Field(default_factory=list)
-
-
-class ProvidersResponse(BaseModel):
-    active: str
-    providers: list[ProviderStatusView] = Field(default_factory=list)
-
-
-class SwitchRequest(BaseModel):
-    name: str = Field(min_length=1)
-
-
-class LlmTestRequest(BaseModel):
-    name: str = Field(min_length=1)
-
-
-class LlmTestResponse(BaseModel):
-    ok: bool
-    name: str
-    model: str
-    latency_ms: int
-    detail: str
-
-
-class InboundRequest(BaseModel):
-    msg_id: str = Field(min_length=1)
-    buyer_id: str = Field(min_length=1)
-    buyer_nick: str = ""
-    text: str = ""
-    item_id: str | None = None
-    # 仅 mock 联调用：模拟买家发来的图片 URL（真实通道由适配层解析）
-    image_urls: tuple[str, ...] = ()
-
-
-class SimulateResponse(BaseModel):
-    status: OutcomeStatus
-    reply: str | None = None
-    reason: str | None = None
-
-
-class PauseRequest(BaseModel):
-    actor: str = Field(default="desktop", min_length=1)
-    reason: str = "manual"
-
-
-class ResumeRequest(BaseModel):
-    actor: str = Field(default="desktop", min_length=1)
-
-
-class ChatMessageView(BaseModel):
-    role: str
-    text: str
-    ts: str = ""
-    msg_id: str | None = None
-    item_id: str | None = None
-    image_urls: list[str] = Field(default_factory=list)
-
-
-class SessionView(BaseModel):
-    buyer_id: str
-    buyer_nick: str = ""
-    item_ids: list[str] = Field(default_factory=list)
-    state: str
-    pause_reason: str | None = None
-    messages: list[str] = Field(default_factory=list)
-    rich_messages: list[ChatMessageView] = Field(default_factory=list)
-
-
-class ResumeResponse(SessionView):
-    history: list[str] = Field(default_factory=list)
-
-
-class SessionListItem(BaseModel):
-    """会话列表项：列表页需要的字段，不含完整历史."""
-
-    buyer_id: str
-    buyer_nick: str = ""
-    item_ids: list[str] = Field(default_factory=list)
-    image_count: int = 0
-    state: str
-    pause_reason: str | None = None
-    updated_at: str
-    message_count: int = 0
-    last_message: str | None = None
-
-
-class SessionsResponse(BaseModel):
-    # count 为过滤后的会话总数；sessions 受 limit 截断（前端据此提示是否只显示了一部分）
-    count: int
-    sessions: list[SessionListItem] = Field(default_factory=list)
-
-
-class AuditEntryView(BaseModel):
-    ts: str
-    event: str
-    actor: str
-    target: str = ""
-    msg_id: str | None = None
-    summary: str = ""
-    result: str = "ok"
-    extra: dict[str, Any] = Field(default_factory=dict)
-
-
-class AuditResponse(BaseModel):
-    # count 为过滤后的总条数；entries 受 limit 截断且按时间倒序
-    count: int
-    entries: list[AuditEntryView] = Field(default_factory=list)
-
-
-class ProfileView(BaseModel):
-    buyer_id: str
-    nick: str = ""
-    message_count: int = 0
-    customizations: int = 0
-    human_replies: int = 0
-    key_points: list[str] = Field(default_factory=list)
-    last_seen: str = ""
-    received_at: str | None = None
-    days_since_received: int | None = None
-    # 已确认收货满 7 天：前端可提示「可以删除档案」，删除动作由人工触发
-    deletable: bool = False
-    item_ids: list[str] = Field(default_factory=list)
-    order_count: int = 0
-    image_count: int = 0
-
-
-class BuyerItemSummaryView(BaseModel):
-    item_id: str
-    title: str = ""
-    price: str = ""
-    has_notes: bool = False
-    image_url: str | None = None
-
-
-class BuyerOrderView(BaseModel):
-    order_id: str
-    ts: str = ""
-    kind: str = "order_message"
-    item_id: str | None = None
-    summary: str = ""
-    status: str = "recorded"
-    image_urls: list[str] = Field(default_factory=list)
-
-
-class BuyerImageView(BaseModel):
-    media_id: str
-    ts: str = ""
-    role: str = "buyer"
-    url: str
-    item_id: str | None = None
-    caption: str = ""
-
-
-class BuyerRecordView(BaseModel):
-    profile: ProfileView
-    session_state: str | None = None
-    items: list[BuyerItemSummaryView] = Field(default_factory=list)
-    orders: list[BuyerOrderView] = Field(default_factory=list)
-    images: list[BuyerImageView] = Field(default_factory=list)
-    messages: list[ChatMessageView] = Field(default_factory=list)
-
-
-class ProfilesResponse(BaseModel):
-    count: int
-    profiles: list[ProfileView]
-
-
-class SummaryView(BaseModel):
-    date: str
-    summary: str
-    counts: dict[str, int] = Field(default_factory=dict)
-    profile_count: int = 0
-    playbook_added: int = 0
-
-
-class SummaryFileView(BaseModel):
-    date: str
-    content: str
-
-
-class SummariesResponse(BaseModel):
-    summaries: list[SummaryFileView]
-
-
-class PlaybookEntryView(BaseModel):
-    entry_id: str
-    trigger: str
-    reply: str
-    source: str = ""
-    created_at: str = ""
-    hits: int = 0
-
-
-class PlaybookResponse(BaseModel):
-    count: int
-    entries: list[PlaybookEntryView]
-
-
-class DeleteProfileResponse(BaseModel):
-    buyer_id: str
-    deleted: bool
-
-
 def _view(session: BuyerSession) -> SessionView:
     recent = session.recent(VIEW_MESSAGE_LIMIT)
     return SessionView(
@@ -849,6 +361,8 @@ def _audit_entries(request: Request) -> list[AuditEntry]:
 def _build_store(settings: Settings) -> SessionStore:
     if settings.session_backend == "redis":
         return RedisSessionStore(settings.redis_url)
+    if settings.session_backend == "sqlite":
+        return SQLiteSessionStore(settings.learning_data_dir.parent / "sessions.sqlite3")
     return InMemorySessionStore()
 
 
@@ -883,9 +397,7 @@ def _default_llm_factory(settings: Settings) -> Callable[[ProviderSpec], LLMClie
     return build
 
 
-async def _dispatch_wecom_command(
-    dispatcher: Any, event: Any
-) -> ChannelDispatchResult:
+async def _dispatch_wecom_command(dispatcher: Any, event: Any) -> ChannelDispatchResult:
     outcome = await dispatcher.handle(event)
     return ChannelDispatchResult(
         handled=outcome.handled,
@@ -950,6 +462,8 @@ def create_app(
         provider_specs = load_provider_specs(resolved)
 
         audit = JsonlAuditLog(resolved.audit_log_path)
+        recovery = RecoveryStore(resolved.learning_data_dir.parent / "recovery.sqlite3")
+        app.state.recovery = recovery
         session_store = store if store is not None else _build_store(resolved)
         machine = SessionMachine(session_store, audit, history_limit=resolved.session_history_limit)
         # 闲鱼通道先建对象、后连接：QQ 的 /reply 需要它做真人代发
@@ -969,15 +483,11 @@ def create_app(
             )
             llm_client = registry
 
-        fast_llm: LLMClient = (
-            registry.for_role("chat_fast") if registry is not None else llm_client
-        )
+        fast_llm: LLMClient = registry.for_role("chat_fast") if registry is not None else llm_client
         agent_llm: LLMClient = (
             registry.for_role("chat_agent") if registry is not None else llm_client
         )
-        vision_llm: LLMClient | None = (
-            registry.for_role("vision") if registry is not None else None
-        )
+        vision_llm: LLMClient | None = registry.for_role("vision") if registry is not None else None
 
         # 自然语言指令解析器（仅 QQ_NL_ENABLED=true 时构造；只产出提议，不执行）
         intent_parser = (
@@ -1140,9 +650,7 @@ def create_app(
         if mcp_specs:
             await mcp_registry.connect_all()
         app.state.mcp_registry = mcp_registry
-        persona_registry = PersonaRegistry(
-            load_persona_specs(resolved.agent_personas_json)
-        )
+        persona_registry = PersonaRegistry(load_persona_specs(resolved.agent_personas_json))
         app.state.persona_registry = persona_registry
         embed_client: HttpEmbeddingClient | None = None
         if resolved.embedding_model.strip():
@@ -1183,9 +691,14 @@ def create_app(
                 audit=audit,
                 max_steps=max(1, resolved.agent_tool_max_steps),
                 persona_registry=persona_registry,
+                timeout_seconds=resolved.agent_turn_timeout_seconds,
+                tool_timeout_seconds=resolved.agent_tool_timeout_seconds,
+                max_calls=resolved.agent_tool_max_calls,
+                max_calls_per_step=resolved.agent_tool_max_calls_per_step,
             )
         app.state.tool_agent = tool_agent
         app.state.agent = SupportAgent(
+            recovery=recovery,
             settings=resolved,
             channel=chat_channel,
             store=session_store,
@@ -1211,7 +724,12 @@ def create_app(
         xianyu_slot = BackgroundTaskSlot(
             lambda: (
                 InboundWorker(
-                    channel=chat_channel, agent=app.state.agent, audit=audit, items=items_kb
+                    channel=chat_channel,
+                    agent=app.state.agent,
+                    audit=audit,
+                    items=items_kb,
+                    concurrency=resolved.inbound_concurrency,
+                    capacity=resolved.inbound_queue_capacity,
                 ).run(),
                 None,
             ),
@@ -1291,6 +809,7 @@ def create_app(
             wechat_start=wechat_slot.start if wechat_slot is not None else None,
             wechat_stop=wechat_slot.stop if wechat_slot is not None else None,
         )
+        await app.state.agent.recover_pending()
         await adapter_manager.start_adapter("xianyu_default", record_audit=False)
         if qq_runtime is not None:
             await adapter_manager.start_adapter("qq_default", record_audit=False)
@@ -1319,6 +838,18 @@ def create_app(
         )
         plugin_registry = PluginRegistry(audit=audit)
         app.state.plugin_registry = plugin_registry
+
+        async def _session_state(umo: str) -> str:
+            """跨渠道 UMO → 买家会话状态；非闲鱼买家目标按自动处理。"""
+            try:
+                _instance_id, target_type, target_id = parse_umo(umo)
+            except ValueError:
+                return "auto"
+            if target_type != "buyer":
+                return "auto"
+            session = await session_store.get(target_id)
+            return session.state.value if session is not None else "auto"
+
         unified_pipeline = UnifiedPipeline(
             adapters=adapter_manager,
             agent=pipeline_agent,
@@ -1326,17 +857,35 @@ def create_app(
             audit=audit,
             traces=trace_store,
             plugins=plugin_registry,
+            get_session_state=_session_state,
         )
+        outbound_gate = unified_pipeline.outbound_gate
+        for runtime in (qq_runtime, wecom_runtime, wechat_runtime):
+            dispatcher = getattr(runtime, "dispatcher", None)
+            set_gate = getattr(dispatcher, "set_outbound_gate", None)
+            if callable(set_gate):
+                set_gate(outbound_gate)
         app.state.pipeline_agent = pipeline_agent
         app.state.unified_pipeline = unified_pipeline
-        scheduler = UmoScheduler(adapters=adapter_manager, audit=audit)
+        scheduler = UmoScheduler(
+            adapters=adapter_manager, audit=audit, outbound_gate=outbound_gate
+        )
         scheduler.start()
         app.state.scheduler = scheduler
+
+        async def retry_notifications() -> None:
+            while True:
+                await asyncio.sleep(30)
+                await app.state.agent.retry_notifications()
+
+        recovery_task = asyncio.create_task(retry_notifications(), name="notice-recovery")
         if wecom_runtime is not None and wecom_runtime.worker is not None:
             wecom_runtime.worker.set_pipeline(unified_pipeline)
         try:
             yield
         finally:
+            recovery_task.cancel()
+            await asyncio.gather(recovery_task, return_exceptions=True)
             if sync:
                 await sync.stop()
             await scheduler.stop()
@@ -1345,6 +894,10 @@ def create_app(
             if isinstance(job, DailySummaryJob):
                 await job.stop()
             await chat_channel.close()
+            await recovery.aclose()
+            store_close = getattr(session_store, "aclose", None)
+            if callable(store_close):
+                await store_close()
             if qq_runtime is not None:
                 await qq_runtime.aclose()
             if wecom_runtime is not None:
@@ -1361,14 +914,28 @@ def create_app(
                 await aclose()
 
     app = FastAPI(title="xianyu-custom-agent", version="0.1.0", lifespan=lifespan)
+    app.include_router(recovery_router)
+    install_error_contract(app)
+    install_write_audit(app)
     _install_api_auth(app, resolved)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         if request.url.path == "/api/xianyu/login":
             # 默认 422 响应包含原始 input，登录凭据必须隐藏。
-            return JSONResponse(status_code=422, content={"detail": "登录数据格式错误"})
-        return await request_validation_exception_handler(request, exc)
+            return JSONResponse(
+                status_code=422, content=error_payload(422, "登录数据格式错误")
+            )
+        response = await request_validation_exception_handler(request, exc)
+        try:
+            detail = json.loads(response.body).get("detail", [])
+        except (ValueError, AttributeError):
+            detail = []
+        return JSONResponse(
+            status_code=422,
+            content=error_payload(422, detail),
+            headers=response.headers,
+        )
 
     def _agent(request: Request) -> SupportAgent:
         return cast(SupportAgent, request.app.state.agent)
@@ -1388,7 +955,7 @@ def create_app(
     def _learning_store(request: Request) -> LearningStore:
         store = getattr(request.app.state, "learning_store", None)
         if not isinstance(store, LearningStore):
-            raise HTTPException(status_code=503, detail="学习模块未启用")
+            raise api_error(503, ErrorCode.FEATURE_DISABLED, "学习模块未启用")
         return store
 
     def _profile_view(profile: BuyerProfile, now: datetime) -> ProfileView:
@@ -1437,7 +1004,9 @@ def create_app(
     async def switch_llm_provider(request: Request, payload: SwitchRequest) -> ProvidersResponse:
         registry = _registry(request)
         if registry is None:
-            raise HTTPException(status_code=409, detail="当前使用注入的 LLM 客户端，无法切换供应商")
+            raise api_error(
+                409, ErrorCode.PROVIDER_INJECTED, "当前使用注入的 LLM 客户端，无法切换供应商"
+            )
         try:
             registry.activate(payload.name)
         except ConfigError as exc:
@@ -1448,7 +1017,9 @@ def create_app(
     async def test_llm_provider(request: Request, payload: LlmTestRequest) -> LlmTestResponse:
         registry = _registry(request)
         if registry is None:
-            raise HTTPException(status_code=409, detail="当前使用注入的 LLM 客户端，无法测试供应商")
+            raise api_error(
+                409, ErrorCode.PROVIDER_INJECTED, "当前使用注入的 LLM 客户端，无法测试供应商"
+            )
         key = payload.name.strip()
         try:
             ok, latency_ms, detail = await registry.test_provider(key)
@@ -1713,8 +1284,10 @@ def create_app(
                 request.query_params.get("validation_token", "").strip()
                 or request.headers.get("X-Xianyu-Validation-Token", "").strip()
             )
-            if not expected_validation or not provided_validation or not hmac.compare_digest(
-                provided_validation, expected_validation
+            if (
+                not expected_validation
+                or not provided_validation
+                or not hmac.compare_digest(provided_validation, expected_validation)
             ):
                 audit.write(
                     AuditEntry(
@@ -1813,20 +1386,37 @@ def create_app(
 
         `kind` 取 escalation / customization / alert / system；默认不返回 system。
         """
+        audit = request.app.state.audit
+        indexed_count: int | None = None
+        if isinstance(audit, JsonlAuditLog):
+            indexed_count, entries = await asyncio.to_thread(
+                audit.query, limit=max(1, min(limit, 500)), descending=True,
+                alerts_only=True, alert_kind=kind.value if kind else None,
+                include_system=include_system,
+            )
+        else:
+            entries = _audit_entries(request)
         count, alerts = build_alerts(
-            _audit_entries(request),
+            entries,
             kind=kind,
             include_system=include_system,
             limit=limit,
         )
-        return AlertsResponse(count=count, alerts=[_alert_view(item) for item in alerts])
+        return AlertsResponse(
+            count=indexed_count if indexed_count is not None else count,
+            alerts=[_alert_view(item) for item in alerts],
+        )
 
     @app.get("/api/monitor/overview")
     async def monitor_overview(request: Request, days: int = 7) -> MonitorOverviewResponse:
         """运营总览只读聚合（基于本地审计日志、会话、客户档案与商品资料）。"""
         audit = cast(AuditSink, request.app.state.audit)
         reader = getattr(audit, "read_all", None)
-        entries = list(reader()) if callable(reader) else []
+        if isinstance(audit, JsonlAuditLog):
+            since = (datetime.now(UTC) - timedelta(days=max(1, min(days, 30)) + 1)).isoformat()
+            entries = (await asyncio.to_thread(audit.query, since=since))[1]
+        else:
+            entries = list(reader()) if callable(reader) else []
         machine = cast(SessionMachine, request.app.state.machine)
         sessions = await machine.list_sessions()
         learning_store = _learning_store(request)
@@ -2048,7 +1638,7 @@ def create_app(
         """商品详情只读（桌面端页面 5）：通道拿不到时 404，绝不编造字段."""
         item = await request.app.state.channel.get_item_info(item_id)
         if item is None:
-            raise HTTPException(status_code=404, detail="未找到该商品详情")
+            raise api_error(404, ErrorCode.NOT_FOUND, "未找到该商品详情")
         _items_kb(request).upsert_snapshot(item)
         return ItemView(
             item_id=item.item_id,
@@ -2065,7 +1655,7 @@ def create_app(
         """从闲鱼通道主动拉取商品详情并写入本地商品资料库（保留已有文字与图片）。"""
         item = await request.app.state.channel.get_item_info(item_id)
         if item is None:
-            raise HTTPException(status_code=404, detail="未从闲鱼通道获取到该商品详情")
+            raise api_error(404, ErrorCode.NOT_FOUND, "未从闲鱼通道获取到该商品详情")
         try:
             record = _items_kb(request).upsert_snapshot(item)
         except ItemKnowledgeError as exc:
@@ -2077,7 +1667,7 @@ def create_app(
         """读取商品完整资料（闲鱼快照 + 补充文字 + 别名 + 图片清单）。"""
         record = _items_kb(request).get_item(item_id)
         if record is None:
-            raise HTTPException(status_code=404, detail="尚未登记该商品资料")
+            raise api_error(404, ErrorCode.NOT_FOUND, "尚未登记该商品资料")
         return _item_detail_view(record)
 
     @app.put("/api/items/{item_id}/knowledge")
@@ -2107,7 +1697,7 @@ def create_app(
         try:
             data = base64.b64decode(raw_b64, validate=True)
         except (ValueError, binascii.Error) as exc:
-            raise HTTPException(status_code=400, detail="图片 base64 编码不合法") from exc
+            raise api_error(400, ErrorCode.BAD_REQUEST, "图片 base64 编码不合法") from exc
         try:
             image = _items_kb(request).add_image(
                 item_id,
@@ -2125,7 +1715,7 @@ def create_app(
         """读取已上传的商品图片供看板预览。"""
         found = _items_kb(request).get_image_file(item_id, image_id)
         if found is None:
-            raise HTTPException(status_code=404, detail="未找到该商品图片")
+            raise api_error(404, ErrorCode.NOT_FOUND, "未找到该商品图片")
         path, image = found
         return FileResponse(path, media_type=image.mime_type)
 
@@ -2136,7 +1726,7 @@ def create_app(
         """删除某张商品补充图片。"""
         deleted = _items_kb(request).delete_image(item_id, image_id)
         if not deleted:
-            raise HTTPException(status_code=404, detail="未找到该商品图片")
+            raise api_error(404, ErrorCode.NOT_FOUND, "未找到该商品图片")
         return DeleteItemImageResponse(item_id=item_id, image_id=image_id, deleted=True)
 
     @app.post("/api/rules/reload")
@@ -2164,16 +1754,20 @@ def create_app(
     async def _sync(request: Request, kind: Kind) -> SyncResult:
         sync: XianyuSync | None = request.app.state.xianyu_sync
         if sync is None or not sync.channel.configured:
-            raise HTTPException(status_code=409, detail="请先登录并切换到真实闲鱼通道")
+            raise api_error(
+                409, ErrorCode.CHANNEL_NOT_CONFIGURED, "请先登录并切换到真实闲鱼通道"
+            )
         if kind == "conversations" and not sync.channel.connected:
-            raise HTTPException(status_code=409, detail="闲鱼连接尚未就绪")
+            raise api_error(409, ErrorCode.CHANNEL_NOT_CONNECTED, "闲鱼连接尚未就绪")
         try:
             progress = await sync.run(kind)
             return SyncResult(count=progress.count, failed=progress.failed)
         except TimeoutError:
-            raise HTTPException(status_code=504, detail="同步超时，请稍后重试") from None
+            raise api_error(504, ErrorCode.SYNC_TIMEOUT, "同步超时，请稍后重试") from None
         except Exception:
-            raise HTTPException(status_code=502, detail="同步失败，请检查登录态和网络") from None
+            raise api_error(
+                502, ErrorCode.SYNC_FAILED, "同步失败，请检查登录态和网络"
+            ) from None
 
     @app.post("/api/items/sync-all", response_model_exclude_defaults=True)
     async def sync_items(request: Request) -> SyncResult:
@@ -2302,7 +1896,7 @@ def create_app(
     async def simulate_inbound(request: Request, payload: InboundRequest) -> SimulateResponse:
         """本地联调用：只有假通道才允许注入消息，真实通道必须由 WebSocket 驱动。"""
         if not isinstance(request.app.state.channel, MockXianyuChannel):
-            raise HTTPException(status_code=409, detail="当前通道不是 mock，禁止注入消息")
+            raise api_error(409, ErrorCode.MOCK_ONLY, "当前通道不是 mock，禁止注入消息")
         inbound = InboundMessage(
             msg_id=payload.msg_id,
             buyer_id=payload.buyer_id,
@@ -2319,7 +1913,7 @@ def create_app(
         """把消息塞进通道队列，由后台 worker 走完整链路（异步，不返回处理结果）。"""
         channel_now = request.app.state.channel
         if not isinstance(channel_now, MockXianyuChannel):
-            raise HTTPException(status_code=409, detail="当前通道不是 mock，禁止注入消息")
+            raise api_error(409, ErrorCode.MOCK_ONLY, "当前通道不是 mock，禁止注入消息")
         channel_now.push_inbound(
             InboundMessage(
                 msg_id=payload.msg_id,
@@ -2371,11 +1965,9 @@ def create_app(
             machine = _machine(request)
             # 与发送/发图/接管共用同一把买家锁：暂停返回后，不会再有在途自动回复发出。
             async with machine.buyer_lock(buyer_id):
-                session = await machine.pause(
-                    buyer_id, reason=payload.reason, actor=payload.actor
-                )
+                session = await machine.pause(buyer_id, reason=payload.reason, actor=payload.actor)
         except SessionTransitionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise api_error(409, ErrorCode.SESSION_STATE_CONFLICT, str(exc)) from exc
         return _view(session)
 
     @app.post("/api/sessions/{buyer_id}/resume")
@@ -2387,7 +1979,7 @@ def create_app(
             async with machine.buyer_lock(buyer_id):
                 session, history = await machine.resume(buyer_id, actor=payload.actor)
         except SessionTransitionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise api_error(409, ErrorCode.SESSION_STATE_CONFLICT, str(exc)) from exc
         view = _view(session)
         return ResumeResponse(
             buyer_id=view.buyer_id,
@@ -2413,17 +2005,28 @@ def create_app(
         - `buyer_id` 匹配条目的 `target` 或 `actor`（会话事件 target、消息事件两者一致）；
         - `count` 为过滤后的总条数，`entries` 最多返回 `limit` 条（上限 500）。
         """
-        entries = _audit_entries(request)
-        if event:
-            entries = [item for item in entries if item.event == event]
-        if buyer_id:
-            entries = [
-                item for item in entries if item.target == buyer_id or item.actor == buyer_id
-            ]
-        newest_first = list(reversed(entries))
-        capped = newest_first[: max(1, min(limit, AUDIT_MAX_LIMIT))]
+        audit = request.app.state.audit
+        if isinstance(audit, JsonlAuditLog):
+            count, capped = await asyncio.to_thread(
+                audit.query,
+                limit=max(1, min(limit, AUDIT_MAX_LIMIT)),
+                event=event,
+                buyer_id=buyer_id,
+                descending=True,
+            )
+        else:
+            entries = _audit_entries(request)
+            if event:
+                entries = [item for item in entries if item.event == event]
+            if buyer_id:
+                entries = [
+                    item for item in entries if item.target == buyer_id or item.actor == buyer_id
+                ]
+            count = len(entries)
+            capped = list(reversed(entries))[: max(1, min(limit, AUDIT_MAX_LIMIT))]
         return AuditResponse(
-            count=len(entries),
+            invalid_lines=audit.invalid_lines if isinstance(audit, JsonlAuditLog) else 0,
+            count=count,
             entries=[
                 AuditEntryView(
                     ts=item.ts,
@@ -2516,7 +2119,7 @@ def create_app(
         sessions = await _machine(request).list_sessions()
         session = next((item for item in sessions if item.buyer_id == buyer_id), None)
         if profile is None and session is None:
-            raise HTTPException(status_code=404, detail="没有该客户的记录")
+            raise api_error(404, ErrorCode.NOT_FOUND, "没有该客户的记录")
 
         now = datetime.now()
         if profile is None and session is not None:
@@ -2626,7 +2229,7 @@ def create_app(
         store = _learning_store(request)
         updated = store.mark_received(buyer_id)
         if updated is None:
-            raise HTTPException(status_code=404, detail="没有该客户的档案")
+            raise api_error(404, ErrorCode.NOT_FOUND, "没有该客户的档案")
         return _profile_view(updated, datetime.now())
 
     @app.delete("/api/learning/profiles/{buyer_id}")
@@ -2635,7 +2238,7 @@ def create_app(
         store = _learning_store(request)
         deleted = store.delete_profile(buyer_id)
         if not deleted:
-            raise HTTPException(status_code=404, detail="没有该客户的档案")
+            raise api_error(404, ErrorCode.NOT_FOUND, "没有该客户的档案")
         return DeleteProfileResponse(buyer_id=buyer_id, deleted=True)
 
     @app.get("/api/learning/summaries")
@@ -2657,7 +2260,7 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         summarizer = getattr(request.app.state, "summarizer", None)
         if not isinstance(summarizer, DailySummarizer):
-            raise HTTPException(status_code=503, detail="学习模块未启用")
+            raise api_error(503, ErrorCode.FEATURE_DISABLED, "学习模块未启用")
         summary = await summarizer.run(day)
         return SummaryView(
             date=summary.date,
@@ -2671,7 +2274,7 @@ def create_app(
     async def list_playbook(request: Request) -> PlaybookResponse:
         playbook = getattr(request.app.state, "playbook", None)
         if not isinstance(playbook, Playbook):
-            raise HTTPException(status_code=503, detail="学习模块未启用")
+            raise api_error(503, ErrorCode.FEATURE_DISABLED, "学习模块未启用")
         entries = playbook.entries()
         return PlaybookResponse(
             count=len(entries),
@@ -2692,13 +2295,13 @@ def create_app(
     def _adapter_manager(request: Request) -> AdapterManager:
         mgr = getattr(request.app.state, "adapter_manager", None)
         if not isinstance(mgr, AdapterManager):
-            raise HTTPException(status_code=503, detail="AdapterManager 未初始化")
+            raise api_error(503, ErrorCode.SERVICE_UNAVAILABLE, "AdapterManager 未初始化")
         return mgr
 
     def _trace_store(request: Request) -> TraceStore:
         store = getattr(request.app.state, "trace_store", None)
         if store is None:
-            raise HTTPException(status_code=503, detail="TraceStore 未初始化")
+            raise api_error(503, ErrorCode.SERVICE_UNAVAILABLE, "TraceStore 未初始化")
         return cast(TraceStore, store)
 
     @app.get("/api/adapters/schemas")
@@ -2761,9 +2364,7 @@ def create_app(
         clamped = max(1, min(limit, 200))
         target = umo.strip()
         items = (
-            store.list_by_umo(target, limit=clamped)
-            if target
-            else store.list_recent(limit=clamped)
+            store.list_by_umo(target, limit=clamped) if target else store.list_recent(limit=clamped)
         )
         return TracesResponse(
             umo=target,
@@ -2773,9 +2374,7 @@ def create_app(
 
     @app.get("/api/mcp/tools")
     async def list_mcp_tools(request: Request) -> McpToolsResponse:
-        registry = cast(
-            McpToolRegistry | None, getattr(request.app.state, "mcp_registry", None)
-        )
+        registry = cast(McpToolRegistry | None, getattr(request.app.state, "mcp_registry", None))
         if registry is None:
             return McpToolsResponse(server_count=0, tool_count=0, servers=[])
         statuses = registry.status()
@@ -2811,9 +2410,7 @@ def create_app(
 
     @app.get("/api/plugins")
     async def list_plugins(request: Request) -> PluginsResponse:
-        registry = cast(
-            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
-        )
+        registry = cast(PluginRegistry | None, getattr(request.app.state, "plugin_registry", None))
         if registry is None:
             return PluginsResponse(count=0, plugins=[])
         items = registry.list_plugins()
@@ -2828,26 +2425,18 @@ def create_app(
         body: PluginToggleRequest,
         request: Request,
     ) -> PluginView:
-        registry = cast(
-            PluginRegistry | None, getattr(request.app.state, "plugin_registry", None)
-        )
+        registry = cast(PluginRegistry | None, getattr(request.app.state, "plugin_registry", None))
         if registry is None:
-            raise HTTPException(status_code=503, detail="PluginRegistry 未初始化")
+            raise api_error(503, ErrorCode.SERVICE_UNAVAILABLE, "PluginRegistry 未初始化")
         try:
-            data = (
-                registry.enable(plugin_id)
-                if body.enabled
-                else registry.disable(plugin_id)
-            )
+            data = registry.enable(plugin_id) if body.enabled else registry.disable(plugin_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return PluginView(**data)
 
     @app.get("/api/scheduler/jobs")
     async def list_scheduler_jobs(request: Request) -> SchedulerJobsResponse:
-        sched = cast(
-            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
-        )
+        sched = cast(UmoScheduler | None, getattr(request.app.state, "scheduler", None))
         if sched is None:
             return SchedulerJobsResponse(count=0, jobs=[])
         items = sched.list_jobs()
@@ -2862,11 +2451,9 @@ def create_app(
         body: JobToggleRequest,
         request: Request,
     ) -> ScheduledJobView:
-        sched = cast(
-            UmoScheduler | None, getattr(request.app.state, "scheduler", None)
-        )
+        sched = cast(UmoScheduler | None, getattr(request.app.state, "scheduler", None))
         if sched is None:
-            raise HTTPException(status_code=503, detail="UmoScheduler 未初始化")
+            raise api_error(503, ErrorCode.SERVICE_UNAVAILABLE, "UmoScheduler 未初始化")
         try:
             data = sched.toggle(job_id, body.enabled)
         except KeyError as exc:

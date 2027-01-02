@@ -33,6 +33,9 @@ export function dedupeSessions(items: SessionListItem[]): SessionListItem[] {
 function sameItem(a: SessionListItem, b: SessionListItem): boolean {
   return (
     a.buyer_id === b.buyer_id &&
+    a.buyer_nick === b.buyer_nick &&
+    JSON.stringify(a.item_ids ?? []) === JSON.stringify(b.item_ids ?? []) &&
+    a.image_count === b.image_count &&
     a.state === b.state &&
     a.updated_at === b.updated_at &&
     a.pause_reason === b.pause_reason &&

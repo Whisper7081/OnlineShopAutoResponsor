@@ -30,8 +30,8 @@ def test_audit_empty_on_fresh_app(settings_factory: Callable[..., Settings]) -> 
         empty = client.get("/api/audit").json()
         unknown = client.get("/api/audit?event=no.such.event").json()
 
-    assert empty == {"count": 0, "entries": []}
-    assert unknown == {"count": 0, "entries": []}
+    assert empty == {"count": 0, "entries": [], "invalid_lines": 0}
+    assert unknown == {"count": 0, "entries": [], "invalid_lines": 0}
 
 
 def test_audit_newest_first_and_filters(settings_factory: Callable[..., Settings]) -> None:
@@ -45,6 +45,7 @@ def test_audit_newest_first_and_filters(settings_factory: Callable[..., Settings
         all_body = client.get("/api/audit").json()
         filtered = client.get("/api/audit?event=message.recorded").json()
         by_buyer = client.get("/api/audit?buyer_id=buyer-1").json()
+        reply = client.get("/api/audit?event=reply.sent&limit=1").json()
         limited = client.get("/api/audit?limit=1").json()
 
     events = [entry["event"] for entry in all_body["entries"]]
@@ -65,5 +66,6 @@ def test_audit_newest_first_and_filters(settings_factory: Callable[..., Settings
     # count 是过滤后总数，entries 只返回 limit 条
     assert limited["count"] == all_body["count"]
     assert len(limited["entries"]) == 1
-    assert limited["entries"][0]["event"] == "reply.sent"
-    assert limited["entries"][0]["summary"] == "在的。"
+    assert limited["entries"][0]["event"] == "api.write.finished"
+    assert reply["count"] == 1
+    assert reply["entries"][0]["summary"] == "reply.sent（正文保存在业务记录）"
