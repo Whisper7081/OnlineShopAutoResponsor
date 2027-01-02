@@ -1,29 +1,21 @@
-"""pyxianyu 真实通道适配层。
-
-边界：
-- 本文件是**唯一**允许 import pyxianyu 的地方（AGENTS.md 硬性规则）；
-- Cookie 只从系统钥匙串读，绝不打印/写日志/落库；
-- 商品信息只经 `get_item_info()` 获取，映射不到的字段留空，禁止猜测。
-
-已知未确认项（需用 `scripts/xianyu_probe.py` 在真实账号上校准）：
-- 推送 payload 的嵌套字段名（当前按 `payload["1"]["2"]`=会话ID、
-  `payload["1"]["10"]`={senderUserId, reminderTitle, reminderContent} 解析）；
-- 平台是否下发稳定消息 ID（没有时用自增序号兜底，无法跨重投去重）；
-- 会话所属商品 ID 的字段位置（当前不猜，item_id 留 None）。
-"""
+"""闲鱼通道。平台字段以脱敏探针为准，未知商品数据留空。"""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
+import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
+from urllib.parse import unquote
 
 from xianyu.cookie_tools import (
     cookie_string_for_pyxianyu,
@@ -32,12 +24,17 @@ from xianyu.cookie_tools import (
     validate_xianyu_cookies,
 )
 from xianyu.credentials import XIANYU_COOKIE_SECRET, SecretStore
+from xianyu.live import LIST_CONVERSATIONS, LIST_MESSAGES, HistoryRequestError, ManagedLive
+from xianyu.login_service import limit_http_timeout, merge_session_cookies
 from xianyu.protocol import InboundMessage, ItemInfo
 
 logger = logging.getLogger(__name__)
 
 # pyxianyu 发送 payload 里的内容类型：1=文本，2=图片
 _CONTENT_TYPE_IMAGE = 2
+
+#: 单次同步每个会话最多拉取的历史消息条数。
+HISTORY_MESSAGE_LIMIT = 60
 
 #: 推送回调：库在收到 WebSocket 消息时调用 (message, websocket)
 PushHandler = Callable[[Any, Any], Any]
@@ -50,6 +47,10 @@ class PyxianyuChannelError(RuntimeError):
     """通道不可用（未登录/未连接/无法发送）。"""
 
 
+class HistoryPageError(PyxianyuChannelError):
+    """单个会话的历史消息页不符合预期。"""
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedPush:
     cid: str
@@ -59,6 +60,8 @@ class ParsedPush:
     content_type: int | None = None
     message_id: str | None = None
     image_urls: tuple[str, ...] = ()
+    item_id: str | None = None
+    timestamp: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,8 +85,6 @@ ApisFactory = Callable[[Mapping[str, str], str], ApisLike]
 
 
 # --------------------------------------------------------------- payload 解析
-#: 帧里带了 syncPushPackage，但内层 data 既不是 JSON 也解不开（加密形态变化/缺依赖）。
-UNDECODABLE = "undecodable"
 
 
 def _decrypt_payload(raw: str) -> Mapping[str, Any] | None:
@@ -103,7 +104,7 @@ def _decrypt_payload(raw: str) -> Mapping[str, Any] | None:
 
 
 def _decode_inner_payload(raw: str) -> Mapping[str, Any] | None:
-    """解码 ``body.syncPushPackage.data[0].data``：先试明文 JSON，再试 decrypt。
+    """解码 ``body.syncPushPackage.data[*].data``：先试明文 JSON，再试 decrypt。
 
     真实闲鱼推送绝大多数是 base64 + msgpack 的加密帧；只解 JSON 会把买家消息
     全部静默丢掉（2026-12 在真实账号上实测确认），所以两条路径都必须走。
@@ -119,30 +120,25 @@ def _decode_inner_payload(raw: str) -> Mapping[str, Any] | None:
     return _decrypt_payload(text)
 
 
-def _extract_payload(message: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, str]:
-    """把 WebSocket 推送拆到内层业务 payload；第二个返回值说明失败原因。"""
-    body = message.get("body")
-    if isinstance(body, Mapping):
-        package = body.get("syncPushPackage")
-        if isinstance(package, Mapping):
-            items = package.get("data")
-            if isinstance(items, list) and items and isinstance(items[0], Mapping):
-                raw = items[0].get("data")
-                if isinstance(raw, Mapping):
-                    return raw, ""
-                if isinstance(raw, str):
-                    decoded = _decode_inner_payload(raw)
-                    return (decoded, "") if decoded is not None else (None, UNDECODABLE)
-    # 有些分支推送过来时已经是业务 payload
-    if "1" in message:
-        return message, ""
-    return None, ""
+def _obj(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, str) and value.strip().startswith("{"):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    return value if isinstance(value, Mapping) else {}
 
 
-def _payload_from_push(message: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """把 WebSocket 推送拆到内层业务 payload。"""
-    payload, _reason = _extract_payload(message)
-    return payload
+def _payloads(message: Mapping[str, Any]) -> Iterator[Mapping[str, Any] | None]:
+    package = _obj(_obj(message.get("body")).get("syncPushPackage"))
+    items = package.get("data")
+    if isinstance(items, list):
+        for item in items:
+            raw = _obj(item).get("data")
+            if isinstance(raw, str):
+                yield _decode_inner_payload(raw)
+            elif isinstance(raw, Mapping):
+                yield raw
+    elif "1" in message:
+        yield message
 
 
 def _as_int(value: object) -> int | None:
@@ -150,43 +146,87 @@ def _as_int(value: object) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
+    if isinstance(value, str) and len(value) <= 20 and value.strip().isdecimal():
         return int(value.strip())
     return None
 
 
 def decode_push(message: Mapping[str, Any]) -> ParsedPush | None:
     """把一条推送解码成 ParsedPush；不认识的结构返回 None（绝不猜测）。"""
-    return _parse_payload(_payload_from_push(message))
+    return next((p for raw in _payloads(message) if raw and (p := _parse_payload(raw))), None)
 
 
-def _parse_payload(payload: Mapping[str, Any] | None) -> ParsedPush | None:
-    """把已解码的业务 payload 映射成 ParsedPush；不认识就返回 None。"""
-    if payload is None:
+def _pick(obj: Mapping[str, Any], *names: str) -> str:
+    return next((s for key in names if (s := _as_text(obj.get(key)))), "")
+
+
+def _item_id(obj: Mapping[str, Any], depth: int = 0) -> str | None:
+    if depth > 4:
         return None
-    node = payload.get("1")
-    if not isinstance(node, Mapping):
+    iid = _pick(obj, "itemId", "item_id", "itemID")
+    if iid and re.fullmatch(r"[\w-]{1,80}", iid):
+        return iid
+    for key in ("reminderUrl", "extJson", "bizTag", "item", "extension", "data", "card"):
+        value = obj.get(key)
+        if isinstance(value, str):
+            value = unquote(value)
+            if key == "reminderUrl" and (
+                linked := re.search(r"/item(?:\?|/)(?:id=)?([0-9]+)(?:[&#/?]|$)", value)
+            ):
+                return linked[1]
+            match = re.search(r"(?:^|[?&;, ])(?:itemId|item_id)[:=]([\w-]+)", value, re.I)
+            if match:
+                return match[1]
+        if value and (found := _item_id(_obj(value), depth + 1)):
+            return found
+    return None
+
+
+def _parse_payload(payload: Mapping[str, Any]) -> ParsedPush | None:
+    node = _obj(payload.get("1"))
+    cid = node.get("2")
+    detail = _obj(node.get("10"))
+    if _pick(detail, "sessionType") not in ("", "0", "1"):
         return None
-    cid_raw = node.get("2")
-    detail = node.get("10")
-    if not isinstance(cid_raw, str) or not isinstance(detail, Mapping):
+    raw = _obj(_obj(node.get("6")).get("3")).get("5")
+    rich = _obj(raw)
+    if isinstance(raw, str) and not rich:
+        rich = _obj(_try_base64_json(raw))
+    sender = _pick(detail, "senderUserId").split("@")[0]
+    if not isinstance(cid, str) or not cid.split("@")[0] or not sender or sender in ("0", "system"):
         return None
-    sender_id = detail.get("senderUserId")
-    if not isinstance(sender_id, str) or not sender_id:
+    for part in (node, detail, rich):
+        if (
+            part.get("isSystem")
+            or part.get("isReadReceipt")
+            or _pick(part, "msgType", "messageType", "type").lower()
+            in {"system", "notice", "read", "receipt", "readreceipt", "ack"}
+        ):
+            return None
+    kind = _as_int(rich.get("contentType")) or _as_int(
+        detail.get("contentType") or detail.get("reminderContentType")
+    )
+    text = _pick(rich, "text") or _pick(detail, "reminderContent")
+    images = _extract_image_urls(payload)
+    if kind not in (None, 1, 2, 101) or (not text and not images and kind != 2):
         return None
-    nick = detail.get("reminderTitle")
-    text = detail.get("reminderContent")
-    content_type = _as_int(detail.get("contentType") or detail.get("reminderContentType"))
-    raw_mid = detail.get("messageId") or detail.get("msgId") or detail.get("mid")
-    image_urls = _extract_image_urls(payload)
+    mid = (
+        _pick(node, "messageId", "msgId")
+        or _pick(detail, "messageId", "msgId", "mid")
+        or _pick(rich, "messageId", "msgId")
+        or _pick(node, "1")
+    )
+    stamp = _as_int(node.get("5")) or _as_int(detail.get("timestamp")) or 0
     return ParsedPush(
-        cid=cid_raw.split("@")[0],
-        sender_id=sender_id,
-        nick=nick if isinstance(nick, str) else "",
-        text=text if isinstance(text, str) else "",
-        content_type=content_type if content_type is not None or not image_urls else 2,
-        message_id=raw_mid if isinstance(raw_mid, str) and raw_mid else None,
-        image_urls=image_urls,
+        cid=cid.split("@")[0],
+        sender_id=sender,
+        nick=_pick(detail, "reminderTitle"),
+        text=text,
+        content_type=kind,
+        message_id=mid or None,
+        image_urls=images,
+        item_id=_item_id(detail) or _item_id(rich) or _item_id(node),
+        timestamp=stamp,
     )
 
 
@@ -240,7 +280,7 @@ def _extract_image_urls(
                     if isinstance(entry, str) and _looks_like_image_url(entry):
                         found.append(entry)
                     elif isinstance(entry, Mapping):
-                        url = entry.get("url") or entry.get("picUrl")
+                        url = entry.get("url") or entry.get("picUrl") or entry.get("imageUrl")
                         if isinstance(url, str) and _looks_like_image_url(url):
                             found.append(url)
         image = value.get("image")
@@ -272,7 +312,7 @@ def _as_text(value: object) -> str:
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, Mapping):
-        for key in ("text", "value", "price"):
+        for key in ("text", "value", "price", "priceText"):
             inner = value.get(key)
             if isinstance(inner, str) and inner.strip():
                 return inner.strip()
@@ -284,39 +324,147 @@ def _as_text(value: object) -> str:
 
 
 def _image_urls(item: Mapping[str, Any]) -> tuple[str, ...]:
-    raw = item.get("images") or item.get("picUrls") or item.get("imageUrls")
+    raw = (
+        item.get("imageInfos")
+        or item.get("imageInfoDOList")
+        or item.get("images")
+        or item.get("picUrls")
+        or item.get("imageUrls")
+        or [item.get("picUrl") or item.get("mainPicUrl")]
+    )
     urls: list[str] = []
     if isinstance(raw, list):
         for entry in raw:
             if isinstance(entry, str) and entry:
                 urls.append(entry)
             elif isinstance(entry, Mapping):
-                url = entry.get("url") or entry.get("picUrl")
+                url = entry.get("url") or entry.get("picUrl") or entry.get("imageUrl")
                 if isinstance(url, str) and url:
                     urls.append(url)
     return tuple(urls)
 
 
-def map_item_payload(item_id: str, payload: Mapping[str, Any]) -> ItemInfo | None:
-    """把 mtop 商品详情响应映射成 ItemInfo；拿不到商品结构返回 None。
+def _attributes(item: Mapping[str, Any]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for key in ("cpvLabels", "propertyList", "itemProperties", "skuList"):
+        entries = item.get(key)
+        if isinstance(entries, Mapping):
+            entries = [{"name": k, "value": v} for k, v in entries.items()]
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            obj = _obj(entry)
+            name = _pick(
+                obj,
+                "propertyName",
+                "propName",
+                "name",
+                "key",
+                "label",
+                "pidName",
+                "propertyKey",
+                "keyName",
+            )
+            value = _pick(
+                obj,
+                "propertyValue",
+                "propertyValueName",
+                "valueName",
+                "propValue",
+                "value",
+                "text",
+                "vidName",
+            )
+            if name and value:
+                result[name] = value
+            elif key == "cpvLabels" and (label := _pick(obj, "text", "label", "value")):
+                result[f"属性 {len(result) + 1}"] = label
+            elif key == "skuList" and (
+                sku := _pick(obj, "skuName", "title", "name", "propertiesName")
+            ):
+                result[f"规格 {len(result) + 1}"] = sku
+            elif isinstance(entry, str) and entry.strip():
+                result[f"属性 {len(result) + 1}"] = entry.strip()
+    return result
 
-    attributes 不猜：真实字段名待 probe 校准，宁可留空也不编造。
-    """
-    data = payload.get("data")
-    if not isinstance(data, Mapping):
+
+def map_item_payload(item_id: str, payload: Mapping[str, Any]) -> ItemInfo | None:
+    data = _obj(payload.get("data"))
+    item = _obj(data.get("itemDO")) or _obj(data.get("item")) or _obj(data.get("editDetail"))
+    if not item and any(
+        k in data for k in ("itemTextDTO", "itemPriceDTO", "imageInfoDOList", "itemProperties")
+    ):
+        item = data
+    if not item:
         return None
-    item = data.get("item")
-    if not isinstance(item, Mapping):
-        return None
+    fields = {**item, **_obj(item.get("itemTextDTO")), **_obj(item.get("itemPriceDTO"))}
+    for key in ("cpvLabels", "propertyList", "skuList", "imageInfos"):
+        if key not in fields and key in data:
+            fields[key] = data[key]
     return ItemInfo(
         item_id=item_id,
-        title=_as_text(item.get("title")),
-        description=_as_text(item.get("desc")) or _as_text(item.get("description")),
-        price=_as_text(item.get("soldPrice")) or _as_text(item.get("price")),
-        condition=_as_text(item.get("condition")) or _as_text(item.get("stuffStatus")),
-        attributes={},
-        image_urls=_image_urls(item),
+        title=_pick(fields, "title", "itemTitle"),
+        description=_pick(fields, "desc", "description", "itemDesc"),
+        price=_pick(fields, "soldPrice", "price", "itemPrice", "sellPrice", "priceText"),
+        condition=_pick(fields, "condition", "stuffStatus"),
+        attributes=_attributes(fields),
+        image_urls=_image_urls(fields),
     )
+
+
+def _merge_item(detail: ItemInfo, card: ItemInfo) -> ItemInfo:
+    return ItemInfo(
+        item_id=detail.item_id,
+        title=detail.title or card.title,
+        description=detail.description or card.description,
+        price=detail.price or card.price,
+        condition=detail.condition or card.condition,
+        attributes={**card.attributes, **detail.attributes},
+        image_urls=detail.image_urls or card.image_urls,
+    )
+
+
+def seller_cards(response: Mapping[str, Any]) -> list[ItemInfo]:
+    cards = response.get("cardList", _obj(response.get("data")).get("cardList"))
+    if not isinstance(cards, list):
+        raise PyxianyuChannelError("无法识别商品列表")
+    items: dict[str, ItemInfo] = {}
+    for entry in cards[:100]:
+        card = _obj(_obj(entry).get("cardData"))
+        iid = _pick(card, "itemId", "id")
+        if (
+            not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", iid)
+            or card.get("sold") is True
+            or card.get("isSold") is True
+            or card.get("isOnSale") is False
+            or _pick(card, "itemStatus", "status").lower()
+            in ("sold", "off_shelf", "offshelf", "已售出", "已下架")
+        ):
+            continue
+        if item := map_item_payload(iid, {"data": {"item": card}}):
+            items[iid] = item
+    return list(items.values())
+
+
+def bounded_items(apis: Any, user_id: str) -> Mapping[str, Any]:
+    """SDK 的聚合方法没有页数参数，复制其分页器并限制下一页。"""
+    from copy import copy
+
+    if not hasattr(apis, "item_api"):
+        return cast(Mapping[str, Any], apis.get_all_user_items(user_id))
+    pager = copy(apis.item_api)
+
+    def page(**kwargs: Any) -> Any:
+        number = kwargs["page_number"]
+        if number > 1:
+            time.sleep(0.35)
+        response = apis.get_user_items(**kwargs)
+        if number >= 5:
+            response["data"]["nextPage"] = False
+        return response
+
+    pager.get_user_items = page
+    return cast(Mapping[str, Any], pager.get_all_user_items(user_id))
 
 
 # --------------------------------------------------------------- 默认实现工厂
@@ -328,19 +476,10 @@ def _default_apis(cookies: Mapping[str, str], device_id: str) -> ApisLike:
     return cast(ApisLike, XianyuApis(dict(cookies), device_id))
 
 
-def _default_live(cookies_str: str, on_push: PushHandler) -> LiveLike:
-    try:
-        from pyxianyu import XianyuLive
-    except ImportError as exc:
-        raise PyxianyuChannelError("未安装 pyxianyu，请先执行 `uv sync --extra xianyu`") from exc
-
-    class _Live(XianyuLive):  # type: ignore[misc]
-        """把库自带的“复读”回调换成我们的事件入口。"""
-
-        async def handle_message(self, message: Any, websocket: Any) -> None:
-            await on_push(message, websocket)
-
-    return _Live(cookies_str)
+@dataclass(frozen=True, slots=True)
+class HistoryMessage:
+    message: InboundMessage
+    from_seller: bool
 
 
 # ------------------------------------------------------------------- 通道
@@ -355,7 +494,7 @@ class PyxianyuChannel:
         apis_factory: ApisFactory | None = None,
     ) -> None:
         self._secret_store = secret_store
-        self._live_factory = live_factory or _default_live
+        self._live_factory = live_factory
         self._apis_factory = apis_factory or _default_apis
         self._queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue()
         self._conversations: dict[str, ConversationRef] = {}
@@ -364,36 +503,88 @@ class PyxianyuChannel:
         self._ws: Any = None
         self._task: asyncio.Task[None] | None = None
         self._my_id: str = ""
-        self._seq = 0
+        self._http_lock = asyncio.Lock()
+        self._ready = asyncio.Event()
+        self._raw = ""
+        self.last_error: str | None = None
         self._undecodable_frames = 0
         self.connected = False
 
     # ------------------------------------------------------------ 生命周期
     async def connect(self) -> None:
-        raw = self._secret_store.get(XIANYU_COOKIE_SECRET)
-        if not raw:
-            raise PyxianyuChannelError(
-                "系统钥匙串中没有闲鱼 Cookie，请先运行 `uv run python scripts/xianyu_login.py`"
+        if self._task is not None:
+            return
+        self.last_error = None
+        try:
+            raw = self._secret_store.get(XIANYU_COOKIE_SECRET)
+            if not raw:
+                return
+            cookies = parse_cookie_string(raw)
+            validate_xianyu_cookies(cookies)
+            self._my_id = cookies["unb"]
+            self._raw = raw
+            self._apis = self._apis_factory(cookies, device_id_for(cookies))
+            limit_http_timeout(self._apis)
+            self._live = (
+                self._live_factory(cookie_string_for_pyxianyu(cookies), self._on_push)
+                if self._live_factory
+                else ManagedLive(self._apis, self._auth, self._on_push, self._mark_ready)
             )
-        cookies = parse_cookie_string(raw)
-        validate_xianyu_cookies(cookies)
-        self._my_id = cookies["unb"]
-        self._apis = self._apis_factory(cookies, device_id_for(cookies))
-        self._live = self._live_factory(cookie_string_for_pyxianyu(cookies), self._on_push)
+        except Exception as exc:
+            self.last_error = f"初始化失败，请检查登录态及依赖（{type(exc).__name__}）"
+            return
         self._task = asyncio.create_task(self._run_live(), name="xianyu-live")
+
+    @property
+    def configured(self) -> bool:
+        return self._task is not None
+
+    async def wait_ready(self) -> None:
+        await self._ready.wait()
+
+    def _mark_ready(self, ws: Any) -> None:
+        self._ws = ws
         self.connected = True
+        self.last_error = None
+        self._ready.set()
+
+    async def _auth(self, method: str) -> Mapping[str, Any]:
+        async with self._http_lock:
+            apis = self._apis
+            result: Mapping[str, Any] = await asyncio.to_thread(getattr(apis, method))
+            if method == "get_token" and not _obj(result.get("data")).get("accessToken"):
+                raise PyxianyuChannelError("登录态失效")
+            merged = merge_session_cookies(parse_cookie_string(self._raw), apis)
+            raw = cookie_string_for_pyxianyu(merged)
+            if raw != self._raw and self._secret_store.get(XIANYU_COOKIE_SECRET) == self._raw:
+                self._secret_store.set(XIANYU_COOKIE_SECRET, raw)
+                self._raw = raw
+            return result
 
     async def _run_live(self) -> None:
         live = self._live
-        if live is None:
-            raise PyxianyuChannelError("通道尚未初始化，无法启动 WebSocket")
-        try:
-            await live.main()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # 连接层异常不能静默吞掉
-            logger.error("闲鱼 WebSocket 异常退出: %s", exc)
-            self.connected = False
+        assert live is not None
+        delay = 1
+        while True:
+            started = time.monotonic()
+            try:
+                await live.main()
+                self.last_error = "连接已关闭，正在重试"
+            except Exception as exc:
+                if "FAIL_SYS_SESSION_EXPIRED" in str(exc):
+                    self.last_error = "登录态已过期，请重新扫码"
+                    delay = 60
+                else:
+                    self.last_error = f"连接失败，正在重试（{type(exc).__name__}）"
+                logger.warning("闲鱼连接中断：%s", type(exc).__name__)
+            finally:
+                self._ready.clear()
+                self.connected = False
+                self._ws = None
+            if time.monotonic() - started >= 60:
+                delay = 1
+            await asyncio.sleep(delay)
+            delay = min(60, delay * 2)
 
     async def close(self) -> None:
         self.connected = False
@@ -405,11 +596,19 @@ class PyxianyuChannel:
         self._ws = None
         self._live = None
         self._queue.put_nowait(None)
+        self._queue = asyncio.Queue()
+        self._conversations.clear()
+        self._apis = None
+        self._my_id = self._raw = ""
+        self.last_error = None
+        self._ready.clear()
 
     def inbound(self) -> AsyncIterator[InboundMessage]:
+        queue = self._queue
+
         async def _gen() -> AsyncIterator[InboundMessage]:
             while True:
-                item = await self._queue.get()
+                item = await queue.get()
                 if item is None:
                     return
                 yield item
@@ -418,39 +617,40 @@ class PyxianyuChannel:
 
     # ------------------------------------------------------------ 收发
     async def _on_push(self, message: Any, websocket: Any) -> None:
-        self._ws = websocket
         if not isinstance(message, Mapping):
             return
-        payload, reason = _extract_payload(message)
-        parsed = _parse_payload(payload)
-        if parsed is None:
-            if reason == UNDECODABLE:
+        self._mark_ready(websocket)
+        for payload in _payloads(message):
+            if payload is None:
                 self._undecodable_frames += 1
-                # 只在头几条与每 100 条时告警，避免高频帧刷屏；不打印任何报文内容
                 if (
                     self._undecodable_frames <= _UNDECODABLE_WARN_LIMIT
                     or self._undecodable_frames % 100 == 0
                 ):
-                    logger.warning(
-                        "闲鱼推送帧无法解码（累计 %d 条）：加密形态可能变化或缺少 pyxianyu",
-                        self._undecodable_frames,
-                    )
-            else:
-                logger.debug("无法识别的推送结构，已跳过")
-            return
-        if self._my_id and parsed.sender_id == self._my_id:
-            return  # 自己发的消息不当作买家入站
-        self._conversations[parsed.sender_id] = ConversationRef(cid=parsed.cid)
-        self._queue.put_nowait(self._build_inbound(parsed))
+                    logger.warning("闲鱼推送帧无法解码（累计 %d 条）", self._undecodable_frames)
+                continue
+            parsed = _parse_payload(payload)
+            if not parsed or parsed.sender_id == self._my_id:
+                continue
+            self._conversations[parsed.sender_id] = ConversationRef(cid=parsed.cid)
+            self._queue.put_nowait(self._build_inbound(parsed))
 
     def _build_inbound(self, parsed: ParsedPush) -> InboundMessage:
-        self._seq += 1
-        msg_id = parsed.message_id or f"pyx-{parsed.cid}-{self._seq}-{int(time.time() * 1000)}"
+        stamp = parsed.timestamp
+        if 0 < stamp < 10**11:
+            stamp *= 1000
+        key = (parsed.cid, parsed.sender_id, stamp, parsed.text, parsed.image_urls)
+        msg_id = parsed.message_id or "pyx-" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        received = datetime.now(UTC)
+        if 10**12 <= stamp < 10**13:
+            received = datetime.fromtimestamp(stamp / 1000, UTC)
         is_image = parsed.content_type == _CONTENT_TYPE_IMAGE or bool(parsed.image_urls)
         return InboundMessage(
             msg_id=msg_id,
             buyer_id=parsed.sender_id,
             buyer_nick=parsed.nick,
+            item_id=parsed.item_id,
+            received_at=received,
             text=parsed.text,
             image_urls=parsed.image_urls,
             has_attachment=is_image,
@@ -509,11 +709,164 @@ class PyxianyuChannel:
         )
 
     async def get_item_info(self, item_id: str) -> ItemInfo | None:
-        if self._apis is None:
-            raise PyxianyuChannelError("通道未连接，无法获取商品详情")
-        try:
-            payload = await asyncio.to_thread(self._apis.get_item_info, item_id)
-        except Exception as exc:  # 通道侧失败一律降级为“拿不到”，由上层拒绝编造
-            logger.warning("获取商品详情失败 item_id=%s: %s", item_id, exc)
+        apis = self._apis
+        if apis is None:
             return None
-        return map_item_payload(item_id, payload)
+        for method in ("get_item_info", "get_item_edit_detail"):
+            if not hasattr(apis, method):
+                continue
+            try:
+                async with self._http_lock:
+                    payload = await asyncio.to_thread(getattr(apis, method), item_id)
+                if item := map_item_payload(item_id, payload):
+                    return item
+            except Exception as exc:
+                logger.warning("获取商品详情失败：%s", type(exc).__name__)
+        return None
+
+    async def list_seller_items(self) -> list[ItemInfo]:
+        return [item async for item in self.iter_seller_items()]
+
+    async def iter_seller_items(self) -> AsyncIterator[ItemInfo]:
+        """逐件交给调用方保存，避免最后一件详情超时导致整批丢失。"""
+        if self._apis is None:
+            raise PyxianyuChannelError("请先登录")
+        async with self._http_lock:
+            response = await asyncio.to_thread(bounded_items, self._apis, self._my_id)
+        for card in seller_cards(response):
+            if not (
+                card.title
+                and card.description
+                and card.price
+                and card.image_urls
+                and card.attributes
+            ):
+                await asyncio.sleep(0.35)
+                detail = await self.get_item_info(card.item_id)
+                if detail:
+                    card = _merge_item(detail, card)
+            yield card
+
+    async def recent_history(
+        self, *, on_page_error: Callable[[Exception], None] | None = None
+    ) -> AsyncIterator[list[HistoryMessage]]:
+        """历史 RPC 只在此迭代器返回，绝不写入实时入站队列。"""
+        request = getattr(self._live, "request", None)
+        if not self.connected or not callable(request):
+            raise PyxianyuChannelError("连接尚未就绪")
+        body = await request(LIST_CONVERSATIONS, [0, 20])
+        rows = (
+            body
+            if isinstance(body, list)
+            else next(
+                (
+                    _obj(body)[k]
+                    for k in (
+                        "conversationModels",
+                        "conversations",
+                        "conversationList",
+                        "models",
+                        "conversationModelList",
+                        "userConversations",
+                    )
+                    if isinstance(_obj(body).get(k), list)
+                ),
+                None,
+            )
+        )
+        if not isinstance(rows, list):
+            raise PyxianyuChannelError("无法识别会话列表")
+        seen: set[str] = set()
+        for row in rows[:20]:
+            obj = _obj(row)
+            wrapper = (
+                _obj(obj.get("singleChatUserConversation")) or _obj(obj.get("conversation")) or obj
+            )
+            last = _obj(_obj(wrapper.get("lastMessage")).get("message"))
+            ext = _obj(last.get("extension"))
+            if _pick(ext, "sessionType") not in ("", "0", "1"):
+                continue
+            conv = _obj(wrapper.get("singleChatConversation")) or wrapper
+            cid = (
+                _pick(conv, "cid", "conversationId") or _pick(wrapper, "cid") or _pick(last, "cid")
+            ).split("@")[0]
+            if not cid or cid in seen or _pick(conv, "conversationType") not in ("", "1"):
+                continue
+            seen.add(cid)
+            await asyncio.sleep(0.2)
+            try:
+                page = await request(
+                    LIST_MESSAGES,
+                    [f"{cid}@goofish", False, 9007199254740991, HISTORY_MESSAGE_LIMIT, False],
+                )
+                page_data = _obj(page)
+                if page_data.get("degradeFailover", 0) != 0:
+                    raise HistoryPageError("会话记录已降级")
+                # 平台的正常空页可能只包含分页信息。
+                if (
+                    "userMessageModels" not in page_data
+                    and page_data.get("hasMore") == 0
+                    and "nextCursor" in page_data
+                ):
+                    continue
+                models = page_data.get("userMessageModels")
+                if not isinstance(models, list):
+                    raise HistoryPageError("无法识别会话记录")
+            except (HistoryRequestError, TimeoutError, HistoryPageError) as exc:
+                # 仅跳过当前会话独有的错误。鉴权失败、限流等必须终止整批请求。
+                if on_page_error is None or (
+                    isinstance(exc, HistoryRequestError) and exc.code not in (404, 410)
+                ):
+                    raise
+                on_page_error(exc)
+                continue
+            parsed: list[ParsedPush] = []
+            for model in reversed(models[:HISTORY_MESSAGE_LIMIT]):
+                msg = _obj(_obj(model).get("message")) or _obj(model)
+                if msg.get("cid") and _pick(msg, "cid").split("@")[0] != cid:
+                    continue
+                ext = {**_obj(msg.get("extension"))}
+                for key in ("type", "msgType", "messageType", "isSystem", "isReadReceipt"):
+                    if key in msg:
+                        ext.setdefault(key, msg[key])
+                if not ext.get("senderUserId"):
+                    ext["senderUserId"] = (
+                        msg.get("senderUserId")
+                        or msg.get("senderId")
+                        or _obj(msg.get("sender")).get("uid")
+                    )
+                custom = _obj(_obj(msg.get("content")).get("custom"))
+                node = {
+                    "2": cid,
+                    "10": ext,
+                    "6": {"3": {"5": custom.get("data") or msg.get("content")}},
+                    "1": _pick(msg, "messageId", "msgId", "id")
+                    or _pick(_obj(model), "messageId", "msgId"),
+                    "5": _pick(msg, "createAt", "createdAt", "timestamp", "sendTime", "createTime"),
+                }
+                if push := _parse_payload({"1": node}):
+                    parsed.append(push)
+            peers = {p.sender_id for p in parsed if p.sender_id != self._my_id}
+            for key in ("pairFirst", "pairSecond", "otherUserId", "buyerId"):
+                peer = (_pick(_obj(conv.get(key)), "uid") or _pick(conv, key)).split("@")[0]
+                if peer and peer != self._my_id:
+                    peers.add(peer)
+            if len(peers) != 1 or not parsed:
+                continue
+            buyer = peers.pop()
+            if buyer in ("system", "0"):
+                continue
+            nick = next((p.nick for p in reversed(parsed) if p.sender_id == buyer and p.nick), "")
+            self._conversations.setdefault(buyer, ConversationRef(cid=cid))
+            yield [
+                HistoryMessage(
+                    replace(
+                        self._build_inbound(p),
+                        buyer_id=buyer,
+                        buyer_nick=nick,
+                        item_id=p.item_id or _item_id(conv),
+                    ),
+                    p.sender_id == self._my_id,
+                )
+                for p in parsed
+            ]

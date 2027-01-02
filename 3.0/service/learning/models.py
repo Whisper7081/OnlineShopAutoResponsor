@@ -6,6 +6,15 @@ from dataclasses import dataclass
 from datetime import datetime
 
 
+def local_time_key(stamp: str) -> datetime:
+    """兼容旧档案的本地时间与平台返回的带时区时间。"""
+    try:
+        dt = datetime.fromisoformat(stamp)
+        return dt.astimezone().replace(tzinfo=None) if dt.tzinfo else dt
+    except (ValueError, OSError, OverflowError):
+        return datetime.min
+
+
 @dataclass(frozen=True, slots=True)
 class BuyerOrderRecord:
     """买家关联订单/定制记录（仅来自闲鱼消息与人工标记，不虚构官方订单 API）。"""

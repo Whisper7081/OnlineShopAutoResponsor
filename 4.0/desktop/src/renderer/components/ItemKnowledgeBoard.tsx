@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ItemImageView, ItemKnowledgeDetail, ItemKnowledgeSummary } from '../../shared/api';
-import { ApiError, toUserMessage } from '../api/errors';
+import { ApiError, syncErrorMessage, toUserMessage } from '../api/errors';
 import {
   deleteItemImage,
   getItemKnowledge,
@@ -8,6 +8,7 @@ import {
   listItemKnowledge,
   saveItemKnowledge,
   syncItemSnapshot,
+  syncSellerItems,
   uploadItemImage,
 } from '../api/rules';
 import { toast } from '../stores/toastStore';
@@ -36,6 +37,7 @@ export default function ItemKnowledgeBoard() {
   const [items, setItems] = useState<ItemKnowledgeSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [newItemId, setNewItemId] = useState('');
+  const [syncingAll, setSyncingAll] = useState(false);
   const [syncingNew, setSyncingNew] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -100,6 +102,30 @@ export default function ItemKnowledgeBoard() {
     void loadDetail(selectedId, controller.signal);
     return () => controller.abort();
   }, [selectedId, loadDetail]);
+
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    try {
+      const result = await syncSellerItems();
+      if (result.failed)
+        toast.info(`已同步 ${result.count} 件，${result.failed} 件商品未同步，可重试`);
+      else toast.success(`已同步 ${result.count} 件在售商品`);
+    } catch (error) {
+      toast.error(syncErrorMessage(error));
+    } finally {
+      await loadList();
+      if (selectedId) {
+        try {
+          const fresh = await getItemKnowledge(selectedId);
+          // 只更新当前快照，保留编辑框里未保存的文字。
+          setDetail((previous) => (previous?.item_id === fresh.item_id ? fresh : previous));
+        } catch (error) {
+          toast.error(toUserMessage(error));
+        }
+      }
+      setSyncingAll(false);
+    }
+  };
 
   const handleSyncItem = async (targetId: string): Promise<void> => {
     const id = targetId.trim();
@@ -230,6 +256,14 @@ export default function ItemKnowledgeBoard() {
         </div>
         <button
           type="button"
+          className="btn btn-primary btn-sm"
+          disabled={syncingAll}
+          onClick={() => void handleSyncAll()}
+        >
+          {syncingAll ? '正在同步在售商品…' : '一键同步闲鱼在售商品'}
+        </button>
+        <button
+          type="button"
           className="btn btn-secondary btn-sm"
           disabled={loadingList}
           onClick={() => void loadList()}
@@ -321,10 +355,10 @@ export default function ItemKnowledgeBoard() {
             <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-400">
               选择左侧商品，查看闲鱼抓取信息并录入补充文字与图片发送说明
             </div>
-          ) : loadingDetail && !detail ? (
+          ) : loadingDetail && detail?.item_id !== selectedId ? (
             <div className="p-6 text-sm text-slate-400">正在加载商品资料…</div>
           ) : (
-            detail && (
+            detail?.item_id === selectedId && (
               <div className="space-y-4">
                 <div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -345,6 +379,16 @@ export default function ItemKnowledgeBoard() {
                     <span>成色：{detail.condition || '—'}</span>
                     <span>闲鱼原图：{detail.source_image_urls.length} 张</span>
                   </div>
+                  {Object.keys(detail.attributes).length > 0 && (
+                    <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
+                      {Object.entries(detail.attributes).map(([name, value]) => (
+                        <div key={name} className="flex gap-1">
+                          <dt className="text-slate-500">{name}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
                   {detail.description && (
                     <p className="mt-2 whitespace-pre-wrap rounded bg-white p-2 text-slate-700">
                       {detail.description}

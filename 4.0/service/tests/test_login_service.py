@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from xianyu.login_service import (
     LoginOutcome,
     LoginServiceError,
     default_validator,
+    limit_http_timeout,
     login_with_cookie,
     logout_cookie,
     mask_unb,
@@ -249,3 +251,45 @@ async def test_validator_receives_raw_not_normalized() -> None:
     )
 
     assert received == ["unb=12345678;_m_h5_tk=abc_1"]
+
+
+@pytest.mark.parametrize("refreshed_unb", ["12345678", "different-account"])
+async def test_online_validation_saves_refreshed_cookies_for_same_account_only(
+    monkeypatch: pytest.MonkeyPatch, refreshed_unb: str
+) -> None:
+    refreshed = {
+        "unb": refreshed_unb,
+        "_m_h5_tk": "refreshed-test-value",
+        "_m_h5_tk_enc": "refreshed-test-encoding",
+    }
+    apis = SimpleNamespace(
+        session=SimpleNamespace(cookies=SimpleNamespace(get_dict=lambda: refreshed)),
+        get_token=lambda: {"data": {"accessToken": "test-access"}},
+    )
+    monkeypatch.setitem(
+        sys.modules, "pyxianyu", SimpleNamespace(XianyuApis=lambda *args: apis)
+    )
+    store = InMemorySecretStore({XIANYU_COOKIE_SECRET: GOOD_COOKIE})
+    outcome = await login_with_cookie(GOOD_COOKIE, store=store)
+    if refreshed_unb != "12345678":
+        assert not outcome.ok
+        assert "账号不一致" in outcome.message
+        assert store.get(XIANYU_COOKIE_SECRET) == GOOD_COOKIE
+    else:
+        assert outcome.ok
+        saved = parse_cookie_string(store.get(XIANYU_COOKIE_SECRET) or "")
+        assert saved == {**parse_cookie_string(GOOD_COOKIE), **refreshed}
+    assert all(value not in outcome.message for value in refreshed.values())
+
+
+def test_login_http_requests_enforce_tls_timeout_and_no_redirects() -> None:
+    options: dict[str, Any] = {}
+
+    def request(*args: Any, **kwargs: Any) -> str:
+        options.update(kwargs)
+        return "response"
+
+    apis = SimpleNamespace(session=SimpleNamespace(request=request))
+    limit_http_timeout(apis)
+    assert apis.session.request("POST", "https://example.invalid", verify=False) == "response"
+    assert options == {"verify": True, "timeout": (5, 12), "allow_redirects": False}

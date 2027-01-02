@@ -63,3 +63,9 @@ service/main.py ── runtime assembly / routes / lifecycle
 ## Local data and secrets
 
 The desktop main process stores sensitive values with Electron `safeStorage`, then passes backend configuration through the Python process environment. The backend reads environment variables; it does not read desktop `config.json`. Learning data and item knowledge stay in local data directories excluded from version control. See [configuration and secrets](configuration.md) and [desktop development](desktop-development.md).
+
+## 闲鱼连接与同步
+
+service/xianyu/live.py 托管 SDK 的注册、心跳、刷新与消息发送格式，由同一个接收循环分发 RPC 应答和实时推送。连接成功后再标记 connected；断线退避重连。商品请求及凭据刷新经受限 HTTP 会话执行，刷新结果仍只保存到系统钥匙串。
+
+service/xianyu_sync.py 在应用层组装商品资料库、会话状态机、学习记录器与审计。历史回填直接走 SessionMachine.import_history，不进入入站 worker、Agent 或发送端口。实时消息与回填共享买家锁进行判重和写入；平台请求与模型调用在锁外。重新登录先取消旧同步、停止消费者、关闭连接并更换队列，再建立新连接和消费者。

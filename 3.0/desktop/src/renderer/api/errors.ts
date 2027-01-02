@@ -74,3 +74,12 @@ export function ipcErrorMessage(code: IpcErrorCode, retryAfterSeconds?: number):
   }
   return IPC_MESSAGES[code];
 }
+
+export function syncErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 409) return '请先在「登录态管理」扫码并确认真实闲鱼通道已连接';
+    if (error.status === 502) return '同步失败，请检查闲鱼登录态和网络连接';
+    if (error.status === 504) return '同步超时，已保存的记录会保留，请稍后重试';
+  }
+  return toUserMessage(error);
+}

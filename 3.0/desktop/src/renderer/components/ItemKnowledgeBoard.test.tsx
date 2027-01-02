@@ -13,6 +13,7 @@ vi.mock('../api/rules', async (importOriginal) => {
     listItemKnowledge: vi.fn(),
     getItemKnowledge: vi.fn(),
     syncItemSnapshot: vi.fn(),
+    syncSellerItems: vi.fn(),
     saveItemKnowledge: vi.fn(),
     uploadItemImage: vi.fn(),
     deleteItemImage: vi.fn(),
@@ -67,6 +68,26 @@ describe('ItemKnowledgeBoard', () => {
       ],
       updated_at: '2026-12-15T10:00:00+00:00',
     });
+  });
+
+  it('批量同步刷新快照时保留未保存的补充文字', async () => {
+    vi.mocked(rulesApi.syncSellerItems).mockResolvedValue({ count: 1 });
+    renderBoard();
+    await userEvent.click(await screen.findByText('定制立牌'));
+    const notes = await screen.findByLabelText(/补充文字资料/);
+    await userEvent.type(notes, '草稿');
+    await userEvent.click(screen.getByRole('button', { name: '一键同步闲鱼在售商品' }));
+    expect(await screen.findByText('已同步 1 件在售商品')).toBeInTheDocument();
+    expect(rulesApi.getItemKnowledge).toHaveBeenCalledTimes(2);
+    expect(notes).toHaveValue('厚度 5mm草稿');
+  });
+
+  it('批量同步后刷新列表', async () => {
+    vi.mocked(rulesApi.syncSellerItems).mockResolvedValue({ count: 3 });
+    renderBoard();
+    await userEvent.click(await screen.findByRole('button', { name: '一键同步闲鱼在售商品' }));
+    expect(await screen.findByText('已同步 3 件在售商品')).toBeInTheDocument();
+    expect(rulesApi.listItemKnowledge).toHaveBeenCalledTimes(2);
   });
 
   it('展示已抓取商品清单、详情编辑与图片发送说明，并支持二次确认保存', async () => {

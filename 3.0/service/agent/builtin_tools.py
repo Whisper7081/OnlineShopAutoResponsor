@@ -172,6 +172,8 @@ def _build_buyer_context_tool(provider: BuyerContextProvider | None) -> Function
             f"关联商品: {ctx.item_id or '未提供'} / {ctx.item_title or '未提供'}",
             f"最近真人口径: {ctx.last_human_reply or '无'}",
         ]
+        if ctx.profile_memory:
+            lines.append(ctx.profile_memory)
         if ctx.recent_messages:
             lines.append("最近消息:")
             for role, text in ctx.recent_messages:

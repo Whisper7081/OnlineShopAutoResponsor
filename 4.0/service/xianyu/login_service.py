@@ -14,7 +14,8 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from functools import partial
+from typing import Any, Protocol
 
 from xianyu.cookie_tools import (
     CookieParseError,
@@ -123,7 +124,32 @@ def mask_unb(unb: str) -> str:
     return text[:MASK_VISIBLE_CHARS] + "***"
 
 
-def default_validator(raw_cookie: str) -> str:
+def merge_session_cookies(cookies: dict[str, str], apis: Any) -> dict[str, str]:
+    jar = getattr(getattr(apis, "session", None), "cookies", None)
+    if jar is None:
+        return cookies
+    refreshed = jar.get_dict() if hasattr(jar, "get_dict") else dict(jar)
+    merged = {**cookies, **refreshed}
+    validate_xianyu_cookies(merged)
+    if merged["unb"] != cookies["unb"]:
+        raise LoginServiceError("登录账号不一致，请重新登录")
+    return merged
+
+
+def limit_http_timeout(apis: Any) -> None:
+    session = getattr(apis, "session", None)
+    if session is not None and hasattr(session, "request"):
+        request = session.request
+
+        def checked(*args: Any, **kwargs: Any) -> Any:
+            # SDK 登录默认关闭证书校验。所有携带登录态的 HTTP 请求都必须验证 TLS。
+            kwargs.update(timeout=(5, 12), verify=True, allow_redirects=False)
+            return request(*args, **kwargs)
+
+        session.request = checked
+
+
+def default_validator(raw_cookie: str, *, refreshed: dict[str, str] | None = None) -> str:
     """真实网络校验：拿一次 token，顺带确认登录态可用。"""
     try:
         from pyxianyu import XianyuApis
@@ -135,6 +161,7 @@ def default_validator(raw_cookie: str) -> str:
     cookies = parse_cookie_string(raw_cookie)
     validate_xianyu_cookies(cookies)
     apis = XianyuApis(dict(cookies), device_id_for(cookies))
+    limit_http_timeout(apis)
     try:
         payload = apis.get_token()
     except Exception as exc:  # 网络/接口层失败统一转成可读错误
@@ -146,6 +173,8 @@ def default_validator(raw_cookie: str) -> str:
     unb = cookies.get("unb", "")
     if not unb:
         raise LoginServiceError("Cookie 中缺少账号标识（unb）")
+    if refreshed is not None:
+        refreshed.update(merge_session_cookies(cookies, apis))
     return unb
 
 
@@ -216,7 +245,7 @@ async def login_with_cookie(
     except CookieParseError as exc:
         return LoginOutcome(False, None, _scrub(f"Cookie 格式不正确：{exc}", raw))
 
-    check = validator or default_validator
+    check = validator or partial(default_validator, refreshed=cookies)
     try:
         unb = await asyncio.wait_for(
             asyncio.to_thread(check, raw), timeout=max(validate_timeout, 0.01)

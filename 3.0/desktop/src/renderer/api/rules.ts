@@ -1,4 +1,5 @@
 import type {
+  SyncResult,
   DashboardResponse,
   DeleteItemImageResponse,
   HealthResponse,
@@ -99,4 +100,8 @@ export function getMonitorQuestions(
 /** 看板抓取（P3，@experimental）：独立进程抓取，数值为抓取值，非官方 API 数据 */
 export function getDashboard(): Promise<DashboardResponse> {
   return request<DashboardResponse>('/api/monitor/dashboard', { timeoutMs: 60_000 });
+}
+
+export function syncSellerItems(): Promise<SyncResult> {
+  return request<SyncResult>('/api/items/sync-all', { method: 'POST', timeoutMs: 125_000 });
 }

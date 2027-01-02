@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { SESSIONS_MAX_LIMIT } from '../../shared/api';
-import { toUserMessage, ApiError } from '../api/errors';
-import { listSessions } from '../api/sessions';
+import { syncErrorMessage, toUserMessage, ApiError } from '../api/errors';
+import { listSessions, syncConversations } from '../api/sessions';
 import SessionDetail from '../components/SessionDetail';
 import StateBadge from '../components/StateBadge';
 import Button from '../components/ui/Button';
@@ -33,6 +33,7 @@ function initials(name: string): string {
 }
 
 export default function SessionsPage() {
+  const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState('');
   const filter = useSessionsStore((state) => state.filter);
   const items = useSessionsStore((state) => state.items);
@@ -62,6 +63,23 @@ export default function SessionsPage() {
     },
     [filter, trimmedQuery, applySnapshot],
   );
+
+  const importHistory = async () => {
+    setSyncing(true);
+    try {
+      const result = await syncConversations();
+      if (result.failed) {
+        toast.info(`新增 ${result.count} 条历史消息，${result.failed} 个会话未同步，可重试`);
+      } else {
+        toast.success(`新增 ${result.count} 条历史消息，未触发回复`);
+      }
+      await refresh();
+    } catch (error) {
+      toast.error(syncErrorMessage(error));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   usePolling(refresh, SESSIONS_POLL_MS, `${filter}:${trimmedQuery}`);
 
@@ -94,6 +112,14 @@ export default function SessionsPage() {
               onChange={setFilter}
               ariaLabel="会话状态筛选"
             />
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={syncing}
+              onClick={() => void importHistory()}
+            >
+              只读同步闲鱼会话
+            </Button>
             <Button
               variant="secondary"
               size="sm"

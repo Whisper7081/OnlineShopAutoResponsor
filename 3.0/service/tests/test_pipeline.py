@@ -342,3 +342,27 @@ async def test_humanlike_typing_delay_clamped_to_limits(
     await agent.handle(inbound("m-typing2", "在吗"))
 
     assert sleeps == [pytest.approx(0.2)]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_history_product_context(
+    make_agent: MakeAgent,
+    machine: SessionMachine,
+    channel: MockXianyuChannel,
+    item: ItemInfo,
+    ambiguous: bool,
+) -> None:
+    from session.models import ChatMessage, ChatRole
+
+    channel.register_item(item)
+    agent = make_agent(["我帮您看看"])
+    records = [ChatMessage(role=ChatRole.BUYER, text="在吗", msg_id="old", item_id=item.item_id)]
+    if ambiguous:
+        records.append(
+            ChatMessage(role=ChatRole.BUYER, text="还有吗", msg_id="other", item_id="another")
+        )
+    await machine.import_history("buyer-1", "", records)
+    assert (await agent.handle(inbound("old", item_id="foreign"))).status is OutcomeStatus.DUPLICATE
+    await agent.handle(inbound("followup"))
+    _, turns = agent._llm.calls[0]  # type: ignore[attr-defined]
+    assert (item.title in "\n".join(turn.content for turn in turns)) == (not ambiguous)

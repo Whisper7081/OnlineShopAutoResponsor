@@ -47,7 +47,7 @@ desktop/src/
 
 - `select` 字段渲染为按钮，点击展开模式快捷列表（如闲鱼后端 `mock` / `pyxianyu`），点选即保存；
 - `string` 字段渲染为按钮，点击展开输入区，填写后直接保存；非密钥字段回显当前值，密钥字段只显示“已配置/未设置”；
-- 保存经受限 IPC `config:set-adapter-field` 校验 session token 与字段白名单：普通字段写入 `ConfigStore`，密钥字段写入加密 `secrets.bin`，闲鱼 Cookie 仍交本机后端校验并写入系统钥匙串；未登记或非 `string` / `select` 类型的字段保持只读；
+- 保存经受限 IPC `config:set-adapter-field` 校验 session token 与字段白名单：普通字段写入 `ConfigStore`，密钥字段写入加密 `secrets.bin`，闲鱼 Cookie 字段仅提示前往登录态管理扫码，不接受渲染进程提交凭据；未登记或非 `string` / `select` 类型的字段保持只读；
 - 保存配置字段后需重启后端生效，面板提供“重启后端”入口。重新读取配置后宿主设置页会同步最新快照，避免旧状态覆盖刚保存的值。
 
 ### 自动获取供应商模型
@@ -114,3 +114,11 @@ pnpm package:win              # 产物：desktop/release/xianyu-custom-agent-set
 > ```
 
 当前 `win.signAndEditExecutable: false`，安装包与主程序未签名、未写入自定义图标；如需正式分发需配置代码签名证书后再开启。
+
+## 扫码登录凭据获取
+
+独立临时窗口由主进程读取网页端与 API 域 Cookie，按根域优先合并后提交既有 /api/xianyu/login。校验请求禁止重定向，限制为 25 秒；网络或 HTTP 失败允许重新尝试，窗口关闭后忽略迟到结果。成功结果仅按白名单返回脱敏账号、重连状态与时间。桌面端不再提供手动粘贴入口，通用接入字段白名单也拒绝 XIANYU_COOKIE。
+
+## 商品与历史信息同步
+
+扫码后可在登录页明确切换到真实通道并重启后端。真实模式启动/重新登录自动同步在售商品，WebSocket 就绪后回填最近会话。登录页轮询并展示两类进度、部分成功和独立重试；商品看板提供一键同步并保留未保存草稿，会话监控提供只读同步。默认 memory 会话在重启时清空，切换操作旁展示该提示。前端使用已实现的 /api/items/sync-all 与 /api/xianyu/sync-conversations，等待时间 125 秒。

@@ -17,6 +17,7 @@ from learning.models import (
     BuyerMediaRecord,
     BuyerOrderRecord,
     BuyerProfile,
+    local_time_key,
 )
 from learning.store import LearningStore
 
@@ -81,10 +82,13 @@ class LearningRecorder(JournalSink):
         item_id: str | None = None,
         image_urls: tuple[str, ...] = (),
         msg_id: str | None = None,
+        recorded_at: datetime | None = None,
     ) -> None:
         if not buyer_id:
             return
-        now = self._clock()
+        now = recorded_at or self._clock()
+        if recorded_at is not None and now.tzinfo is not None:
+            now = now.astimezone()
         stamp = now.isoformat(timespec="seconds")
         clean = redact(_clip(text, JOURNAL_TEXT_CHARS))
         self._store.append_journal(
@@ -131,16 +135,17 @@ class LearningRecorder(JournalSink):
     ) -> None:
         profiles = self._store.load_profiles()
         profile = profiles.get(buyer_id) or BuyerProfile(buyer_id=buyer_id, first_seen=stamp)
+        older = kind == "history" and local_time_key(stamp) < local_time_key(profile.last_seen)
         points = list(profile.key_points)
         if role in ("buyer", "human") and text and text not in points:
-            points.append(text)
+            points.insert(0 if older else len(points), text)
 
         item_ids = list(profile.item_ids)
         cleaned_item = (item_id or "").strip()
-        if cleaned_item:
+        if cleaned_item and not (older and cleaned_item in item_ids):
             if cleaned_item in item_ids:
                 item_ids.remove(cleaned_item)
-            item_ids.append(cleaned_item)
+            item_ids.insert(0 if older else len(item_ids), cleaned_item)
 
         images = list(profile.images)
         seen_urls = {img.url for img in images}
@@ -175,18 +180,21 @@ class LearningRecorder(JournalSink):
                         order_id=order_id,
                         ts=stamp,
                         kind=kind if kind == "customization" else "order_message",
-                        item_id=cleaned_item or (item_ids[-1] if item_ids else None),
+                        item_id=cleaned_item or (item_ids[-1] if item_ids and not older else None),
                         summary=text,
                         status="pending" if kind == "customization" else "recorded",
                         image_urls=tuple(u for u in image_urls if u),
                     )
                 )
 
+        if older:
+            orders.sort(key=lambda order: local_time_key(order.ts))
+            images.sort(key=lambda image: local_time_key(image.ts))
         updated = BuyerProfile(
             buyer_id=profile.buyer_id,
-            nick=buyer_nick.strip() or profile.nick,
-            first_seen=profile.first_seen or stamp,
-            last_seen=stamp,
+            nick=(profile.nick if older else "") or buyer_nick.strip() or profile.nick,
+            first_seen=min(profile.first_seen or stamp, stamp, key=local_time_key),
+            last_seen=max(profile.last_seen or stamp, stamp, key=local_time_key),
             message_count=profile.message_count + (1 if role == "buyer" else 0),
             customizations=profile.customizations + (1 if kind == "customization" else 0),
             human_replies=profile.human_replies + (1 if role == "human" else 0),

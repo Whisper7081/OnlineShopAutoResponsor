@@ -17,10 +17,10 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from agent.context import ItemTracker
+from agent.context import ItemTracker, profile_memory
 from agent.guard import check_reply
 from agent.llm import ChatTurn, LLMClient, LLMError
 from agent.persona import PersonaRegistry
@@ -40,6 +40,7 @@ from core.notify import (
 )
 from items_kb import ItemKnowledgeRecord, ItemKnowledgeStore
 from learning.playbook import Playbook
+from learning.store import LearningStore
 from monitor.service import MonitorService
 from session.machine import SessionMachine
 from session.models import (
@@ -176,6 +177,7 @@ class SupportAgent:
         items_kb: ItemKnowledgeStore | None = None,
         playbook: Playbook | None = None,
         journal: JournalSink | None = None,
+        learning_store: LearningStore | None = None,
         monitor: MonitorService | None = None,
         rate_limiter: SlidingWindowLimiter | None = None,
         trace_store: TraceStore | None = None,
@@ -198,6 +200,7 @@ class SupportAgent:
         self._items_kb = items_kb
         self._playbook = playbook
         self._journal = journal
+        self._learning_store = learning_store
         self._monitor = monitor
         self._rate_limiter = rate_limiter or SlidingWindowLimiter(
             settings.auto_reply_rate_limit_per_minute, window_seconds=60.0
@@ -224,44 +227,43 @@ class SupportAgent:
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> PipelineOutcome:
         started = time.perf_counter()
-        session = await self._machine.get(inbound.buyer_id)
-        # 记录“该买家最近一次说话关联的商品”，供群答疑只读上下文使用（不改会话状态机）
-        if self._item_tracker is not None and inbound.item_id:
-            self._item_tracker.remember(inbound.buyer_id, inbound.item_id)
+        # 和历史回填共享同一把锁。判重与落库之间不调用监控、LLM 或外部平台。
+        async with self._machine.buyer_lock(inbound.buyer_id):
+            session = await self._machine.get(inbound.buyer_id)
+            if session.state is SessionState.CLOSED:
+                self._log("message.skipped", inbound, result="closed", summary="会话已关闭")
+                return PipelineOutcome(OutcomeStatus.CLOSED_SKIPPED)
+            if session.has_inbound_id(inbound.msg_id) or any(
+                message.msg_id == inbound.msg_id for message in session.messages
+            ):
+                self._log(
+                    "message.duplicate", inbound, result="duplicate", summary="重复消息已忽略"
+                )
+                return PipelineOutcome(OutcomeStatus.DUPLICATE)
 
-        if session.state is SessionState.CLOSED:
-            self._log("message.skipped", inbound, result="closed", summary="会话已关闭")
-            return PipelineOutcome(OutcomeStatus.CLOSED_SKIPPED)
+            resolved_item_id = self._resolve_item_id(inbound)
+            if not resolved_item_id and len(session.item_ids) == 1:
+                resolved_item_id = session.item_ids[0]
+            if resolved_item_id:
+                if self._item_tracker is not None:
+                    self._item_tracker.remember(inbound.buyer_id, resolved_item_id)
+                if not inbound.item_id:
+                    inbound = replace(inbound, item_id=resolved_item_id)
+            session = await self._machine.record_inbound(inbound)
+            self._record_journal(
+                inbound,
+                role="buyer",
+                text=inbound.text or ("[图片]" if inbound.image_urls else "") or "[附件]",
+                kind="customization" if inbound.wants_customization else "message",
+                item_id=resolved_item_id,
+                image_urls=inbound.image_urls,
+                msg_id=inbound.msg_id,
+            )
 
-        if session.has_inbound_id(inbound.msg_id) or any(
-            message.msg_id == inbound.msg_id for message in session.messages
-        ):
-            self._log("message.duplicate", inbound, result="duplicate", summary="重复消息已忽略")
-            return PipelineOutcome(OutcomeStatus.DUPLICATE)
-
-        resolved_item_id = self._resolve_item_id(inbound)
-        if resolved_item_id:
-            session.remember_item(resolved_item_id)
-
-        # 经营侧监控：只告警、不改会话状态；异常不得影响自动回复主链路
         await self._observe_monitor(inbound)
-
-        self._record_journal(
-            inbound,
-            role="buyer",
-            text=inbound.text or ("[图片]" if inbound.image_urls else "") or "[附件]",
-            kind="customization" if inbound.wants_customization else "message",
-            item_id=resolved_item_id,
-            image_urls=inbound.image_urls,
-            msg_id=inbound.msg_id,
-        )
-
         if session.state is SessionState.PAUSED:
-            await self._machine.record_inbound(inbound)
             self._log("reply.skipped", inbound, result="paused", summary="真人接管中，只记录不回复")
             return PipelineOutcome(OutcomeStatus.PAUSED_SKIPPED)
-
-        session = await self._machine.record_inbound(inbound)
 
         # 先只读判断是否已达上限：超限时不调用 LLM、不转发通知，避免浪费与副作用
         if self._rate_limiter.is_limited():
@@ -468,9 +470,7 @@ class SupportAgent:
 
         if not self._allow_auto_reply():
             return self._rate_limited(inbound)
-        outcome = await self._send(
-            inbound, reply, OutcomeStatus.REPLIED, item_id=resolved_item_id
-        )
+        outcome = await self._send(inbound, reply, OutcomeStatus.REPLIED, item_id=resolved_item_id)
         if self._trace_store is not None:
             self._trace_store.record(trace)
         if requested_images and resolved_item_id:
@@ -530,8 +530,6 @@ class SupportAgent:
         if self._items_kb is not None and inbound.text:
             matched = self._items_kb.match_item_in_text(inbound.text)
             if matched is not None:
-                if self._item_tracker is not None:
-                    self._item_tracker.remember(inbound.buyer_id, matched)
                 return matched
         if self._item_tracker is not None:
             return self._item_tracker.get(inbound.buyer_id)
@@ -541,9 +539,13 @@ class SupportAgent:
         """合并持久化溢出摘要与超出 `session_history_limit` 的较早消息要点。"""
         limit = self._settings.session_history_limit
         older = session.messages[:-limit] if limit > 0 and len(session.messages) > limit else []
-        if not older:
-            return session.summary.strip()
-        return compress_messages_to_summary(session.summary, older)
+        summary = (
+            compress_messages_to_summary(session.summary, older)
+            if older
+            else session.summary.strip()
+        )
+        memory = profile_memory(self._learning_store, session.buyer_id)
+        return "\n".join(filter(None, (summary, memory)))
 
     async def _generate(
         self, inbound: InboundMessage, session: BuyerSession
@@ -576,9 +578,7 @@ class SupportAgent:
         vision_on = self._settings.vision_understanding_enabled and bool(inbound.image_urls)
         for idx, message in enumerate(recent_messages):
             is_last_buyer = (
-                vision_on
-                and idx == len(recent_messages) - 1
-                and message.role is ChatRole.BUYER
+                vision_on and idx == len(recent_messages) - 1 and message.role is ChatRole.BUYER
             )
             attach_images = inbound.image_urls if is_last_buyer else ()
             turns.append(
@@ -599,11 +599,7 @@ class SupportAgent:
             )
             if playbook_section:
                 system = f"{system}\n\n{playbook_section}"
-        active_llm = (
-            self._vision_llm
-            if (vision_on and self._vision_llm is not None)
-            else self._llm
-        )
+        active_llm = self._vision_llm if (vision_on and self._vision_llm is not None) else self._llm
         reply = await active_llm.complete(system=system, turns=turns)
         return reply, item_id
 
@@ -642,9 +638,7 @@ class SupportAgent:
                     remote_id = await send_fn(
                         inbound.buyer_id, image_path, public_url=image_rec.public_url
                     )
-                    preview_url = (
-                        image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
-                    )
+                    preview_url = image_rec.public_url or f"/api/items/{item_id}/images/{image_id}"
                     img_summary = f"[商品图片] {image_rec.send_note or image_id}"
                     await self._append_unlocked(
                         inbound.buyer_id,
@@ -766,9 +760,7 @@ class SupportAgent:
         await self._report_reply(inbound, text, mode=status.value)
         return PipelineOutcome(status, reply=text)
 
-    async def _report_reply(
-        self, inbound: InboundMessage, text: str, *, mode: str
-    ) -> None:
+    async def _report_reply(self, inbound: InboundMessage, text: str, *, mode: str) -> None:
         """把闲鱼回复摘要汇报到 QQ 群；失败静默，不影响主链路。"""
         if self._reporter is None:
             return

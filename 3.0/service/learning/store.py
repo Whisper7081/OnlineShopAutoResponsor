@@ -27,6 +27,7 @@ from learning.models import (
     BuyerProfile,
     DailySummary,
     PlaybookEntry,
+    local_time_key,
 )
 
 
@@ -142,6 +143,9 @@ class LearningStore:
                 entry = BuyerChatEntry.from_dict(parsed)
                 if entry is not None:
                     entries.append(entry)
+        if limit > 0:
+            # 历史回填晚于实时消息落盘，先按消息时间排序再取最近 N 条。
+            entries.sort(key=lambda entry: local_time_key(entry.ts))
         if limit > 0 and len(entries) > limit:
             return entries[-limit:]
         return entries

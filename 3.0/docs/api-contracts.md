@@ -17,10 +17,12 @@
 | GET | `/api/wechat/status` | 个人微信是否配置、发送白名单数量、本机客户端登录/就绪状态与脱敏错误；不返回 token、二维码或联系人标识 |
 | GET | `/api/wecom/events` | 企业微信 URL 回调地址校验（Token 签名 + AES-256-CBC 解密 `echostr`）；未配置返回 409，验签/解密失败返回 401 |
 | POST | `/api/wecom/events` | 企业微信 URL 回调事件入口（Token 签名 + AES-256-CBC 加解密），复用共享指令派发并返回加密 `stream` 回复 |
-| GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`） |
-| POST | `/api/xianyu/login` | 提交浏览器 Cookie：校验并调用真实通道验证后写入系统钥匙串；真实通道会尝试重连 |
+| GET | `/api/xianyu/status` | 闲鱼通道状态与登录态（`cookie_configured`、`unb_masked`、`auth_detail`、`saved_at`、`expires_at`、last_error、sync） |
+| POST | `/api/xianyu/login` | 接收主进程扫码所得 Cookie：在线校验并保存校验中刷新后的凭据到系统钥匙串；真实通道会尝试重连，响应不含 Cookie |
+| POST | /api/xianyu/sync-conversations | 无请求体；回填最近 20 个会话各最多 60 条消息，返回 count 与可选 failed；不触发自动回复 |
 | POST | `/api/xianyu/logout` | 删除系统钥匙串中的闲鱼 Cookie 与登录态元数据；真实通道会断开连接 |
 | GET | `/api/items` | 本地商品资料清单 |
+| POST | /api/items/sync-all | 无请求体；拉取最多 5 页、100 件在售商品并补查详情，保留补充资料，返回 count 与可选 failed |
 | GET | `/api/items/{item_id}` | 商品详情只读；404 表示通道拿不到，命中时自动登记本地商品资料 |
 | POST | `/api/items/{item_id}/sync` | 从闲鱼通道拉取商品快照并更新本地资料，保留已有补充文字与图片 |
 | GET / PUT | `/api/items/{item_id}/knowledge` | 读取或保存商品补充文字资料与防串货识别别名 |
@@ -58,3 +60,9 @@
 - 前端类型与 `/docs` 不一致时，以运行中的接口文档为准并修正前端。
 - 如引入 OpenAPI 类型生成等依赖，须先按仓库依赖规则取得维护者确认。
 - 会话详情等接口的字段与错误语义以 `service/main.py` 及实际响应为准；本页是索引，不替代 OpenAPI。
+
+## 闲鱼同步状态与错误
+
+两项同步接口使用现有本地 API 鉴权。未登录、模拟模式或历史连接未就绪返回 409，平台/本地处理失败返回 502，总超时返回 504。部分成功仍返回 200，count 为已保存商品件数或新增消息数，failed 为单项失败数；已保存结果保留，重复点击共享当前任务。
+
+GET /api/xianyu/status 的 sync 按 items、conversations 分别包含 state（waiting / running / ok / partial / error）、count、failed、detail、finished_at；last_error 为脱敏连接错误。登出或换号取消旧任务并清空进度。凭据保存成功不等于 WebSocket 已连接，以 connected 为准。

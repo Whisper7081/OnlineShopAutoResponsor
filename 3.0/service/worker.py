@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from core.audit import AuditEntry, AuditSink
+from items_kb import ItemKnowledgeStore
 from pipeline import SupportAgent
 from xianyu.protocol import InboundMessage, XianyuChannel
 
@@ -15,14 +16,31 @@ ERROR_SUMMARY_LIMIT = 200
 
 
 class InboundWorker:
-    def __init__(self, *, channel: XianyuChannel, agent: SupportAgent, audit: AuditSink) -> None:
+    def __init__(
+        self,
+        *,
+        channel: XianyuChannel,
+        agent: SupportAgent,
+        audit: AuditSink,
+        items: ItemKnowledgeStore | None = None,
+    ) -> None:
         self._channel = channel
         self._agent = agent
         self._audit = audit
+        self._items = items
 
     async def run(self) -> None:
         async for inbound in self._channel.inbound():
             await self._handle_one(inbound)
+            # 普通回复已缓存详情。补齐暂停、定制等无需生成回复的分支。
+            if inbound.item_id and self._items:
+                try:
+                    if self._items.get_item(inbound.item_id) is None:
+                        item = await self._channel.get_item_info(inbound.item_id)
+                        if item:
+                            self._items.upsert_snapshot(item)
+                except Exception as exc:
+                    logger.warning("商品快照缓存失败：%s", type(exc).__name__)
 
     async def _handle_one(self, inbound: InboundMessage) -> None:
         try:

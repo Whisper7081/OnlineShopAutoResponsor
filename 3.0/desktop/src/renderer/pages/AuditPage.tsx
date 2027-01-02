@@ -166,7 +166,15 @@ export default function AuditPage() {
                       {entry.summary || '—'}
                     </td>
                     <td className="px-4 py-2.5">
-                      <Badge tone={entry.result === 'ok' ? 'success' : 'danger'}>
+                      <Badge
+                        tone={
+                          entry.result === 'ok'
+                            ? 'success'
+                            : entry.result === 'partial'
+                              ? 'warning'
+                              : 'danger'
+                        }
+                      >
                         {entry.result}
                       </Badge>
                     </td>

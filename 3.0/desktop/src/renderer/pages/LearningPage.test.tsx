@@ -89,6 +89,49 @@ describe('LearningPage', () => {
     expect(await screen.findByText('暂无客户档案')).toBeInTheDocument();
   });
 
+  it('默认预览三条要点，支持展开完整长文本并收起，且不会误开客户记录', async () => {
+    const longPoint = '这是用于验证长文本展示的测试要点。'.repeat(20);
+    const points = [longPoint, '第二条测试要点', '第三条测试要点', '第四条测试要点'];
+    vi.mocked(learningApi.listProfiles).mockResolvedValue({
+      count: 1,
+      profiles: [
+        {
+          buyer_id: 'preview-buyer',
+          nick: '测试客户',
+          message_count: 60,
+          customizations: 0,
+          human_replies: 0,
+          key_points: points,
+          last_seen: '2027-01-02T08:00:00+00:00',
+          received_at: null,
+          days_since_received: null,
+          deletable: false,
+        },
+      ],
+    });
+    vi.mocked(learningApi.getBuyerRecord).mockClear();
+
+    renderPage();
+    expect(await screen.findByText(longPoint)).toHaveAttribute('title', longPoint);
+    expect(screen.getByText('第三条测试要点')).toBeInTheDocument();
+    expect(screen.queryByText('第四条测试要点')).not.toBeInTheDocument();
+    const expand = screen.getByRole('button', { name: '展开全部要点（4）' });
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(expand);
+    expect(screen.getByText('第四条测试要点')).toBeInTheDocument();
+    expect(screen.getByText(longPoint)).not.toHaveAttribute('title');
+    const collapse = screen.getByRole('button', { name: '收起要点' });
+    expect(collapse).toHaveAttribute('aria-expanded', 'true');
+    expect(learningApi.getBuyerRecord).not.toHaveBeenCalled();
+
+    await userEvent.click(collapse);
+    expect(screen.queryByText('第四条测试要点')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '查看记录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '标记已收货' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '删除档案' })).toBeInTheDocument();
+  });
+
   it('支持切换每日总结与话术库标签页', async () => {
     renderPage();
     await screen.findByText('buyer-9');

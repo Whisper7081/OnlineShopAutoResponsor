@@ -36,6 +36,46 @@ type PendingProfileAction =
   | { kind: 'summarize' }
   | null;
 
+function ProfileKeyPoints({ points }: { points: string[] }) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (points.length === 0) return <span className="text-xs text-slate-400">—</span>;
+
+  return (
+    <div className="min-w-0">
+      <ul className="space-y-1.5">
+        {(expanded ? points : points.slice(0, 3)).map((point, idx) => (
+          <li
+            key={`${point}-${idx}`}
+            className="rounded-md bg-slate-100 px-2 py-1 text-xs leading-5 text-slate-700"
+          >
+            <p
+              className={cn(
+                'whitespace-pre-wrap [overflow-wrap:anywhere]',
+                !expanded && 'line-clamp-2',
+              )}
+              title={expanded ? undefined : point}
+            >
+              {point}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        className="mt-1.5 rounded text-xs font-medium text-accent-700 hover:text-accent-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500"
+        onClick={(event) => {
+          event.stopPropagation();
+          setExpanded((value) => !value);
+        }}
+      >
+        {expanded ? '收起要点' : `展开全部要点（${points.length}）`}
+      </button>
+    </div>
+  );
+}
+
 /**
  * 页面 6：客户档案与每日总结（AGENTS.md §11.5 / §6）
  * - 客户档案：展示已确认收货天数与「可删除」提示，删除必须由人工选择触发，绝不自动清理；
@@ -178,8 +218,8 @@ export default function LearningPage() {
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
           {tab === 'profiles' && (
-            <div className="flex h-full min-h-0 gap-4">
-              <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex h-full min-h-0 min-w-0 flex-col gap-4 2xl:flex-row">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="relative block">
                     <Icon
@@ -211,8 +251,22 @@ export default function LearningPage() {
                       description="收到买家消息并产生互动后，会自动生成本地客户档案。"
                     />
                   ) : (
-                    <div className="h-full overflow-auto">
-                      <table className="data-table">
+                    <div
+                      className="h-full overflow-auto"
+                      role="region"
+                      aria-label="客户档案列表，可横向滚动"
+                      tabIndex={0}
+                    >
+                      <table className="data-table min-w-[1040px] table-fixed">
+                        <colgroup>
+                          <col className="w-[152px]" />
+                          <col className="w-[120px]" />
+                          <col className="w-[128px]" />
+                          <col />
+                          <col className="w-[128px]" />
+                          <col className="w-[152px]" />
+                          <col className="w-[144px]" />
+                        </colgroup>
                         <thead>
                           <tr>
                             <th className="px-4 py-2.5">买家</th>
@@ -233,58 +287,58 @@ export default function LearningPage() {
                               onClick={() => setSelectedBuyerId(profile.buyer_id)}
                             >
                               <td className="px-4 py-2.5">
-                                <div className="text-sm font-medium text-slate-900">
+                                <div className="break-words text-sm font-medium text-slate-900 [overflow-wrap:anywhere]">
                                   {profile.nick || profile.buyer_id}
                                 </div>
                                 {profile.nick && (
-                                  <div className="font-mono text-xs text-slate-400">
+                                  <div className="break-all font-mono text-xs text-slate-400">
                                     {profile.buyer_id}
                                   </div>
                                 )}
                               </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-600">
-                                消息 {profile.message_count} · 定制 {profile.customizations} · 真人{' '}
-                                {profile.human_replies}
+                              <td className="px-3 py-2.5 text-xs leading-5 text-slate-600">
+                                <div>消息 {profile.message_count}</div>
+                                <div>定制 {profile.customizations}</div>
+                                <div>真人 {profile.human_replies}</div>
                               </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-600">
-                                商品 {profile.item_ids?.length ?? 0} · 订单{' '}
-                                {profile.order_count ?? 0} · 图片 {profile.image_count ?? 0}
+                              <td className="px-3 py-2.5 text-xs leading-5 text-slate-600">
+                                <div>商品 {profile.item_ids?.length ?? 0}</div>
+                                <div>订单 {profile.order_count ?? 0}</div>
+                                <div>图片 {profile.image_count ?? 0}</div>
                               </td>
-                              <td className="max-w-xs px-3 py-2.5">
-                                {profile.key_points.length > 0 ? (
-                                  <div className="flex flex-wrap gap-1">
-                                    {profile.key_points.map((point, idx) => (
-                                      <Badge key={`${point}-${idx}`} tone="neutral">
-                                        {point}
-                                      </Badge>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <span className="text-xs text-slate-400">—</span>
-                                )}
+                              <td className="px-3 py-2.5">
+                                <ProfileKeyPoints points={profile.key_points} />
                               </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                              <td className="px-3 py-2.5 text-xs">
                                 {profile.received_at ? (
                                   <div className="space-y-1">
                                     <Badge tone="success">
                                       已收货 {profile.days_since_received ?? 0} 天
                                     </Badge>
                                     {profile.deletable && (
-                                      <div className="text-amber-700">满 7 天 · 可人工清理</div>
+                                      <div className="leading-5 text-amber-700">
+                                        满 7 天 · 可人工清理
+                                      </div>
                                     )}
                                   </div>
                                 ) : (
                                   <span className="text-slate-400">未标记收货</span>
                                 )}
                               </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-500">
-                                {profile.last_seen ? formatTime(profile.last_seen) : '—'}
+                              <td className="px-3 py-2.5 text-xs leading-5 text-slate-500">
+                                {profile.last_seen ? (
+                                  <time dateTime={profile.last_seen} className="block tabular-nums">
+                                    {formatTime(profile.last_seen)}
+                                  </time>
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               <td
                                 className="whitespace-nowrap px-4 py-2.5"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <div className="flex gap-1.5">
+                                <div className="flex flex-col items-start gap-1.5">
                                   <Button
                                     variant="secondary"
                                     size="sm"
@@ -321,7 +375,7 @@ export default function LearningPage() {
               </div>
 
               {selectedBuyerId && (
-                <aside className="w-[400px] shrink-0">
+                <aside className="h-1/2 min-h-[240px] w-full shrink-0 2xl:h-full 2xl:w-[400px]">
                   <BuyerRecordPanel
                     buyerId={selectedBuyerId}
                     onClose={() => setSelectedBuyerId(null)}

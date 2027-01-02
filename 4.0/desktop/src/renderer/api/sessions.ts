@@ -1,4 +1,5 @@
 import type {
+  SyncResult,
   PauseRequest,
   ResumeRequest,
   ResumeResponse,
@@ -35,4 +36,8 @@ export function resumeSession(buyerId: string, body: ResumeRequest): Promise<Res
     method: 'POST',
     body,
   });
+}
+
+export function syncConversations(): Promise<SyncResult> {
+  return request<SyncResult>('/api/xianyu/sync-conversations', { method: 'POST', timeoutMs: 125_000 });
 }

@@ -211,11 +211,12 @@ def test_map_item_payload_returns_none_without_item(payload: Mapping[str, Any]) 
 
 
 # ------------------------------------------------------------------ 通道
-async def test_connect_without_cookie_raises_actionable_error() -> None:
+async def test_connect_without_cookie_waits_for_login() -> None:
     channel, _, _ = build_channel(cookie="")
 
-    with pytest.raises(PyxianyuChannelError, match="xianyu_login"):
-        await channel.connect()
+    await channel.connect()
+    assert not channel.connected
+    await channel.close()
 
 
 async def test_push_produces_inbound_message() -> None:

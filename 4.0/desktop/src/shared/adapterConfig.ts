@@ -16,8 +16,7 @@ export type AdapterFieldTarget =
       valueType: 'string' | 'boolean' | 'select';
       options?: readonly string[];
     }
-  | { kind: 'secret'; secretKey: AdapterSecretSaveKey }
-  | { kind: 'xianyu-cookie' };
+  | { kind: 'secret'; secretKey: AdapterSecretSaveKey };
 
 export interface AdapterFieldTargetSpec {
   instanceId: string;
@@ -34,7 +33,6 @@ export const ADAPTER_FIELD_TARGETS: Readonly<Record<string, AdapterFieldTargetSp
       options: ['mock', 'pyxianyu'],
     },
   },
-  XIANYU_COOKIE: { instanceId: 'xianyu_default', target: { kind: 'xianyu-cookie' } },
   QQ_BOT_APPID: {
     instanceId: 'qq_default',
     target: { kind: 'config', configKey: 'qqBotAppId', valueType: 'string' },
@@ -92,8 +90,6 @@ export function readAdapterFieldValues(
             ? secrets.wecomBotSecretConfigured
             : secrets.wecomWebhookUrlConfigured;
       result[fieldKey] = { value: '', configured };
-    } else {
-      result[fieldKey] = { value: '', configured: false };
     }
   }
   return result;

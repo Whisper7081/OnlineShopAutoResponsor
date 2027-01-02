@@ -17,7 +17,9 @@ import ctypes
 import sys
 from collections.abc import Mapping
 from functools import cache
+from threading import RLock
 from typing import Final, Protocol
+from uuid import uuid4
 
 __all__ = [
     "XIANYU_COOKIE_META_SECRET",
@@ -182,6 +184,19 @@ def _win32_failure(action: str, name: str, code: int) -> CredentialStoreError:
     )
 
 
+_LOCK = RLock()
+_MANIFEST = "\x00chunks-v1:"
+
+
+def _parts(name: str, value: str | None) -> list[str]:
+    if not value or not value.startswith(_MANIFEST):
+        return []
+    generation, _, count = value[len(_MANIFEST) :].partition(":")
+    if len(generation) != 32 or not count.isdecimal() or not 1 <= int(count) <= 1024:
+        raise CredentialStoreError("凭据分片索引损坏")
+    return [f"{name}#{generation}#{i}" for i in range(int(count))]
+
+
 class WindowsCredentialStore:
     """Windows Credential Manager 实现（ctypes 直连 advapi32，无第三方依赖）。
 
@@ -208,6 +223,50 @@ class WindowsCredentialStore:
         return f"{self._service}:{name}"
 
     def get(self, name: str) -> str | None:
+        with _LOCK:
+            value = self._read(name)
+            names = _parts(name, value)
+            if not names:
+                return value
+            chunks = []
+            for part in names:
+                chunk = self._read(part)
+                if chunk is None:
+                    raise CredentialStoreError("系统凭据分片缺失，请重新登录")
+                chunks.append(chunk)
+            return "".join(chunks)
+
+    def set(self, name: str, value: str) -> None:
+        _validate_name(name)
+        _validate_value(name, value)
+        with _LOCK:
+            old = _parts(name, self._read(name))
+            if len(value.encode("utf-16-le")) < 2400 and not value.startswith(_MANIFEST):
+                self._write(name, value)
+            else:
+                # 按字符切片，避免拆开 UTF-16 代理对。最后才切换索引。
+                size = 599 if any(ord(c) > 0xFFFF for c in value) else 1199
+                chunks = [value[i : i + size] for i in range(0, len(value), size)]
+                manifest = f"{_MANIFEST}{uuid4().hex}:{len(chunks)}"
+                parts = _parts(name, manifest)
+                try:
+                    for part, chunk in zip(parts, chunks, strict=True):
+                        self._write(part, chunk)
+                    self._write(name, manifest)
+                except CredentialStoreError:
+                    for part in parts:
+                        self._delete(part)
+                    raise
+            for part in old:
+                self._delete(part)
+
+    def delete(self, name: str) -> None:
+        with _LOCK:
+            for part in _parts(name, self._read(name)):
+                self._delete(part)
+            self._delete(name)
+
+    def _read(self, name: str) -> str | None:
         """读取 secret；凭据不存在返回 None，其它 Win32 失败抛 CredentialStoreError。"""
         target = self._target(name)
         credential_ptr = ctypes.POINTER(_CredentialW)()
@@ -230,7 +289,7 @@ class WindowsCredentialStore:
             # 用 from None 断开异常链：UnicodeDecodeError 的 args/repr 可能带原始字节
             raise CredentialStoreError(f"凭据 {name!r} 不是 UTF-16LE 文本，无法解码") from None
 
-    def set(self, name: str, value: str) -> None:
+    def _write(self, name: str, value: str) -> None:
         """写入/覆盖 secret；被系统拒绝或超出单条上限时抛 CredentialStoreError。"""
         target = self._target(name)
         _validate_value(name, value)
@@ -258,7 +317,7 @@ class WindowsCredentialStore:
             code = ctypes.get_last_error()
             raise _win32_failure("写入", name, code)
 
-    def delete(self, name: str) -> None:
+    def _delete(self, name: str) -> None:
         """删除 secret；凭据不存在时静默返回，其它 Win32 失败抛 CredentialStoreError。"""
         target = self._target(name)
         if _advapi32().CredDeleteW(target, _CRED_TYPE_GENERIC, 0):

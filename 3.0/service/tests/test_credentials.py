@@ -101,11 +101,11 @@ def test_windows_store_repr_never_contains_secret() -> None:
 @windows_only
 def test_windows_store_error_paths_do_not_leak_secret() -> None:
     store = WindowsCredentialStore()
-    # 空串凭据名与超长内容都在触达系统 API 前失败，异常里不得出现 secret
+    # 空串凭据名与单块超长内容都在触达系统 API 前失败，异常里不得出现 secret
     with pytest.raises(CredentialStoreError) as empty_name:
         store.set("", _MOCK_SECRET)
     with pytest.raises(CredentialStoreError) as oversize:
-        store.set("xianyu-cookie", _MOCK_SECRET + "x" * 4096)
+        store._write("xianyu-cookie", _MOCK_SECRET + "x" * 4096)
 
     for excinfo in (empty_name, oversize):
         assert _MOCK_SECRET not in str(excinfo.value)
@@ -125,6 +125,10 @@ def test_windows_credential_store_roundtrip() -> None:
                 raise
             pytest.skip(f"系统拒绝写入 Credential Manager（winerror={exc.winerror}）：{exc}")
 
+        assert store.get(name) == secret
+        store.set(name, secret * 120)
+        assert store.get(name) == secret * 120
+        store.set(name, secret)
         assert store.get(name) == secret
 
         store.delete(name)
@@ -167,3 +171,48 @@ def test_default_secret_store_on_windows() -> None:
 def test_default_secret_store_off_windows_raises() -> None:
     with pytest.raises(CredentialStoreError, match="当前平台尚未实现系统钥匙串"):
         default_secret_store()
+
+
+def test_chunked_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = object.__new__(WindowsCredentialStore)
+    blobs: dict[str, str] = {}
+    monkeypatch.setattr(store, "_read", blobs.get)
+    monkeypatch.setattr(store, "_write", blobs.__setitem__)
+    monkeypatch.setattr(store, "_delete", lambda key: blobs.pop(key, None))
+    name = XIANYU_COOKIE_SECRET
+    for value in ["old", "x" * 7000, "鱼🐟" * 1100, "short", "y" * 5000]:
+        store.set(name, value)
+        assert store.get(name) == value
+        assert all(len(v.encode("utf-16-le")) < 2400 for v in blobs.values())
+        if value == "short":
+            assert list(blobs) == [name]
+    blobs.pop(next(k for k in blobs if k != name))
+    with pytest.raises(CredentialStoreError):
+        store.get(name)
+    store.delete(name)
+    assert not blobs
+
+
+@pytest.mark.parametrize("fail_at", [2, 4])
+def test_chunk_write_failure_keeps_previous_credential(
+    monkeypatch: pytest.MonkeyPatch, fail_at: int
+) -> None:
+    store = object.__new__(WindowsCredentialStore)
+    name = XIANYU_COOKIE_SECRET
+    blobs = {name: "previous-test-value"}
+    writes = 0
+
+    def write(key: str, value: str) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == fail_at:
+            raise CredentialStoreError("test write failure")
+        blobs[key] = value
+
+    monkeypatch.setattr(store, "_read", blobs.get)
+    monkeypatch.setattr(store, "_write", write)
+    monkeypatch.setattr(store, "_delete", lambda key: blobs.pop(key, None))
+    with pytest.raises(CredentialStoreError, match="test write failure"):
+        store.set(name, "x" * 3000)
+    assert store.get(name) == "previous-test-value"
+    assert blobs == {name: "previous-test-value"}

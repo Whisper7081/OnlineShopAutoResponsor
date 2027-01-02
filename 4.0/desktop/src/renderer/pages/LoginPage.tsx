@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ChannelStatus } from '../../shared/api';
+import type { ChannelStatus, SyncProgress } from '../../shared/api';
 import { getDesktopAPI } from '../api/desktop';
-import { ApiError, ipcErrorMessage, toUserMessage } from '../api/errors';
-import { getXianyuStatus, logoutXianyu, submitXianyuLogin } from '../api/xianyu';
+import { syncSellerItems } from '../api/rules';
+import { syncConversations } from '../api/sessions';
+import { ApiError, ipcErrorMessage, syncErrorMessage, toUserMessage } from '../api/errors';
+import { getXianyuStatus, logoutXianyu } from '../api/xianyu';
+import { useAuth } from '../auth/AuthProvider';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
@@ -11,6 +14,65 @@ import Icon from '../components/ui/Icon';
 import PageHeader from '../components/ui/PageHeader';
 import { toast } from '../stores/toastStore';
 import { cn, formatTime } from '../utils/format';
+
+const syncLabels = {
+  waiting: ['等待连接', 'neutral'],
+  running: ['同步中', 'info'],
+  ok: ['已完成', 'success'],
+  partial: ['部分完成', 'warning'],
+  error: ['同步失败', 'danger'],
+} as const;
+
+function SyncRow({
+  kind,
+  progress,
+  disabled,
+  onRetry,
+}: {
+  kind: 'items' | 'conversations';
+  progress: SyncProgress;
+  disabled: boolean;
+  onRetry: () => Promise<void>;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const [label, tone] = syncLabels[progress.state];
+  const title = kind === 'items' ? '在售商品' : '历史消息';
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-800">
+          {title}
+          <Badge tone={tone}>{label}</Badge>
+          {progress.state !== 'waiting' && (
+            <span className="text-xs tabular-nums text-slate-600">
+              {kind === 'items' ? `已保存 ${progress.count} 件` : `新增 ${progress.count} 条`}
+            </span>
+          )}
+        </div>
+        {progress.detail && <p className="text-xs text-amber-800">{progress.detail}</p>}
+      </div>
+      <div className="flex items-center gap-3 text-xs text-slate-500">
+        {progress.finished_at && (
+          <time dateTime={progress.finished_at}>{formatTime(progress.finished_at)}</time>
+        )}
+        {['error', 'partial'].includes(progress.state) && (
+          <Button
+            size="sm"
+            disabled={disabled}
+            loading={retrying}
+            aria-label={`重试${title}同步`}
+            onClick={() => {
+              setRetrying(true);
+              void onRetry().finally(() => setRetrying(false));
+            }}
+          >
+            重试
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /**
  * 页面 1：登录态管理（AGENTS.md §11.5 / §13.2）
@@ -22,9 +84,8 @@ export default function LoginPage() {
   const desktopApi = getDesktopAPI();
   const [status, setStatus] = useState<ChannelStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [cookieInput, setCookieInput] = useState('');
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const { session } = useAuth();
+  const [switching, setSwitching] = useState(false);
   const [autoLoggingIn, setAutoLoggingIn] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -69,6 +130,8 @@ export default function LoginPage() {
       setLastResult({ ok: true, text });
       toast.success(text);
       await load();
+    } catch (error) {
+      toast.error(toUserMessage(error));
     } finally {
       setAutoLoggingIn(false);
     }
@@ -89,36 +152,49 @@ export default function LoginPage() {
     }
   };
 
-  const handleLogin = async (): Promise<void> => {
-    const raw = cookieInput.trim();
-    if (!raw) {
-      setConfirmOpen(false);
-      toast.error('请先粘贴浏览器 Cookie');
-      return;
-    }
-    setSubmitting(true);
-    setLastResult(null);
+  useEffect(() => {
+    if (status?.backend !== 'pyxianyu' || !status.cookie_configured) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => void load(controller.signal), 5000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [status?.backend, status?.cookie_configured, load]);
+
+  const retrySync = async (kind: 'items' | 'conversations') => {
     try {
-      const res = await submitXianyuLogin(raw);
-      // 无论成功或失败均立即清空输入框，不在渲染进程留存凭证
-      setCookieInput('');
-      if (res.ok) {
-        const suffix = res.channel_reconnected ? '，真实通道已重连' : '';
-        const text = `${res.message || '登录态校验通过并已写入系统钥匙串'}${suffix}`;
-        setLastResult({ ok: true, text });
-        toast.success(text);
-        await load();
-      } else {
-        const text = res.message || 'Cookie 校验未通过，请重新复制';
-        setLastResult({ ok: false, text });
-        toast.error(text);
-      }
+      if (kind === 'items') await syncSellerItems();
+      else await syncConversations();
     } catch (error) {
-      setCookieInput('');
+      toast.error(syncErrorMessage(error));
+    } finally {
+      await load();
+    }
+  };
+
+  const switchBackend = async (): Promise<void> => {
+    if (!desktopApi || !session) return;
+    setSwitching(true);
+    try {
+      const saved = await desktopApi.config.setAdapterField(
+        session.token,
+        'xianyu_default',
+        'XIANYU_BACKEND',
+        'pyxianyu',
+      );
+      if (!saved.ok) return void toast.error(ipcErrorMessage(saved.code));
+      if (!saved.data.ok) return void toast.error(saved.data.message || '保存配置失败');
+      const restart = await desktopApi.backend.restart();
+      if (!restart.ok || restart.data.phase !== 'ready') {
+        toast.error('配置已保存，后端未就绪，请检查后端状态后重试。');
+        return;
+      }
+      await load();
+    } catch (error) {
       toast.error(toUserMessage(error));
     } finally {
-      setSubmitting(false);
-      setConfirmOpen(false);
+      setSwitching(false);
     }
   };
 
@@ -183,6 +259,44 @@ export default function LoginPage() {
           </div>
         </div>
 
+        {status?.last_error && (
+          <p role="alert" className="mt-3 text-xs text-rose-700">
+            {status.last_error}
+          </p>
+        )}
+        {status?.backend === 'pyxianyu' && status.cookie_configured && status.sync && (
+          <div aria-live="polite" className="mt-3 divide-y divide-slate-100">
+            {(['items', 'conversations'] as const).map((kind) => {
+              const progress = status.sync?.[kind];
+              return progress ? (
+                <SyncRow
+                  key={kind}
+                  kind={kind}
+                  progress={progress}
+                  disabled={
+                    loggingOut || autoLoggingIn || (kind === 'conversations' && !status.connected)
+                  }
+                  onRetry={() => retrySync(kind)}
+                />
+              ) : null;
+            })}
+          </div>
+        )}
+        {status?.backend === 'mock' && status.cookie_configured && desktopApi && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-50 p-3">
+            <p className="max-w-lg text-xs leading-relaxed text-amber-900">
+              当前为模拟模式。切换将重启后端，自动同步商品和历史会话，并对新消息启用真实自动回复。内存会话的暂停状态会随重启清空。
+            </p>
+            <Button
+              size="sm"
+              loading={switching}
+              disabled={!session || loggingOut || autoLoggingIn}
+              onClick={() => void switchBackend()}
+            >
+              切换到真实闲鱼并重启后端
+            </Button>
+          </div>
+        )}
         {status?.auth_detail && (
           <p className="mt-3 text-xs leading-relaxed text-slate-600">
             状态说明：{status.auth_detail}
@@ -200,7 +314,7 @@ export default function LoginPage() {
           <Button
             variant="secondary"
             size="sm"
-            disabled={!status?.cookie_configured}
+            disabled={!status?.cookie_configured || switching || autoLoggingIn}
             loading={loggingOut}
             onClick={() => setConfirmLogout(true)}
           >
@@ -211,13 +325,13 @@ export default function LoginPage() {
 
       <Card
         title="更新闲鱼登录 Cookie"
-        description="推荐直接打开内置登录窗口扫码，系统会自动抓取 Cookie 并送本地后端校验后写入钥匙串（无需 F12）。"
+        description="在独立窗口扫码。验证成功后，登录凭据仅保存在 Windows 系统钥匙串。"
         actions={
           desktopApi ? (
             <Button
               variant="primary"
               loading={autoLoggingIn}
-              disabled={submitting}
+              disabled={switching || loggingOut}
               icon={<Icon name="external" size={15} />}
               onClick={() => void handleAutoLogin()}
             >
@@ -260,56 +374,8 @@ export default function LoginPage() {
           ))}
         </div>
 
-        <details
-          className="mt-4 rounded-lg border border-slate-200 bg-slate-50/60 p-3"
-          open={!desktopApi}
-        >
-          <summary className="cursor-pointer text-xs font-medium text-slate-700">
-            手动粘贴浏览器 Cookie（备用方式）
-          </summary>
-          <ol className="mt-2 list-inside list-decimal space-y-1 text-xs leading-relaxed text-slate-500">
-            <li>在浏览器登录闲鱼网页版（goofish.com），建议使用测试小号。</li>
-            <li>按 F12 打开开发者工具 → Network，任选一条接口请求复制请求头里的完整 Cookie。</li>
-            <li>粘贴到下方输入框并提交，后端将先在线校验有效性，通过后才写入系统钥匙串。</li>
-          </ol>
-
-          <div className="mt-3 space-y-3">
-            <label className="block text-xs text-slate-600">
-              浏览器 Cookie（掩码输入，提交后自动清空）
-              <input
-                type="password"
-                autoComplete="off"
-                className="input mt-1"
-                placeholder="粘贴包含 unb / _m_h5_tk 等字段的完整 Cookie"
-                value={cookieInput}
-                disabled={submitting}
-                onChange={(e) => setCookieInput(e.target.value)}
-              />
-            </label>
-            <div className="flex justify-end">
-              <Button
-                variant="primary"
-                loading={submitting}
-                disabled={!cookieInput.trim()}
-                onClick={() => setConfirmOpen(true)}
-              >
-                {submitting ? '校验并保存中…' : '校验并保存 Cookie'}
-              </Button>
-            </div>
-          </div>
-        </details>
+        {!desktopApi && <p className="mt-3 text-xs">请在桌面应用中打开扫码窗口。</p>}
       </Card>
-
-      <ConfirmDialog
-        open={confirmOpen}
-        title="校验并更新登录态？"
-        confirmLabel="确认提交"
-        loading={submitting}
-        onConfirm={() => void handleLogin()}
-        onCancel={() => setConfirmOpen(false)}
-      >
-        将把输入的 Cookie 发往本机后端进行在线校验；只有校验通过才会覆盖系统钥匙串中的登录态。
-      </ConfirmDialog>
 
       <ConfirmDialog
         open={confirmLogout}

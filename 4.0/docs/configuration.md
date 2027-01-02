@@ -10,7 +10,7 @@
 
 | 数据 | 桌面保存 | 后端变量/用途 |
 |---|---|---|
-| 闲鱼 Cookie | 系统钥匙串 | 由闲鱼登录流程加载；不写 `.env` 或普通配置 |
+| 闲鱼 Cookie | 系统钥匙串 | 桌面扫码后由主进程提交，后端在线校验并保存刷新后的凭据；长值自动分片到 Windows 凭据管理器，不写 .env 或普通配置 |
 | LLM API Key | `safeStorage` | `LLM_API_KEY`，单供应商模式 |
 | 多供应商 API Key | `safeStorage`（按 `api_key_env` 分别加密） | 与 `LLM_PROVIDERS_JSON` 中声明的 `api_key_env` 同名环境变量 |
 | QQ Bot Secret | `safeStorage` | `QQ_BOT_SECRET` |

@@ -172,7 +172,7 @@ describe('AdapterSchemaPanel', () => {
     expect(await screen.findByText('xianyu_default')).toBeInTheDocument();
     expect(screen.getByText('密钥 · 系统钥匙串')).toBeInTheDocument();
     expect(screen.getByText('未配置')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /闲鱼 Cookie：设置 Cookie/ })).toBeInTheDocument();
+    expect(screen.getByText(/请在「登录态管理」扫码登录/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '停止' }));
     await waitFor(() => {

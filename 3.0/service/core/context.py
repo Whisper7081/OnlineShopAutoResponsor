@@ -24,9 +24,12 @@ class BuyerContext:
     last_human_reply: str | None = None
     item_id: str | None = None
     item_title: str | None = None
+    profile_memory: str = ""
 
     def is_empty(self) -> bool:
-        return not self.recent_messages and self.last_human_reply is None
+        return (
+            not self.profile_memory and not self.recent_messages and self.last_human_reply is None
+        )
 
 
 class BuyerContextProvider(Protocol):

@@ -38,7 +38,7 @@ XIANYU_CONFIG_SCHEMA: tuple[ConfigFieldSchema, ...] = (
         label="闲鱼 Cookie",
         field_type="string",
         is_secret=True,
-        description="仅经 Electron safeStorage 加密保存并注入环境变量",
+        description="请在登录态管理扫码，凭据只存 Windows 系统钥匙串",
     ),
 )
 

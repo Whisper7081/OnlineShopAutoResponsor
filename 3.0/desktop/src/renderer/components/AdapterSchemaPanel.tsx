@@ -266,9 +266,9 @@ function SchemaFieldRow({
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(snapshot?.value ?? '');
   const target = ADAPTER_FIELD_TARGETS[field.key]?.target;
-  const isCookie = target?.kind === 'xianyu-cookie';
+  const isCookie = field.key === 'XIANYU_COOKIE';
   const description = isCookie
-    ? '仅经本机系统钥匙串保存，校验通过后写入，不在配置或日志中回显。'
+    ? '请在「登录态管理」扫码登录，凭据仅存入系统钥匙串。'
     : field.description;
   const interactive = field.field_type === 'select' || field.field_type === 'string';
   const supportsField = target !== undefined && ADAPTER_FIELD_TARGETS[field.key]?.instanceId === instanceId;
@@ -366,15 +366,13 @@ function SchemaFieldRow({
 
   const selectLabel = selected || '未选择';
   const optionLabels = OPTION_LABELS[field.key] ?? {};
-  const buttonLabel = isCookie
-    ? '设置 Cookie'
-    : field.is_secret
-      ? snapshot?.configured
-        ? '已配置 · 修改'
-        : '设置'
-      : snapshot?.configured
-        ? snapshot.value
-        : '未设置';
+  const buttonLabel = field.is_secret
+    ? snapshot?.configured
+      ? '已配置 · 修改'
+      : '设置'
+    : snapshot?.configured
+      ? snapshot.value
+      : '未设置';
 
   return (
     <div
@@ -475,7 +473,7 @@ function SchemaFieldRow({
               if (editing) closeEditor();
               else {
                 setError(null);
-                setInput(field.is_secret || isCookie ? '' : (snapshot?.value ?? ''));
+                setInput(field.is_secret ? '' : (snapshot?.value ?? ''));
                 setEditing(true);
               }
             }}
@@ -492,9 +490,9 @@ function SchemaFieldRow({
           onSubmit={(event) => void handleSaveString(event)}
         >
           <label className="block text-[11px] font-medium text-slate-600">
-            {isCookie ? '闲鱼 Cookie' : `输入 ${field.label}`}
+            {`输入 ${field.label}`}
             <input
-              type={field.is_secret || isCookie ? 'password' : 'text'}
+              type={field.is_secret ? 'password' : 'text'}
               className="input input-sm mt-1 bg-white"
               autoFocus
               autoComplete="off"
@@ -502,22 +500,18 @@ function SchemaFieldRow({
               value={input}
               disabled={saving}
               placeholder={
-                isCookie
-                  ? '粘贴完整 Cookie，校验通过后写入系统钥匙串，不会回显'
-                  : field.is_secret
-                    ? '输入新的值（已保存的值不会回显）'
-                    : '输入后保存'
+                field.is_secret
+                  ? '输入新的值（已保存的值不会回显）'
+                  : '输入后保存'
               }
               onChange={(event) => setInput(event.target.value)}
             />
           </label>
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="min-w-0 truncate text-[10px] leading-relaxed text-slate-400">
-              {isCookie
-                ? 'Cookie 会发送给本机后端校验并写入系统钥匙串。'
-                : field.is_secret
-                  ? '内容将加密保存在本机系统安全存储中。'
-                  : '保存后需要重启后端使新值生效。'}
+              {field.is_secret
+                ? '内容将加密保存在本机系统安全存储中。'
+                : '保存后需要重启后端使新值生效。'}
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               <button

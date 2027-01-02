@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -23,6 +24,8 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -122,6 +125,8 @@ from xianyu.login_service import (
 )
 from xianyu.mock import MockXianyuChannel
 from xianyu.protocol import InboundMessage, XianyuChannel
+from xianyu.pyxianyu_channel import PyxianyuChannel
+from xianyu_sync import Kind, SyncProgress, XianyuSync
 
 logger = logging.getLogger(__name__)
 
@@ -327,7 +332,14 @@ class JobToggleRequest(BaseModel):
     enabled: bool
 
 
+class SyncResult(BaseModel):
+    count: int
+    failed: int = 0
+
+
 class ChannelStatus(BaseModel):
+    sync: dict[Kind, SyncProgress] = Field(default_factory=dict)
+    last_error: str | None = None
     backend: str
     connected: bool
     # 登录态（钥匙串）：桌面端页面 1 只展示「已配置/未配置」与脱敏账号，不回显 Cookie
@@ -549,8 +561,8 @@ class QQValidationResponse(BaseModel):
 
 
 class XianyuLoginRequest(BaseModel):
-    # 浏览器 DevTools 里复制的完整 Cookie 串；仅用于校验与写入钥匙串，不落盘不入库
-    cookie: str = Field(min_length=1, max_length=8192)
+    # 仅供扫码主进程提交，不回显、不写日志。
+    cookie: str = Field(min_length=1, max_length=65536, repr=False)
 
 
 class XianyuLoginResponse(BaseModel):
@@ -843,8 +855,6 @@ def _build_store(settings: Settings) -> SessionStore:
 def _build_channel(settings: Settings, secret_store: SecretStore | None = None) -> XianyuChannel:
     """按配置选择通道：mock（默认）或 pyxianyu 真实通道。"""
     if settings.xianyu_backend == "pyxianyu":
-        from xianyu.pyxianyu_channel import PyxianyuChannel
-
         return PyxianyuChannel(secret_store=secret_store or default_secret_store())
     return MockXianyuChannel()
 
@@ -1152,6 +1162,7 @@ def create_app(
         tool_agent: ControlledToolAgent | None = None
         if resolved.agent_tool_calling_enabled:
             buyer_ctx_provider = SessionContextProvider(
+                learning_store=learning_store,
                 store=session_store,
                 tracker=item_tracker,
                 item_lookup=chat_channel.get_item_info,
@@ -1188,6 +1199,7 @@ def create_app(
             items_kb=items_kb,
             playbook=playbook,
             journal=recorder,
+            learning_store=learning_store,
             monitor=monitor_service,
             rate_limiter=rate_limiter,
             trace_store=trace_store,
@@ -1199,7 +1211,7 @@ def create_app(
         xianyu_slot = BackgroundTaskSlot(
             lambda: (
                 InboundWorker(
-                    channel=chat_channel, agent=app.state.agent, audit=audit
+                    channel=chat_channel, agent=app.state.agent, audit=audit, items=items_kb
                 ).run(),
                 None,
             ),
@@ -1287,6 +1299,15 @@ def create_app(
         if wechat_runtime is not None:
             await adapter_manager.start_adapter("wechat_default", record_audit=False)
         app.state.adapter_manager = adapter_manager
+        app.state.login_lock = asyncio.Lock()
+        sync = (
+            XianyuSync(chat_channel, items_kb, machine, learning_store, audit)
+            if isinstance(chat_channel, PyxianyuChannel)
+            else None
+        )
+        app.state.xianyu_sync = sync
+        if sync:
+            sync.start()
         pipeline_agent: ControlledToolAgent | SingleTurnAgentRunner = (
             tool_agent
             if tool_agent is not None
@@ -1316,6 +1337,8 @@ def create_app(
         try:
             yield
         finally:
+            if sync:
+                await sync.stop()
             await scheduler.stop()
             await adapter_manager.stop_all(record_audit=False)
             job = getattr(app.state, "summary_job", None)
@@ -1339,6 +1362,13 @@ def create_app(
 
     app = FastAPI(title="xianyu-custom-agent", version="0.1.0", lifespan=lifespan)
     _install_api_auth(app, resolved)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path == "/api/xianyu/login":
+            # 默认 422 响应包含原始 input，登录凭据必须隐藏。
+            return JSONResponse(status_code=422, content={"detail": "登录数据格式错误"})
+        return await request_validation_exception_handler(request, exc)
 
     def _agent(request: Request) -> SupportAgent:
         return cast(SupportAgent, request.app.state.agent)
@@ -2131,8 +2161,41 @@ def create_app(
             sha256=rules.sha256, loaded_at=rules.loaded_at, path=str(rules.path)
         )
 
+    async def _sync(request: Request, kind: Kind) -> SyncResult:
+        sync: XianyuSync | None = request.app.state.xianyu_sync
+        if sync is None or not sync.channel.configured:
+            raise HTTPException(status_code=409, detail="请先登录并切换到真实闲鱼通道")
+        if kind == "conversations" and not sync.channel.connected:
+            raise HTTPException(status_code=409, detail="闲鱼连接尚未就绪")
+        try:
+            progress = await sync.run(kind)
+            return SyncResult(count=progress.count, failed=progress.failed)
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="同步超时，请稍后重试") from None
+        except Exception:
+            raise HTTPException(status_code=502, detail="同步失败，请检查登录态和网络") from None
+
+    @app.post("/api/items/sync-all", response_model_exclude_defaults=True)
+    async def sync_items(request: Request) -> SyncResult:
+        return await _sync(request, "items")
+
+    @app.post("/api/xianyu/sync-conversations", response_model_exclude_defaults=True)
+    async def sync_conversations(request: Request) -> SyncResult:
+        return await _sync(request, "conversations")
+
+    async def _disconnect(request: Request) -> None:
+        await _adapter_manager(request).stop_adapter("xianyu_default")
+        sync: XianyuSync | None = request.app.state.xianyu_sync
+        if sync:
+            await sync.stop()
+        await request.app.state.channel.close()
+
     @app.post("/api/xianyu/login")
     async def xianyu_login(request: Request, payload: XianyuLoginRequest) -> XianyuLoginResponse:
+        async with request.app.state.login_lock:
+            return await _login(request, payload)
+
+    async def _login(request: Request, payload: XianyuLoginRequest) -> XianyuLoginResponse:
         """首次登录/换 Cookie（桌面端页面 1）：校验通过后写入系统钥匙串.
 
         真实通道在保存成功后尝试重连；Cookie 只进钥匙串，不回显、不落盘。
@@ -2147,12 +2210,24 @@ def create_app(
             validator=xianyu_validator,
             cookie_ttl_hours=resolved.xianyu_cookie_ttl_hours,
         )
+        request.app.state.audit.write(
+            AuditEntry(
+                event="xianyu.login",
+                actor="desktop",
+                target="xianyu",
+                summary="闲鱼登录验证",
+                result="ok" if outcome.ok else "error",
+            )
+        )
         reconnected = False
         if outcome.ok and resolved.xianyu_backend == "pyxianyu":
             channel_now = request.app.state.channel
             try:
-                await channel_now.close()
+                await _disconnect(request)
                 await channel_now.connect()
+                await _adapter_manager(request).start_adapter("xianyu_default")
+                if request.app.state.xianyu_sync:
+                    request.app.state.xianyu_sync.start()
                 reconnected = bool(getattr(channel_now, "connected", False))
             except Exception as exc:  # 重连失败不影响"已保存"，前端提示重启
                 logger.warning("登录后重连闲鱼通道失败：%s", type(exc).__name__)
@@ -2167,6 +2242,10 @@ def create_app(
 
     @app.post("/api/xianyu/logout")
     async def xianyu_logout(request: Request) -> XianyuLogoutResponse:
+        async with request.app.state.login_lock:
+            return await _logout(request)
+
+    async def _logout(request: Request) -> XianyuLogoutResponse:
         """删除系统钥匙串中的闲鱼 Cookie（桌面端页面 1「主动登出」）.
 
         只删除本机保存的登录态；不触达闲鱼服务端。真实通道会断开连接，
@@ -2176,18 +2255,13 @@ def create_app(
             store = _secret_store(request)
         except CredentialStoreError as exc:
             raise HTTPException(status_code=503, detail=f"无法访问系统钥匙串：{exc}") from exc
+        disconnected = resolved.xianyu_backend == "pyxianyu"
+        if disconnected:
+            await _disconnect(request)
         try:
             logout_cookie(store)
         except CredentialStoreError as exc:
             raise HTTPException(status_code=503, detail=f"删除钥匙串凭据失败：{exc}") from exc
-        channel_now = request.app.state.channel
-        disconnected = False
-        if resolved.xianyu_backend == "pyxianyu":
-            try:
-                await channel_now.close()
-                disconnected = True
-            except Exception as exc:  # 断开失败不影响已删除的登录态
-                logger.warning("登出后断开闲鱼通道失败：%s", type(exc).__name__)
         audit = cast(AuditSink, request.app.state.audit)
         audit.write(
             AuditEntry(
@@ -2211,9 +2285,12 @@ def create_app(
             )
         except CredentialStoreError as exc:
             auth = AuthStatus(False, None, f"无法访问系统钥匙串：{exc}")
+        sync: XianyuSync | None = request.app.state.xianyu_sync
         return ChannelStatus(
+            sync=sync.progress if sync else {},
             backend=resolved.xianyu_backend,
             connected=bool(getattr(channel_now, "connected", False)),
+            last_error=getattr(channel_now, "last_error", None),
             cookie_configured=auth.cookie_configured,
             unb_masked=auth.unb_masked,
             auth_detail=auth.detail,

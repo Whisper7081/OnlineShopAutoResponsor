@@ -182,8 +182,22 @@ export interface WechatStatusResponse {
 }
 
 /** POST /api/wechat/logout */
+/** 商品/会话同步结果 */
+export interface SyncResult {
+  count: number;
+  failed?: number;
+}
+
+export interface SyncProgress extends SyncResult {
+  state: 'waiting' | 'running' | 'ok' | 'partial' | 'error';
+  detail: string;
+  finished_at: string | null;
+}
+
 /** GET /api/xianyu/status */
 export interface ChannelStatus {
+  sync?: Partial<Record<'items' | 'conversations', SyncProgress>>;
+  last_error?: string | null;
   backend: string;
   connected: boolean;
   cookie_configured: boolean;

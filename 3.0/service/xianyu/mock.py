@@ -48,6 +48,9 @@ class MockXianyuChannel:
                 return
             yield item
 
+    async def list_seller_items(self) -> list[ItemInfo]:
+        return list(self.items.values())
+
     async def get_item_info(self, item_id: str) -> ItemInfo | None:
         return self.items.get(item_id)
 

@@ -51,10 +51,33 @@ function renderPage() {
 
 describe('SessionsPage', () => {
   beforeEach(() => {
-    useSessionsStore.setState({ filter: 'all', items: [], total: 0, loaded: false, selectedId: null });
+    useSessionsStore.setState({
+      filter: 'all',
+      items: [],
+      total: 0,
+      loaded: false,
+      selectedId: null,
+    });
     useToastStore.setState({ toasts: [] });
     vi.mocked(sessionsApi.listSessions).mockResolvedValue(list);
     vi.mocked(sessionsApi.getSession).mockResolvedValue(detail);
+  });
+
+  it('部分同步成功时分别展示消息和失败会话数', async () => {
+    vi.mocked(sessionsApi.syncConversations).mockResolvedValue({ count: 7, failed: 2 });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: '只读同步闲鱼会话' }));
+    expect(
+      await screen.findByText('新增 7 条历史消息，2 个会话未同步，可重试'),
+    ).toBeInTheDocument();
+  });
+
+  it('只读同步历史后刷新会话', async () => {
+    vi.mocked(sessionsApi.syncConversations).mockResolvedValue({ count: 2 });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: '只读同步闲鱼会话' }));
+    expect(await screen.findByText('新增 2 条历史消息，未触发回复')).toBeInTheDocument();
+    expect(sessionsApi.listSessions).toHaveBeenCalledTimes(2);
   });
 
   it('渲染会话列表与后端返回的状态', async () => {
@@ -125,7 +148,9 @@ describe('SessionsPage', () => {
     renderPage();
     await userEvent.click(await screen.findByText('buyer-1'));
     await userEvent.click(screen.getByRole('button', { name: '恢复自动回复' }));
-    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认恢复' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认恢复' }),
+    );
     expect(
       await screen.findByText('已恢复自动回复，已加载暂停期间的 2 条历史'),
     ).toBeInTheDocument();
@@ -136,7 +161,9 @@ describe('SessionsPage', () => {
     renderPage();
     await userEvent.click(await screen.findByText('buyer-1'));
     await userEvent.click(screen.getByRole('button', { name: '恢复自动回复' }));
-    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认恢复' }));
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '确认恢复' }),
+    );
     expect(await screen.findByRole('alert')).toHaveTextContent('该会话当前状态不允许此操作');
   });
 

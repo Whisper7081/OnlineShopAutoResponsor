@@ -13,8 +13,7 @@ pyxianyu 需要的 Cookie 形态是 ``"k=v; k=v"`` 字符串，且至少包含 `
 from __future__ import annotations
 
 from collections.abc import Mapping
-
-from pyxianyu.utils.xianyu_utils import generate_device_id
+from uuid import uuid4
 
 #: pyxianyu 登录/签名所必需的最小 Cookie 键集合。
 REQUIRED_COOKIE_KEYS: tuple[str, ...] = ("unb", "_m_h5_tk")
@@ -125,8 +124,7 @@ def device_id_for(cookies: Mapping[str, str]) -> str:
     unb = cookies.get("unb", "").strip()
     if not unb:
         raise CookieParseError("Cookie 缺少 'unb'（登录用户 ID），无法生成设备标识。")
-    device_id: str = generate_device_id(unb)
-    return device_id
+    return f"{uuid4()}-{unb}"
 
 
 def _mask_value(value: str, keep: int) -> str:

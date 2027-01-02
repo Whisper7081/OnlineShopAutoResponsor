@@ -16,7 +16,7 @@ import pytest
 
 from core.audit import InMemoryAuditLog
 from session import store as store_module
-from session.machine import SessionMachine
+from session.machine import MESSAGE_HISTORY_LIMIT, SessionMachine
 from session.models import (
     BuyerSession,
     ChatMessage,
@@ -317,18 +317,18 @@ async def test_machine_list_sessions_does_not_create() -> None:
 async def test_duplicate_msg_id_still_detected_after_history_eviction() -> None:
     """历史滑窗淘汰旧消息后，旧 msg_id 再到达仍必须幂等丢弃（不能重复回复）。"""
     machine, store, audit = make_machine()
-    for index in range(60):
+    for index in range(MESSAGE_HISTORY_LIMIT + 10):
         await machine.record_inbound(make_inbound(f"m-{index}", f"消息{index}"))
-    # 最早的 m-0 已不在最近 50 条历史里
+    # 最早的 m-0 已不在最近 60 条历史里
     stored = await store.get(BUYER_ID)
     assert stored is not None
     assert all(message.msg_id != "m-0" for message in stored.messages)
     assert stored.has_inbound_id("m-0")
 
     again = await machine.record_inbound(make_inbound("m-0", "重复消息"))
-    assert len(again.messages) == 50
+    assert len(again.messages) == MESSAGE_HISTORY_LIMIT
     assert again.has_inbound_id("m-0")
-    assert audit.events().count("message.recorded") == 60
+    assert audit.events().count("message.recorded") == MESSAGE_HISTORY_LIMIT + 10
 
     # JSON 往返后持久化去重集合仍保留
     dumped = again.to_json_dict()

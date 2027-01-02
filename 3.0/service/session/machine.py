@@ -25,7 +25,7 @@ from session.store import SessionStore
 from xianyu.protocol import InboundMessage
 
 #: 单会话历史保留上限 (按条数丢弃最旧消息).
-MESSAGE_HISTORY_LIMIT = 50
+MESSAGE_HISTORY_LIMIT = 60
 
 #: 审计摘要截断长度.
 _SUMMARY_LIMIT = 80
@@ -90,6 +90,36 @@ class SessionMachine:
     async def list_sessions(self) -> list[BuyerSession]:
         """列出全部会话（列表页只读；不像 `get` 那样自动创建会话）."""
         return await self._store.list_sessions()
+
+    async def import_history(self, buyer_id: str, nick: str, messages: list[ChatMessage]) -> int:
+        """只合并历史，不触发状态流转、通知、工具或回复。"""
+        async with self.buyer_lock(buyer_id):
+            session = await self.get(buyer_id)
+            count = 0
+            for message in messages:
+                if not message.msg_id or self._is_duplicate(session, message.msg_id):
+                    continue
+                session.remember_inbound_id(message.msg_id)
+                session.messages.append(message)
+                count += 1
+            if count:
+                def message_time(message: ChatMessage) -> datetime:
+                    try:
+                        stamp = datetime.fromisoformat(message.ts)
+                    except ValueError:
+                        return datetime.min.replace(tzinfo=UTC)
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=UTC)
+                    return stamp.astimezone(UTC)
+
+                session.messages.sort(key=message_time)
+                session.messages = session.messages[-MESSAGE_HISTORY_LIMIT:]
+                session.buyer_nick = session.buyer_nick or nick
+                for msg in session.messages:
+                    session.remember_item(msg.item_id)
+                session.updated_at = session.messages[-1].ts
+                await self._store.save(session)
+            return count
 
     async def record_inbound(self, inbound: InboundMessage) -> BuyerSession:
         """记录一条买家入站消息.

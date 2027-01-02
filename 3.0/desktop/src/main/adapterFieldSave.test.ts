@@ -8,12 +8,10 @@ import { ConfigStore, type SecretCipher } from './configStore';
 
 function createDeps() {
   const save = vi.fn<(payload: ConfigSavePayload) => unknown>();
-  const submitXianyuCookie = vi.fn(async (_cookie: string) => ({ ok: true, message: '已存入' }));
   const deps: AdapterFieldSaveDeps = {
     store: { save },
-    submitXianyuCookie,
   };
-  return { deps, save, submitXianyuCookie };
+  return { deps, save };
 }
 
 describe('saveAdapterField', () => {
@@ -112,55 +110,16 @@ describe('saveAdapterField', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('闲鱼 Cookie 交给后端校验并写入钥匙串，结果与错误信息都不回显 Cookie', async () => {
-    const { deps, submitXianyuCookie, save } = createDeps();
+  it('拒绝从渲染进程提交闲鱼 Cookie', async () => {
+    const { deps, save } = createDeps();
     const result = await saveAdapterField(deps, {
       authorized: true,
       instanceId: 'xianyu_default',
       fieldKey: 'XIANYU_COOKIE',
-      value: '  cookie-value-123  ',
+      value: 'test',
     });
-    expect(submitXianyuCookie).toHaveBeenCalledWith('cookie-value-123');
+    expect(result).toEqual({ ok: false, code: 'invalid_args' });
     expect(save).not.toHaveBeenCalled();
-    expect(result).toEqual({
-      ok: true,
-      data: { ok: true, message: '已存入', restartRequired: false },
-    });
-    expect(JSON.stringify(result)).not.toContain('cookie-value-123');
-
-    const failed = await saveAdapterField(deps, {
-      authorized: true,
-      instanceId: 'xianyu_default',
-      fieldKey: 'XIANYU_COOKIE',
-      value: 'bad-cookie',
-    });
-    expect(failed.ok).toBe(true);
-
-    submitXianyuCookie.mockRejectedValueOnce(new Error('cookie-value-leak'));
-    const thrown = await saveAdapterField(deps, {
-      authorized: true,
-      instanceId: 'xianyu_default',
-      fieldKey: 'XIANYU_COOKIE',
-      value: 'cookie-value-leak',
-    });
-    expect(thrown).toEqual({
-      ok: true,
-      data: { ok: false, message: '无法连接本地服务，请确认后端已启动', restartRequired: false },
-    });
-    expect(JSON.stringify(thrown)).not.toContain('cookie-value-leak');
-
-    submitXianyuCookie.mockClear();
-    const empty = await saveAdapterField(deps, {
-      authorized: true,
-      instanceId: 'xianyu_default',
-      fieldKey: 'XIANYU_COOKIE',
-      value: '   ',
-    });
-    expect(empty).toEqual({
-      ok: true,
-      data: { ok: false, message: '请输入闲鱼 Cookie', restartRequired: false },
-    });
-    expect(submitXianyuCookie).not.toHaveBeenCalled();
   });
 
   it('与真实 ConfigStore 衔接：普通字段进 config.json，密钥加密进 secrets.bin', async () => {
@@ -178,7 +137,6 @@ describe('saveAdapterField', () => {
     const store = new ConfigStore(dir, cipher);
     const deps: AdapterFieldSaveDeps = {
       store,
-      submitXianyuCookie: vi.fn(async () => ({ ok: true })),
     };
 
     await saveAdapterField(deps, {
